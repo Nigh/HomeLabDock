@@ -23,6 +23,7 @@ import (
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/gitsync"
+	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/hub"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/logs"
@@ -100,6 +101,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/observations", s.observe)
 	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
 	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
+	mux.HandleFunc("GET /api/node/healthchecks", s.nodeHealthChecks)
+	mux.HandleFunc("POST /api/node/healthchecks/results", s.ingestHealthChecks)
+	mux.HandleFunc("GET /api/healthchecks", s.queryHealthChecks)
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
@@ -111,6 +115,116 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dial", s.dial)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
+}
+
+func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
+	node, err := s.hub.AuthenticatedNode(hub.ParseBearer(r))
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	view, err := s.workspace.Read()
+	if err != nil {
+		http.Error(w, "inventory unavailable", http.StatusInternalServerError)
+		return
+	}
+	var hostID string
+	for _, host := range view.Inventory.Hosts {
+		if host.Name == node.Name {
+			hostID = host.ID
+			break
+		}
+	}
+	var checks []struct {
+		ServiceID string                `json:"service_id"`
+		Check     inventory.HealthCheck `json:"check"`
+	}
+	if hostID != "" {
+		for _, service := range view.Inventory.Services {
+			if service.HostID == hostID && service.HealthCheck != nil {
+				checks = append(checks, struct {
+					ServiceID string                `json:"service_id"`
+					Check     inventory.HealthCheck `json:"check"`
+				}{service.ID, *service.HealthCheck})
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int `json:"schema_version"`
+		Checks any `json:"checks"`
+	}{1, checks})
+}
+
+func (s *Server) ingestHealthChecks(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	node, err := s.hub.AuthenticatedNode(token)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var input struct {
+		Results []healthcheck.Result `json:"results"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || len(input.Results) == 0 || len(input.Results) > 128 {
+		http.Error(w, "invalid health check results", http.StatusBadRequest)
+		return
+	}
+	view, err := s.workspace.Read()
+	if err != nil {
+		http.Error(w, "inventory unavailable", http.StatusInternalServerError)
+		return
+	}
+	hostIDs := map[string]bool{}
+	for _, host := range view.Inventory.Hosts {
+		if host.Name == node.Name {
+			hostIDs[host.ID] = true
+		}
+	}
+	checks := map[string]inventory.HealthCheck{}
+	for _, service := range view.Inventory.Services {
+		if hostIDs[service.HostID] && service.HealthCheck != nil {
+			checks[service.ID] = *service.HealthCheck
+		}
+	}
+	now := time.Now().UTC()
+	seen := map[string]bool{}
+	for _, result := range input.Results {
+		_, ok := checks[result.ServiceID]
+		age := now.Sub(result.CheckedAt)
+		if !ok || seen[result.ServiceID] || (result.State != "healthy" && result.State != "down") || result.ProbeNode != node.Name || result.CheckedAt.IsZero() || age < -time.Minute || age > 5*time.Minute || result.Duration < 0 || result.Duration > 10000 || len(result.Detail) > 128 {
+			http.Error(w, "health check result rejected", http.StatusBadRequest)
+			return
+		}
+		seen[result.ServiceID] = true
+	}
+	for _, result := range input.Results {
+		if err = s.hub.RecordHealthCheck(token, result); err != nil {
+			http.Error(w, "health check result rejected", http.StatusUnauthorized)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) queryHealthChecks(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	items, err := s.hub.HealthChecks(r.URL.Query().Get("service_id"))
+	if err != nil {
+		http.Error(w, "health checks unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int `json:"schema_version"`
+		Checks any `json:"checks"`
+	}{1, items})
 }
 
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {

@@ -219,6 +219,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	if _, err = stream.Write(message); err != nil {
 		t.Fatal(err)
 	}
+	_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
 	got := make([]byte, len(message))
 	if _, err = io.ReadFull(stream, got); err != nil {
 		t.Fatal(err)
@@ -226,6 +227,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	if string(got) != string(message) {
 		t.Fatalf("round trip = %q", got)
 	}
+	_ = stream.SetReadDeadline(time.Time{})
 	if err = stream.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
@@ -604,5 +606,106 @@ func TestStatusExportRejectsWorkspaceSymlink(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(outside, "status", "hosts.json")); !os.IsNotExist(err) {
 		t.Fatalf("wrote outside workspace: %v", err)
+	}
+}
+
+func TestNodeHealthCheckRoundTrip(t *testing.T) {
+	admin := strings.Repeat("h", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer probe.Close()
+	for _, item := range []struct{ name, body string }{
+		{"hosts.yaml", "schema_version: 1\nhosts:\n  - id: health-node\n    name: health-node\n"},
+		{"services.yaml", fmt.Sprintf("schema_version: 1\nservices:\n  - id: web\n    name: Web\n    host_id: health-node\n    type: web\n    health_check:\n      type: http\n      target: %s\n", probe.URL)},
+	} {
+		name, body := item.name, item.body
+		req, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/inventory/"+name, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+admin)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		responseBody, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("save %s returned %d: %s", name, response.StatusCode, responseBody)
+		}
+	}
+	issue, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/enrollment-tokens", strings.NewReader(`{"node_name":"health-node"}`))
+	issue.Header.Set("Authorization", "Bearer "+admin)
+	issue.Header.Set("Content-Type", "application/json")
+	issued, err := http.DefaultClient.Do(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enrollment struct {
+		Token string `json:"token"`
+	}
+	decodeErr := json.NewDecoder(issued.Body).Decode(&enrollment)
+	issued.Body.Close()
+	if decodeErr != nil || issued.StatusCode != http.StatusOK || enrollment.Token == "" {
+		t.Fatalf("enrollment response status=%d err=%v", issued.StatusCode, decodeErr)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	defer func() { cancel(); <-runDone }()
+	clientData := t.TempDir()
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "health-node", SSH: "127.0.0.1:22", DataDir: clientData, Token: enrollment.Token}, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { defer close(runDone); _ = agent.Run(ctx) }()
+	var observed struct {
+		Checks []struct {
+			Host      string `json:"host"`
+			ServiceID string `json:"service_id"`
+			ProbeNode string `json:"probe_node"`
+			State     string `json:"state"`
+		} `json:"checks"`
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/healthchecks?service_id=web", nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			return false
+		}
+		defer response.Body.Close()
+		observed = struct {
+			Checks []struct {
+				Host      string `json:"host"`
+				ServiceID string `json:"service_id"`
+				ProbeNode string `json:"probe_node"`
+				State     string `json:"state"`
+			} `json:"checks"`
+		}{}
+		return json.NewDecoder(response.Body).Decode(&observed) == nil && response.StatusCode == http.StatusOK && len(observed.Checks) == 1 && observed.Checks[0].Host == "health-node" && observed.Checks[0].ServiceID == "web" && observed.Checks[0].State == "healthy"
+	})
+	identityBytes, err := os.ReadFile(filepath.Join(clientData, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity struct {
+		Token string `json:"token"`
+	}
+	if err = json.Unmarshal(identityBytes, &identity); err != nil {
+		t.Fatal(err)
+	}
+	forged, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/healthchecks/results", strings.NewReader(`{"results":[{"service_id":"other-host-service","probe_node":"health-node","state":"healthy","checked_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","duration_ms":1}]}`))
+	forged.Header.Set("Authorization", "Bearer "+identity.Token)
+	forged.Header.Set("Content-Type", "application/json")
+	forgedResponse, err := http.DefaultClient.Do(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedResponse.Body.Close()
+	if forgedResponse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-host health result status=%d", forgedResponse.StatusCode)
 	}
 }

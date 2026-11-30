@@ -29,6 +29,7 @@ type statusBundle struct {
 	Hosts                 []hostStatus                `json:"hosts"`
 	DeclaredServices      []inventory.Service         `json:"declared_services"`
 	ObservedServices      []storage.ObservedDiscovery `json:"observed_services"`
+	HealthChecks          []storage.ObservedHealth    `json:"health_checks"`
 	DeclaredConnections   []inventory.Connection      `json:"declared_connections"`
 	ManagementConnections []map[string]any            `json:"management_connections"`
 }
@@ -73,7 +74,11 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 	if err != nil {
 		return err
 	}
-	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
+	health, err := s.hub.HealthChecks("")
+	if err != nil {
+		return err
+	}
+	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, HealthChecks: health, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
 	for _, node := range nodes {
 		host := hostStatus{ID: node.ID, Name: node.Name, Connected: node.Connected, LastSeen: node.LastSeen}
 		if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
@@ -95,7 +100,8 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 		AsOf          time.Time                   `json:"as_of"`
 		Declared      []inventory.Service         `json:"declared"`
 		Observed      []storage.ObservedDiscovery `json:"observed"`
-	}{1, bundle.AsOf, bundle.DeclaredServices, bundle.ObservedServices}
+		HealthChecks  []storage.ObservedHealth    `json:"health_checks"`
+	}{1, bundle.AsOf, bundle.DeclaredServices, bundle.ObservedServices, bundle.HealthChecks}
 	connections := struct {
 		SchemaVersion int                    `json:"schema_version"`
 		AsOf          time.Time              `json:"as_of"`

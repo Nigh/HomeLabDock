@@ -40,6 +40,10 @@ services:
     ports: [2283]
     criticality: normal
     depends_on: [postgres-photos]
+    health_check:
+      type: https
+      target: https://photos.example.net/health
+      timeout_seconds: 5
   - id: public-dns
     name: Public DNS
     external: true
@@ -66,6 +70,6 @@ connections:
     criticality: high
 ```
 
-Host and service IDs are stable references. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Validation rejects unknown references and duplicate IDs. Docker runtime observations are stored separately as candidates and are not yet linked to declared service IDs. PM2, systemd, FRP relationships, and host network socket discovery remain unimplemented.
+Host and service IDs are stable references. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Validation rejects unknown references and duplicate IDs. Docker runtime observations are stored separately as candidates and are not yet linked to declared service IDs. An optional `health_check` on a service hosted by a managed node runs HTTP, HTTPS, or TCP checks from that Client once per minute. The Client name must match the declared host's `name`. HTTP targets must use the declared scheme; 2xx and 3xx responses count as healthy. TCP targets use `host:port`. Probe timeout defaults to five seconds and is capped at ten seconds, with at most 128 checks per host. Results include the probe node and timestamp, separate service health from tunnel connectivity, and become stale after three minutes in the UI. Targets are operator configured and run from the Client's network, so use only destinations the Client is intended to reach and do not include credentials in URLs. Checks currently run only from the service's own host; checks from additional vantage hosts and checks on external services are not supported. PM2, systemd, FRP relationships, and host network socket discovery remain unimplemented.
 
 The generated `AGENTS.md` explains the workspace layout, declared-versus-observed state, SSH recovery routes, log/status entry points, and operational knowledge conventions. The workspace is a normal Git repository and may be synchronized with a private SSH remote. Use `labctl sync` or the Git view; see [Git setup and recovery](git-sync.md). The offline repository is usable with ordinary Git and the documented access routes.

@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
@@ -152,6 +153,22 @@ func (h *Hub) RecordDiscovery(token string, snapshot discovery.Snapshot) error {
 		return err
 	}
 	return h.store.RecordDiscovery(node.ID, snapshot)
+}
+
+func (h *Hub) RecordHealthCheck(token string, result healthcheck.Result) error {
+	node, err := h.store.Authenticate(token)
+	if err != nil {
+		return err
+	}
+	return h.store.RecordHealthCheck(node.ID, result)
+}
+
+func (h *Hub) AuthenticatedNode(token string) (storage.Node, error) {
+	return h.store.Authenticate(token)
+}
+
+func (h *Hub) HealthChecks(serviceID string) ([]storage.ObservedHealth, error) {
+	return h.store.HealthChecks(serviceID)
 }
 
 func (h *Hub) Discoveries(nodeID string) ([]storage.ObservedDiscovery, error) {

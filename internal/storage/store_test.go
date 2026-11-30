@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 )
 
@@ -104,6 +105,35 @@ func TestLogsAreIndexedDurableAndDeduplicated(t *testing.T) {
 	got, err = s.QueryLogs("node-a", "", "", time.Time{}, 10, 0)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("logs did not survive reopen or duplicates leaked: %#v err=%v", got, err)
+	}
+}
+
+func TestHealthStateKeepsNewestProbe(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("health-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "health-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	newer := healthcheck.Result{ServiceID: "web", ProbeNode: node.Name, State: "down", CheckedAt: now}
+	older := healthcheck.Result{ServiceID: "web", ProbeNode: node.Name, State: "healthy", CheckedAt: now.Add(-time.Second)}
+	if err = s.RecordHealthCheck(node.ID, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordHealthCheck(node.ID, older); err != nil {
+		t.Fatal(err)
+	}
+	results, err := s.HealthChecks("web")
+	if err != nil || len(results) != 1 || results[0].State != "down" || !results[0].CheckedAt.Equal(now) {
+		t.Fatalf("latest health state = %+v err=%v", results, err)
 	}
 }
 

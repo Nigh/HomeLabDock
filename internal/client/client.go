@@ -24,6 +24,8 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/healthcheck"
+	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
@@ -186,7 +188,9 @@ func (c *Client) connect(ctx context.Context) error {
 	go func() { defer close(logsDone); c.collectLogs(metricsCtx) }()
 	discoveryDone := make(chan struct{})
 	go func() { defer close(discoveryDone); c.collectDiscoveries(metricsCtx) }()
-	defer func() { stopMetrics(); <-metricsDone; <-logsDone; <-discoveryDone }()
+	healthDone := make(chan struct{})
+	go func() { defer close(healthDone); c.collectHealthChecks(metricsCtx) }()
+	defer func() { stopMetrics(); <-metricsDone; <-logsDone; <-discoveryDone; <-healthDone }()
 	var wg sync.WaitGroup
 	for {
 		stream, err := mux.AcceptStream()
@@ -210,6 +214,101 @@ func (c *Client) connect(ctx context.Context) error {
 			}
 		}()
 	}
+}
+
+func (c *Client) collectHealthChecks(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if err := c.runHealthChecks(ctx); err != nil && ctx.Err() == nil {
+			c.log.Warn("health check cycle failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) runHealthChecks(ctx context.Context) error {
+	base, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return err
+	}
+	getURL := *base
+	getURL.Path = strings.TrimRight(getURL.Path, "/") + "/api/node/healthchecks"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL.String(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	var payload struct {
+		Checks []struct {
+			ServiceID string                `json:"service_id"`
+			Check     inventory.HealthCheck `json:"check"`
+		} `json:"checks"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || decodeErr != nil || len(payload.Checks) > 2048 {
+		return fmt.Errorf("health check configuration unavailable (%s)", resp.Status)
+	}
+	results := make([]healthcheck.Result, len(payload.Checks))
+	jobs := make(chan int)
+	workers := min(8, len(payload.Checks))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				item := payload.Checks[i]
+				results[i] = healthcheck.Run(ctx, item.ServiceID, c.cfg.Name, item.Check)
+			}
+		}()
+	}
+	for i := range payload.Checks {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return ctx.Err()
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	for start := 0; start < len(results); start += 128 {
+		end := min(start+128, len(results))
+		body, marshalErr := json.Marshal(struct {
+			Results []healthcheck.Result `json:"results"`
+		}{results[start:end]})
+		if marshalErr != nil {
+			return marshalErr
+		}
+		postURL := *base
+		postURL.Path = strings.TrimRight(postURL.Path, "/") + "/api/node/healthchecks/results"
+		post, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, postURL.String(), bytes.NewReader(body))
+		if reqErr != nil {
+			return reqErr
+		}
+		post.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+		post.Header.Set("Content-Type", "application/json")
+		response, postErr := c.http.Do(post)
+		if postErr != nil {
+			return postErr
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusAccepted {
+			return fmt.Errorf("health check upload returned %s", response.Status)
+		}
+	}
+	return nil
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
@@ -372,11 +471,23 @@ func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) err
 func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 	defer stream.Close()
 	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
-	line, err := bufio.NewReader(stream).ReadString('\n')
-	if err != nil {
-		return err
+	var portText [5]byte
+	portLength := 0
+	for {
+		var next [1]byte
+		if _, err := io.ReadFull(stream, next[:]); err != nil {
+			return err
+		}
+		if next[0] == '\n' {
+			break
+		}
+		if portLength == len(portText) {
+			return errors.New("invalid SSH port request")
+		}
+		portText[portLength] = next[0]
+		portLength++
 	}
-	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	port, err := strconv.ParseUint(string(portText[:portLength]), 10, 16)
 	if err != nil || port == 0 {
 		return errors.New("invalid SSH port request")
 	}

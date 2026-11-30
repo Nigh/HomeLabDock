@@ -20,7 +20,7 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	if err = w.Update("hosts.yaml", []byte(hosts)); err != nil {
 		t.Fatal(err)
 	}
-	services := "schema_version: 1\nservices:\n  - id: web-app\n    name: Web app\n    host_id: nas-home\n    type: web\n    ports: [8080]\n  - id: public-dns\n    name: Public DNS\n    external: true\n    type: dns\n"
+	services := "schema_version: 1\nservices:\n  - id: web-app\n    name: Web app\n    host_id: nas-home\n    type: web\n    ports: [8080]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n      timeout_seconds: 4\n  - id: public-dns\n    name: Public DNS\n    external: true\n    type: dns\n"
 	if err = w.Update("services.yaml", []byte(services)); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,18 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	}
 	if err = w.Update("../AGENTS.md", []byte("owned")); err == nil {
 		t.Fatal("path traversal file name was accepted")
+	}
+	invalidCheck := strings.Replace(services, "https://photos.example.net/health", "file:///etc/passwd", 1)
+	if err = w.Update("services.yaml", []byte(invalidCheck)); err == nil {
+		t.Fatal("unsupported health check URL scheme was accepted")
+	}
+	invalidHTTPPort := strings.Replace(services, "https://photos.example.net/health", "https://photos.example.net:99999/health", 1)
+	if err = w.Update("services.yaml", []byte(invalidHTTPPort)); err == nil {
+		t.Fatal("out-of-range HTTP health check port was accepted")
+	}
+	invalidTCP := strings.ReplaceAll(strings.Replace(services, "type: https", "type: tcp", 1), "https://photos.example.net/health", "127.0.0.1:bad")
+	if err = w.Update("services.yaml", []byte(invalidTCP)); err == nil {
+		t.Fatal("non-numeric TCP health check port was accepted")
 	}
 }
 

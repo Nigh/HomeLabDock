@@ -18,6 +18,7 @@ import (
 
 	"github.com/Nigh/HomeLabDock/internal/auth"
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
@@ -63,6 +64,7 @@ func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS metrics (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, collected_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,collected_at))`,
 		`CREATE TABLE IF NOT EXISTS log_records (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, record_id TEXT NOT NULL, collected_at TEXT NOT NULL, service TEXT NOT NULL, source TEXT NOT NULL, severity TEXT NOT NULL, segment TEXT NOT NULL, offset INTEGER NOT NULL, length INTEGER NOT NULL, PRIMARY KEY(node_id,record_id))`,
 		`CREATE TABLE IF NOT EXISTS docker_discoveries (node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, collected_at TEXT NOT NULL, last_attempt_at TEXT NOT NULL, collector_status TEXT NOT NULL, collector_error TEXT NOT NULL, payload TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS service_health (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, service_id TEXT NOT NULL, checked_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,service_id))`,
 	}
 	for i, migration := range migrations {
 		version := i + 1
@@ -497,6 +499,48 @@ type ObservedDiscovery struct {
 	CollectorStatus string              `json:"collector_status"`
 	CollectorError  string              `json:"collector_error,omitempty"`
 	Services        []discovery.Service `json:"services"`
+}
+
+type ObservedHealth struct {
+	Host string `json:"host"`
+	healthcheck.Result
+}
+
+func (s *Store) RecordHealthCheck(nodeID string, result healthcheck.Result) error {
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO service_health(node_id,service_id,checked_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id) DO UPDATE SET checked_at=excluded.checked_at,payload=excluded.payload WHERE excluded.checked_at>=service_health.checked_at`, nodeID, result.ServiceID, result.CheckedAt.UTC().Format(time.RFC3339Nano), string(payload))
+	return err
+}
+
+func (s *Store) HealthChecks(serviceID string) ([]ObservedHealth, error) {
+	query := `SELECT n.name,h.payload FROM service_health h JOIN nodes n ON n.id=h.node_id`
+	args := []any{}
+	if serviceID != "" {
+		query += ` WHERE h.service_id=?`
+		args = append(args, serviceID)
+	}
+	query += ` ORDER BY h.service_id,n.name`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ObservedHealth
+	for rows.Next() {
+		var item ObservedHealth
+		var payload string
+		if err = rows.Scan(&item.Host, &payload); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(payload), &item.Result); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) error {

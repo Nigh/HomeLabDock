@@ -6,11 +6,12 @@
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string };
-  type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; purpose?: string };
+  type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; purpose?: string; health_check?: { type: string; target: string; timeout_seconds?: number } };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
   type ObservedDocker = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
+  type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');
@@ -52,6 +53,7 @@
   let discoveryStatus = $state<'unknown' | 'ok' | 'error' | 'disabled'>('unknown');
   let discoveryError = $state('');
   let discoveryLoading = $state(false);
+  let healthStates = $state<HealthState[]>([]);
 
   const staleAfterMs = 90_000;
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
@@ -65,6 +67,13 @@
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
   const declaredName = (id: string) => inventoryServices.find((service) => service.id === id)?.name ?? inventoryHosts.find((host) => host.id === id)?.name ?? id;
+  const healthFor = (serviceID: string) => healthStates.filter((item) => item.service_id === serviceID).sort((a, b) => b.checked_at.localeCompare(a.checked_at))[0];
+  const healthLabel = (serviceID: string) => {
+    const result = healthFor(serviceID);
+    if (!result) return 'Unknown';
+    if (Date.now() - new Date(result.checked_at).getTime() > 180_000) return 'Stale';
+    return result.state === 'healthy' ? `Healthy · ${result.probe_node}` : `Down · ${result.probe_node}`;
+  };
 
   async function refresh() {
     if (!authenticated || document.hidden) return;
@@ -75,6 +84,7 @@
       const body: { schema_version: number; as_of: string; nodes: Node[] } = await response.json();
       nodes = body.nodes;
       updatedAt = new Date(body.as_of);
+      await loadHealthChecks();
       if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
       if (selected) { await loadSelectedMetrics(selected); await loadSelectedDiscoveries(selected); }
       if (view === 'logs') await loadLogs();
@@ -86,6 +96,15 @@
     } finally {
       loading = false;
     }
+  }
+
+  async function loadHealthChecks() {
+    try {
+      const response = await fetch('/api/healthchecks');
+      if (!response.ok) throw new Error('Health status unavailable');
+      const body: { checks: HealthState[] } = await response.json();
+      healthStates = body.checks;
+    } catch { healthStates = []; }
   }
 
   async function loadLogs(offset = logOffset) {
@@ -231,6 +250,7 @@
       password = '';
       authenticated = true;
       await refresh();
+      await loadInventory();
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'Sign in failed. Try again.';
     }
@@ -483,7 +503,7 @@
             <div class="declared-heading"><div><h2>Declared services and connections</h2><p>Intended state from inventory YAML</p></div><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Edit inventory</button></div>
             {#if inventoryHosts.length === 0 && inventoryServices.length === 0}<p class="declared-empty">No declared hosts or services. Add them in inventory to map dependencies.</p>
             {:else}<div class="declared-groups">
-              {#each inventoryHosts as host (host.id)}<article class="declared-host"><div class="declared-host-heading"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/></svg></span><span><strong>{host.name}</strong><small>{host.location || host.hostname || host.id}</small></span></div><div class="declared-services">{#each inventoryServices.filter((service) => service.host_id === host.id) as service (service.id)}<button class="service-chip" onclick={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}><strong>{service.name}</strong><span>{service.type}</span></button>{/each}</div></article>{/each}
+              {#each inventoryHosts as host (host.id)}<article class="declared-host"><div class="declared-host-heading"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/></svg></span><span><strong>{host.name}</strong><small>{host.location || host.hostname || host.id}</small></span></div><div class="declared-services">{#each inventoryServices.filter((service) => service.host_id === host.id) as service (service.id)}<button class="service-chip" onclick={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}><strong>{service.name}</strong><span>{service.type}</span>{#if service.health_check}<span class="health-label" class:health-ok={healthFor(service.id)?.state === 'healthy' && Date.now() - new Date(healthFor(service.id)?.checked_at ?? 0).getTime() <= 180_000} class:health-down={healthFor(service.id)?.state === 'down' && Date.now() - new Date(healthFor(service.id)?.checked_at ?? 0).getTime() <= 180_000}>{healthLabel(service.id)}</span>{/if}</button>{/each}</div></article>{/each}
               {#each inventoryServices.filter((service) => service.external) as service (service.id)}<article class="declared-host external-host"><div class="declared-host-heading"><span class="node-glyph external-glyph">↗</span><span><strong>{service.name}</strong><small>External service · {service.type}</small></span></div></article>{/each}
             </div>
             {#if inventoryConnections.length}<div class="declared-connections"><h3>Relationships</h3>{#each inventoryConnections as connection (connection.id)}<div><span>{declaredName(connection.source)}</span><i aria-hidden="true">→</i><span>{declaredName(connection.destination)}</span><small>{connection.type}</small></div>{/each}</div>{/if}{/if}

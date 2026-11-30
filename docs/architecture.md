@@ -35,7 +35,7 @@ The Server never terminates SSH encryption. Normal OpenSSH host key verification
 
 ## Current tables
 
-`nodes` stores stable IDs, names, persistent token hashes, and last connection time. `enrollment_tokens` stores token hashes, scoped names, expiry, and consumption time. `metrics` stores minute buckets. `docker_discoveries` stores the latest successful Docker service snapshot and collector status per host. `log_records` stores dedupe IDs and segment offsets. Schema versions live in `schema_migrations`.
+`nodes` stores stable IDs, names, persistent token hashes, and last connection time. `enrollment_tokens` stores token hashes, scoped names, expiry, and consumption time. `metrics` stores minute buckets. `docker_discoveries` stores the latest successful Docker service snapshot and collector status per host. `service_health` stores the latest configured probe result by node and service. `log_records` stores dedupe IDs and segment offsets. Schema versions live in `schema_migrations`.
 
 ## Planned boundaries
 

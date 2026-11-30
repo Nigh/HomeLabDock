@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,21 +32,28 @@ type Host struct {
 }
 
 type Service struct {
-	ID          string   `json:"id" yaml:"id"`
-	Name        string   `json:"name" yaml:"name"`
-	HostID      string   `json:"host_id,omitempty" yaml:"host_id,omitempty"`
-	External    bool     `json:"external,omitempty" yaml:"external,omitempty"`
-	Type        string   `json:"type" yaml:"type"`
-	Runtime     string   `json:"runtime,omitempty" yaml:"runtime,omitempty"`
-	RuntimeID   string   `json:"runtime_id,omitempty" yaml:"runtime_id,omitempty"`
-	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
-	Purpose     string   `json:"purpose,omitempty" yaml:"purpose,omitempty"`
-	ConfigFiles []string `json:"config_files,omitempty" yaml:"config_files,omitempty"`
-	Endpoints   []string `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
-	Ports       []int    `json:"ports,omitempty" yaml:"ports,omitempty"`
-	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
-	Criticality string   `json:"criticality,omitempty" yaml:"criticality,omitempty"`
-	DependsOn   []string `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	ID          string       `json:"id" yaml:"id"`
+	Name        string       `json:"name" yaml:"name"`
+	HostID      string       `json:"host_id,omitempty" yaml:"host_id,omitempty"`
+	External    bool         `json:"external,omitempty" yaml:"external,omitempty"`
+	Type        string       `json:"type" yaml:"type"`
+	Runtime     string       `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	RuntimeID   string       `json:"runtime_id,omitempty" yaml:"runtime_id,omitempty"`
+	Description string       `json:"description,omitempty" yaml:"description,omitempty"`
+	Purpose     string       `json:"purpose,omitempty" yaml:"purpose,omitempty"`
+	ConfigFiles []string     `json:"config_files,omitempty" yaml:"config_files,omitempty"`
+	Endpoints   []string     `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	Ports       []int        `json:"ports,omitempty" yaml:"ports,omitempty"`
+	Tags        []string     `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Criticality string       `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+	DependsOn   []string     `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	HealthCheck *HealthCheck `json:"health_check,omitempty" yaml:"health_check,omitempty"`
+}
+
+type HealthCheck struct {
+	Type    string `json:"type" yaml:"type"`
+	Target  string `json:"target" yaml:"target"`
+	Timeout int    `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
 }
 
 type Connection struct {
@@ -254,6 +264,7 @@ func validate(inv Inventory) error {
 		ids[host.ID], names[host.Name] = true, true
 	}
 	serviceIDs := map[string]bool{}
+	checksPerHost := map[string]int{}
 	for _, service := range inv.Services {
 		if !safeID.MatchString(service.ID) || service.Name == "" || serviceIDs[service.ID] {
 			return fmt.Errorf("invalid or duplicate service id %q", service.ID)
@@ -267,6 +278,38 @@ func validate(inv Inventory) error {
 		for _, port := range service.Ports {
 			if port < 1 || port > 65535 {
 				return fmt.Errorf("service %q has invalid port %d", service.ID, port)
+			}
+		}
+		if check := service.HealthCheck; check != nil {
+			if service.External {
+				return fmt.Errorf("service %q health checks require a managed host", service.ID)
+			}
+			checksPerHost[service.HostID]++
+			if checksPerHost[service.HostID] > 128 {
+				return fmt.Errorf("host %q has more than 128 health checks", service.HostID)
+			}
+			if check.Timeout < 0 || check.Timeout > 10 {
+				return fmt.Errorf("service %q health check timeout must be zero (default) or at most 10 seconds", service.ID)
+			}
+			if check.Type == "tcp" {
+				host, portText, err := net.SplitHostPort(check.Target)
+				port, portErr := strconv.Atoi(portText)
+				if err != nil || host == "" || portErr != nil || port < 1 || port > 65535 {
+					return fmt.Errorf("service %q has invalid TCP health check target", service.ID)
+				}
+			} else if check.Type == "http" || check.Type == "https" {
+				target, err := url.ParseRequestURI(check.Target)
+				valid := err == nil && target.Scheme == check.Type && target.Hostname() != "" && target.User == nil && target.Fragment == ""
+				if valid {
+					portText := target.Port()
+					port, portErr := strconv.Atoi(portText)
+					valid = portText == "" || portErr == nil && port >= 1 && port <= 65535
+				}
+				if !valid {
+					return fmt.Errorf("service %q has invalid HTTP health check target", service.ID)
+				}
+			} else {
+				return fmt.Errorf("service %q has unsupported health check type", service.ID)
 			}
 		}
 		serviceIDs[service.ID] = true
