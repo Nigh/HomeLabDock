@@ -69,8 +69,13 @@ func (a tunnelAddr) Network() string { return string(a) }
 func (a tunnelAddr) String() string  { return string(a) }
 
 func YamuxConfig() *yamux.Config {
+	return YamuxConfigWithKeepAlive(30 * time.Second)
+}
+
+func YamuxConfigWithKeepAlive(interval time.Duration) *yamux.Config {
 	config := yamux.DefaultConfig()
 	config.LogOutput = io.Discard
 	config.AcceptBacklog = 128
+	config.KeepAliveInterval = interval
 	return config
 }

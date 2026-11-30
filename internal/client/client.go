@@ -46,6 +46,7 @@ type Config struct {
 	MetricsInterval                                                              time.Duration
 	MaxStreams                                                                   int
 	ReconnectMin, ReconnectMax                                                   time.Duration
+	HeartbeatInterval                                                            time.Duration
 }
 type identity struct {
 	NodeName string `json:"node_name"`
@@ -109,6 +110,12 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	if cfg.ReconnectMin < time.Second || cfg.ReconnectMax < cfg.ReconnectMin || cfg.ReconnectMax > 5*time.Minute {
 		return nil, errors.New("reconnect delays must be between 1s and 5m, with maximum not below minimum")
+	}
+	if cfg.HeartbeatInterval == 0 {
+		cfg.HeartbeatInterval = 30 * time.Second
+	}
+	if cfg.HeartbeatInterval < 5*time.Second || cfg.HeartbeatInterval > 2*time.Minute {
+		return nil, errors.New("heartbeat interval must be between 5s and 2m")
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
@@ -175,7 +182,7 @@ func (c *Client) connect(ctx context.Context) error {
 		}
 	}()
 	conn.SetReadLimit(4 << 20)
-	mux, err := yamux.Client(tunnel.NewWebSocketConn(conn), tunnel.YamuxConfig())
+	mux, err := yamux.Client(tunnel.NewWebSocketConn(conn), tunnel.YamuxConfigWithKeepAlive(c.cfg.HeartbeatInterval))
 	if err != nil {
 		return err
 	}

@@ -74,6 +74,20 @@ func TestNewValidatesReconnectDelayBounds(t *testing.T) {
 	}
 }
 
+func TestNewValidatesHeartbeatInterval(t *testing.T) {
+	for _, interval := range []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute} {
+		_, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", HeartbeatInterval: interval}, nil)
+		if err != nil {
+			t.Fatalf("heartbeat interval %s rejected: %v", interval, err)
+		}
+	}
+	for _, interval := range []time.Duration{time.Second, 3 * time.Minute} {
+		if _, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", HeartbeatInterval: interval}, nil); err == nil {
+			t.Fatalf("heartbeat interval %s accepted", interval)
+		}
+	}
+}
+
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,

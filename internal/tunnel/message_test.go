@@ -9,9 +9,18 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func TestYamuxConfigUsesRequestedKeepAliveInterval(t *testing.T) {
+	interval := 12 * time.Second
+	config := YamuxConfigWithKeepAlive(interval)
+	if config.KeepAliveInterval != interval || !config.EnableKeepAlive {
+		t.Fatalf("unexpected keepalive config: enabled=%v interval=%s", config.EnableKeepAlive, config.KeepAliveInterval)
+	}
+}
 
 func TestMessageConnReadJoinsFramesAndHonorsHalfClose(t *testing.T) {
 	upgrader := websocket.Upgrader{}
