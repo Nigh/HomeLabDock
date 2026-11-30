@@ -167,12 +167,51 @@ func TestDiscoveryServiceHistoryRecordsChangesAndIgnoresPartialAbsence(t *testin
 	if err != nil || len(observations) != 3 {
 		t.Fatalf("service history has %d entries, err=%v: %+v", len(observations), err, observations)
 	}
-	if observations[0].Service.ID != other.ID || observations[1].Service.State != "exited" || observations[2].Service.State != "running" || observations[0].ObservedAt.Before(observations[1].ObservedAt) {
+	if observations[0].Service.ID != other.ID || observations[0].EventType != "added" || observations[1].Service.State != "exited" || observations[1].EventType != "changed" || observations[2].Service.State != "running" || observations[2].EventType != "added" || observations[0].ObservedAt.Before(observations[1].ObservedAt) {
 		t.Fatalf("unexpected service history order/content: %+v", observations)
 	}
 	limited, err := s.DiscoveryServiceHistory(node.ID, 1)
 	if err != nil || len(limited) != 1 || limited[0].Service.ID != other.ID {
 		t.Fatalf("bounded service history query = %+v, err=%v", limited, err)
+	}
+}
+
+func TestDiscoveryServiceRemovalRequiresSuccessfulMatchingCollector(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-removal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("service-removal-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-removal-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	service := discovery.Service{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running"}
+	service.ObservedAt = at
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Collectors: map[string]string{"docker": "ok"}, Services: []discovery.Service{service}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at.Add(time.Minute), CollectorStatus: "error", Collectors: map[string]string{"docker": "error"}}); err != nil {
+		t.Fatal(err)
+	}
+	var current int
+	if err = s.db.QueryRow(`SELECT count(*) FROM discovery_service_current WHERE node_id=? AND service_id=?`, node.ID, service.ID).Scan(&current); err != nil || current != 1 {
+		t.Fatalf("failed collector removed current service: count=%d err=%v", current, err)
+	}
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at.Add(2 * time.Minute), CollectorStatus: "ok", Collectors: map[string]string{"docker": "ok"}}); err != nil {
+		t.Fatal(err)
+	}
+	observations, err := s.DiscoveryServiceHistory(node.ID, 10)
+	if err != nil || len(observations) != 2 || observations[0].EventType != "removed" || observations[0].Service.ID != service.ID || observations[0].ObservedAt.Before(at.Add(2*time.Minute)) {
+		t.Fatalf("successful empty scan did not record removal: events=%+v err=%v", observations, err)
+	}
+	if err = s.db.QueryRow(`SELECT count(*) FROM discovery_service_current WHERE node_id=? AND service_id=?`, node.ID, service.ID).Scan(&current); err != nil || current != 0 {
+		t.Fatalf("removed service remains current: count=%d err=%v", current, err)
 	}
 }
 

@@ -132,6 +132,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		db.Close()
 		return nil, err
 	}
+	if err = ensureDiscoveryServiceEventSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -222,6 +226,26 @@ func ensureServiceMetricsSchema(db *sql.DB) error {
 			_ = tx.Rollback()
 			return fmt.Errorf("service metrics migration: %w", err)
 		}
+	}
+	return tx.Commit()
+}
+
+func ensureDiscoveryServiceEventSchema(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=11`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`ALTER TABLE discovery_service_history ADD COLUMN event_type TEXT NOT NULL DEFAULT 'changed'`); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("discovery service event migration: %w", err)
+	}
+	if _, err = tx.Exec(`INSERT INTO schema_migrations(version) VALUES(11)`); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 	return tx.Commit()
 }
@@ -1157,6 +1181,7 @@ type ObservedDiscovery struct {
 	LastAttemptAt    time.Time                     `json:"last_attempt_at"`
 	CollectorStatus  string                        `json:"collector_status"`
 	CollectorError   string                        `json:"collector_error,omitempty"`
+	Collectors       map[string]string             `json:"collectors,omitempty"`
 	Services         []discovery.Service           `json:"services"`
 	ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
 	MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
@@ -1168,6 +1193,7 @@ type DiscoveryServiceObservation struct {
 	NodeID     string            `json:"node_id"`
 	Host       string            `json:"host"`
 	ObservedAt time.Time         `json:"observed_at"`
+	EventType  string            `json:"event_type"`
 	Service    discovery.Service `json:"service"`
 }
 
@@ -1216,12 +1242,13 @@ func (s *Store) HealthChecks(serviceID string) ([]ObservedHealth, error) {
 func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) error {
 	payload, err := json.Marshal(struct {
 		CollectedAt      time.Time                     `json:"collected_at"`
+		Collectors       map[string]string             `json:"collectors,omitempty"`
 		Services         []discovery.Service           `json:"services"`
 		ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
 		MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
 		Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
 		NetworkTruncated bool                          `json:"network_truncated,omitempty"`
-	}{snapshot.CollectedAt, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
+	}{snapshot.CollectedAt, snapshot.Collectors, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
 	if err != nil {
 		return err
 	}
@@ -1277,12 +1304,36 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 		if marshalErr != nil {
 			return marshalErr
 		}
+		eventType := "changed"
+		if !exists {
+			eventType = "added"
+		}
 		if !exists || string(oldState) != string(newState) {
-			if _, err = tx.Exec(`INSERT OR IGNORE INTO discovery_service_history(node_id,service_id,observed_at,payload) VALUES(?,?,?,?)`, nodeID, service.ID, historyAt, string(servicePayload)); err != nil {
+			if _, err = tx.Exec(`INSERT OR IGNORE INTO discovery_service_history(node_id,service_id,observed_at,payload,event_type) VALUES(?,?,?,?,?)`, nodeID, service.ID, historyAt, string(servicePayload), eventType); err != nil {
 				return err
 			}
 		}
 		if _, err = tx.Exec(`INSERT INTO discovery_service_current(node_id,service_id,observed_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id) DO UPDATE SET observed_at=excluded.observed_at,payload=excluded.payload`, nodeID, service.ID, historyAt, string(servicePayload)); err != nil {
+			return err
+		}
+	}
+	currentIDs := make(map[string]bool, len(snapshot.Services))
+	for _, service := range snapshot.Services {
+		currentIDs[service.ID] = true
+	}
+	for id, old := range previousByID {
+		if currentIDs[id] || snapshot.Collectors[old.Runtime] != "ok" {
+			continue
+		}
+		old.ObservedAt = snapshot.CollectedAt.UTC()
+		servicePayload, marshalErr := json.Marshal(old)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO discovery_service_history(node_id,service_id,observed_at,payload,event_type) VALUES(?,?,?,?,?)`, nodeID, id, historyAt, string(servicePayload), "removed"); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`DELETE FROM discovery_service_current WHERE node_id=? AND service_id=?`, nodeID, id); err != nil {
 			return err
 		}
 	}
@@ -1329,7 +1380,7 @@ func (s *Store) DiscoveryServiceHistory(nodeID string, limit int) ([]DiscoverySe
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT h.node_id,n.name,h.observed_at,h.payload FROM discovery_service_history h JOIN nodes n ON n.id=h.node_id WHERE h.node_id=? ORDER BY h.observed_at DESC,h.id DESC LIMIT ?`, nodeID, limit)
+	rows, err := s.db.Query(`SELECT h.node_id,n.name,h.observed_at,h.event_type,h.payload FROM discovery_service_history h JOIN nodes n ON n.id=h.node_id WHERE h.node_id=? ORDER BY h.observed_at DESC,h.id DESC LIMIT ?`, nodeID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1338,7 +1389,7 @@ func (s *Store) DiscoveryServiceHistory(nodeID string, limit int) ([]DiscoverySe
 	for rows.Next() {
 		var observation DiscoveryServiceObservation
 		var observedAt, payload string
-		if err = rows.Scan(&observation.NodeID, &observation.Host, &observedAt, &payload); err != nil {
+		if err = rows.Scan(&observation.NodeID, &observation.Host, &observedAt, &observation.EventType, &payload); err != nil {
 			return nil, err
 		}
 		if observation.ObservedAt, err = time.Parse(time.RFC3339Nano, observedAt); err != nil {
@@ -1423,6 +1474,7 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 		}
 		item.LastAttemptAt, _ = time.Parse(time.RFC3339Nano, attempted)
 		var snapshot struct {
+			Collectors       map[string]string             `json:"collectors"`
 			Services         []discovery.Service           `json:"services"`
 			ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics"`
 			MetricsTruncated bool                          `json:"service_metrics_truncated"`
@@ -1433,6 +1485,7 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 			return nil, err
 		}
 		item.Services = snapshot.Services
+		item.Collectors = snapshot.Collectors
 		item.ServiceMetrics = snapshot.ServiceMetrics
 		item.MetricsTruncated = snapshot.MetricsTruncated
 		item.Connections = snapshot.Connections

@@ -112,12 +112,11 @@ func TestNewConfiguresBoundedOfflineQueues(t *testing.T) {
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,
-		discoveryResult{snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "systemd-ssh", Name: "ssh.service", Runtime: "systemd", RuntimeID: "ssh.service", State: "running"}}}},
-		discoveryResult{snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running"}}, ServiceMetrics: []discovery.ServiceMetric{{ServiceID: "docker-web", MemoryUsedBytes: 1234}}}},
-		discoveryResult{snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "systemd-user-app", Name: "user/app.service", Runtime: "systemd", RuntimeID: "user:app.service", State: "running"}}}, err: errors.New("user systemd bus unavailable")},
-		discoveryResult{err: errors.New("PM2 daemon unavailable")},
+		discoveryResult{runtime: "systemd", snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "systemd-ssh", Name: "ssh.service", Runtime: "systemd", RuntimeID: "ssh.service", State: "running"}}}},
+		discoveryResult{runtime: "docker", snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running"}}, ServiceMetrics: []discovery.ServiceMetric{{ServiceID: "docker-web", MemoryUsedBytes: 1234}}}},
+		discoveryResult{runtime: "pm2", err: errors.New("PM2 daemon unavailable")},
 	)
-	if snapshot.CollectorStatus != "error" || !strings.Contains(snapshot.CollectorError, "PM2 daemon unavailable") || len(snapshot.Services) != 3 || !snapshot.Services[0].ObservedAt.Equal(at) || !snapshot.Services[1].ObservedAt.Equal(at) || len(snapshot.ServiceMetrics) != 1 || !snapshot.ServiceMetrics[0].CollectedAt.Equal(at) || snapshot.Validate(at) != nil {
+	if snapshot.CollectorStatus != "error" || !strings.Contains(snapshot.CollectorError, "PM2 daemon unavailable") || snapshot.Collectors["docker"] != "ok" || snapshot.Collectors["pm2"] != "error" || len(snapshot.Services) != 2 || !snapshot.Services[0].ObservedAt.Equal(at) || !snapshot.Services[1].ObservedAt.Equal(at) || len(snapshot.ServiceMetrics) != 1 || !snapshot.ServiceMetrics[0].CollectedAt.Equal(at) || snapshot.Validate(at) != nil {
 		t.Fatalf("partial collector result = %+v", snapshot)
 	}
 }

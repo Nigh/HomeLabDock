@@ -366,23 +366,23 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 		results := make([]discoveryResult, 0, 5)
 		if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery {
 			snapshot, err := c.systemd.Collect(ctx)
-			results = append(results, discoveryResult{snapshot, err})
+			results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
 		}
 		if len(c.cfg.PM2Homes) != 0 {
 			snapshot, err := c.pm2.Collect(ctx)
-			results = append(results, discoveryResult{snapshot, err})
+			results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
 		}
 		if c.cfg.DockerSocket != "" {
 			snapshot, err := c.docker.Collect(ctx)
-			results = append(results, discoveryResult{snapshot, err})
+			results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
 		}
 		if len(c.cfg.FRPConfigs) != 0 {
 			snapshot, err := c.frp.Collect(ctx)
-			results = append(results, discoveryResult{snapshot, err})
+			results = append(results, discoveryResult{runtime: "frp", snapshot: snapshot, err: err})
 		}
 		if c.cfg.NetworkDiscovery {
 			snapshot, err := c.network.Collect(ctx)
-			results = append(results, discoveryResult{snapshot, err})
+			results = append(results, discoveryResult{snapshot: snapshot, err: err})
 		}
 		snapshot := combineDiscoveryResults(collectedAt, results...)
 		if snapshot.CollectorStatus == "error" {
@@ -404,15 +404,23 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 }
 
 type discoveryResult struct {
+	runtime  string
 	snapshot discovery.Snapshot
 	err      error
 }
 
 func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery.Snapshot {
-	snapshot := discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: make([]discovery.Service, 0), Connections: make([]discovery.NetworkConnection, 0)}
+	snapshot := discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Collectors: make(map[string]string), Services: make([]discovery.Service, 0), Connections: make([]discovery.NetworkConnection, 0)}
 	var failures []string
 	servicesTruncated := false
 	for _, result := range results {
+		if result.runtime != "" {
+			status := "ok"
+			if result.err != nil {
+				status = "error"
+			}
+			snapshot.Collectors[result.runtime] = status
+		}
 		if result.err != nil {
 			failures = append(failures, truncateError(result.err.Error(), 256))
 		}
@@ -451,6 +459,9 @@ func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery
 	snapshot.ServiceMetrics = filteredMetrics
 	if servicesTruncated {
 		failures = append(failures, "combined runtime discovery capped at 2048 services")
+		for runtime := range snapshot.Collectors {
+			snapshot.Collectors[runtime] = "error"
+		}
 	}
 	if len(failures) != 0 {
 		snapshot.CollectorStatus = "error"

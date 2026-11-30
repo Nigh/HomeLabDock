@@ -34,6 +34,7 @@ type Snapshot struct {
 	CollectedAt      time.Time           `json:"collected_at"`
 	CollectorStatus  string              `json:"collector_status,omitempty"`
 	CollectorError   string              `json:"collector_error,omitempty"`
+	Collectors       map[string]string   `json:"collectors,omitempty"`
 	Services         []Service           `json:"services"`
 	ServiceMetrics   []ServiceMetric     `json:"service_metrics,omitempty"`
 	MetricsTruncated bool                `json:"service_metrics_truncated,omitempty"`
@@ -70,6 +71,14 @@ func (s Snapshot) Validate(now time.Time) error {
 	}
 	if len(s.CollectorError) > 256 {
 		return errors.New("discovery collector error is too long")
+	}
+	if len(s.Collectors) > 4 {
+		return errors.New("too many runtime collector statuses")
+	}
+	for runtime, status := range s.Collectors {
+		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp") || (status != "ok" && status != "error") {
+			return errors.New("invalid runtime collector status")
+		}
 	}
 	if len(s.Services) > 2048 {
 		return errors.New("discovery snapshot exceeds 2048 services")
