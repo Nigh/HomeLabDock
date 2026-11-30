@@ -25,7 +25,7 @@
 
 ## Remaining against the supplied specification
 
-- Docker-based multi-node end-to-end environment and rsync-specific acceptance coverage (OpenSSH commands and SCP’s default SFTP-based upload/download pass locally).
+- Complete Docker Compose multi-node test environment with Git remote and monitored sample services. Locally, the Server has passed tests with two independent Clients, each SSH alias, SCP/SFTP transfers, and rsync in both directions.
 - Historical metric downsampling, PM2/systemd/FRP discovery, host metadata and full service/connection topology.
 - Docker stdout, PM2, systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
 - Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.

@@ -164,7 +164,7 @@ docker build --target server -t homelabdock/server:dev .
 docker build --target client -t homelabdock/client:dev .
 ```
 
-The Go integration suite verifies authenticated registration, inventory authorization, half-close behavior, and restricted-port handling. When Docker and OpenSSH client tools are available, it also builds a temporary OpenSSH server, pins its host key, and verifies a real SSH command plus SCP upload/download through `labctl dial`. That test skips when Docker is unavailable. Neither test replaces real cross-border network or Cloudflare Tunnel acceptance testing.
+The Go integration suite verifies authenticated registration, inventory authorization, half-close behavior, and restricted-port handling. When Docker and OpenSSH client tools are available, it builds a temporary OpenSSH server, starts two independent Clients, pins the SSH host key, and verifies both node aliases plus SCP upload/download through `labctl dial`. If local `rsync` is installed, it also checks rsync in both directions. The test skips when Docker is unavailable. Neither test replaces real cross-border network or Cloudflare Tunnel acceptance testing.
 
 ## Known limitations
 
