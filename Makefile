@@ -5,6 +5,7 @@ web:
 
 test:
 	go test ./...
+	sh tests/scripts/backup_restore.sh
 	cd web && npm run check
 
 vet:

@@ -168,6 +168,8 @@ Use `labctl status` for current host, service, discovery, and per-probe health s
 
 ## Storage and recovery
 
+Create a consistent Server data backup and restore it with the scripts documented in [recovery](docs/recovery.md).
+
 - Server database: `$HOMELABDOCK_DATA_DIR/HomeLabDock.db` (SQLite WAL).
 - Server log segments and their SQLite index: `$HOMELABDOCK_DATA_DIR/logs/` (active daily JSONL, closed Zstandard-compressed segments, configurable retention, 10 GiB default quota).
 - Declared workspace: `$HOMELABDOCK_DATA_DIR/workspace/` (`inventory/*.yaml`, generated `AGENTS.md`, host/config and operations directories). Current machine-readable state is atomically exported to `runtime/status/`; a compact daily snapshot is written under `snapshots/`.
@@ -182,7 +184,7 @@ Git synchronization uses a local working tree as declared-state storage. When a 
 ## Development and checks
 
 ```sh
-make test       # Go unit/integration tests and Svelte type/accessibility diagnostics
+make test       # Go unit/integration tests, backup/restore script check, and Svelte diagnostics
 make vet        # go vet
 make build      # frontend build + all Go binaries in bin/
 
