@@ -92,7 +92,7 @@ const defaultAgents = `# HomeLabDock infrastructure workspace
 - ` + "`access/`" + `: SSH aliases, known host keys, route preferences, and recovery instructions.
 - ` + "`operations/active/`" + `: unresolved issues and temporary workarounds only.
 - ` + "`operations/runbooks/`" + ` and ` + "`operations/decisions/`" + `: reusable procedures and durable architecture decisions.
-- ` + "`snapshots/`" + `: compact last-known state exports; ` + "`runtime/`" + ` is live generated state and is not committed.
+- ` + "`snapshots/`" + `: compact daily last-known state exports; ` + "`runtime/status/`" + `: current generated JSON status, not committed.
 - ` + "`secrets/`" + `: commit only SOPS-encrypted data. Keep age identities outside this repository.
 
 ## Operating guidance

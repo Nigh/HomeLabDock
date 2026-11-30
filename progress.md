@@ -16,13 +16,14 @@
 - Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, 30-day retention and configurable 10 GiB default disk quota. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
 - Declared inventory editor and separate declared service/connection inventory display.
 - Optional Docker Engine API discovery for running/exited containers and Compose project membership, with stable candidate IDs, image/state/health/port observations, authenticated upload, SQLite latest-snapshot storage, and host detail UI. It never mutates declared inventory.
+- Atomic, versioned `/runtime/status/{hosts,services,connections}.json` exports every 30 seconds plus a daily JSON snapshot under the Git workspace; inventory edits refresh the current day. Symlinked export directories are rejected.
 - Git workspace with local commits, private SSH remote sync, first-import handling, fast-forward updates, divergence protection, common-secret scanning, sync status UI, and `labctl sync`. The server coordinates cooperating UI/sync/manual flock operations.
 - Docker Server and Client images built for linux/amd64; Go binaries cross-compile for linux/arm64. Compose examples, CI and deployment/security/recovery documentation are in place. The local environment cannot execute arm64 image build steps without QEMU; CI image workflow includes QEMU.
 
 ## Remaining against the supplied specification
 
 - Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
-- Historical metric downsampling/retention controls, PM2/systemd/FRP discovery, health checks, host metadata and service/connection charts/topology.
+- Historical metric downsampling/retention controls, PM2/systemd/FRP discovery, health checks, host metadata and full service/connection topology.
 - Docker stdout, PM2, systemd journal collectors; log live tail/export and compression/downsampling; configurable log retention and segment maintenance.
 - Admin SSH workspace, xterm.js browser terminal, full operations/settings pages, PM2/systemd/FRP discovery, and health checks.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.

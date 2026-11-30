@@ -33,19 +33,22 @@ import (
 )
 
 type Server struct {
-	adminToken   string
-	secureCookie bool
-	hub          *hub.Hub
-	workspace    *inventory.Workspace
-	gitSync      *gitsync.Sync
-	gitRunning   atomic.Bool
-	gitCtx       context.Context
-	gitCancel    context.CancelFunc
-	gitDone      chan struct{}
-	gitWG        sync.WaitGroup
-	log          *slog.Logger
-	mu           sync.RWMutex
-	sessions     map[string]time.Time
+	adminToken    string
+	secureCookie  bool
+	hub           *hub.Hub
+	workspace     *inventory.Workspace
+	workspacePath string
+	statusDone    chan struct{}
+	statusCancel  context.CancelFunc
+	gitSync       *gitsync.Sync
+	gitRunning    atomic.Bool
+	gitCtx        context.Context
+	gitCancel     context.CancelFunc
+	gitDone       chan struct{}
+	gitWG         sync.WaitGroup
+	log           *slog.Logger
+	mu            sync.RWMutex
+	sessions      map[string]time.Time
 }
 
 func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Server, error) {
@@ -82,7 +85,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, gitSync: gitSync, log: log, sessions: map[string]time.Time{}}, nil
+	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, log: log, sessions: map[string]time.Time{}}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -217,6 +220,9 @@ func (s *Server) updateInventory(w http.ResponseWriter, r *http.Request) {
 	if err = s.workspace.Update(r.PathValue("file"), content); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if err = s.publishStatus(true); err != nil {
+		s.log.Warn("inventory status snapshot failed", "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -563,8 +569,19 @@ func (s *Server) dial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.statusCancel != nil {
+		s.statusCancel()
+	}
 	if s.gitCancel != nil {
 		s.gitCancel()
+	}
+	if s.statusDone != nil {
+		select {
+		case <-s.statusDone:
+		case <-ctx.Done():
+		}
+	}
+	if s.gitDone != nil {
 		select {
 		case <-s.gitDone:
 		case <-ctx.Done():
@@ -576,6 +593,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-finished:
 	case <-ctx.Done():
 	}
+
 	s.mu.Lock()
 	s.sessions = map[string]time.Time{}
 	s.mu.Unlock()

@@ -39,4 +39,4 @@ The Server never terminates SSH encryption. Normal OpenSSH host key verification
 
 ## Planned boundaries
 
-Declared YAML inventory and Git workspace remain canonical for intent. Runtime status, metric points, event indices, and log chunks will remain separate. Observations will not rewrite declared state.
+Declared YAML inventory and Git workspace remain canonical for intent. Atomic machine-readable runtime status files are ignored by Git; compact daily snapshots are committed with declared state. Metrics and logs remain separate. Observations never rewrite declared state.

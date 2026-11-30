@@ -141,7 +141,7 @@ Query logs from the terminal with `labctl logs --host cn-vps --service app --sin
 
 - Server database: `$HOMELABDOCK_DATA_DIR/HomeLabDock.db` (SQLite WAL).
 - Server log segments and their SQLite index: `$HOMELABDOCK_DATA_DIR/logs/` (daily JSONL, 30-day retention, 10 GiB default quota).
-- Declared workspace: `$HOMELABDOCK_DATA_DIR/workspace/` (`inventory/*.yaml`, generated `AGENTS.md`, host/config and operations directories).
+- Declared workspace: `$HOMELABDOCK_DATA_DIR/workspace/` (`inventory/*.yaml`, generated `AGENTS.md`, host/config and operations directories). Current machine-readable state is atomically exported to `runtime/status/`; a compact daily snapshot is written under `snapshots/`.
 - Client identity: `$HOMELABDOCK_DATA_DIR/identity.json` (atomic write, file mode `0600`).
 - Back up the complete Server data directory while the Server is stopped or with a SQLite-aware backup process. Do not copy only the main `.db` file while WAL is active.
 - Keep administrator, Cloudflare Access, and Client data-volume credentials out of Git.
@@ -165,8 +165,8 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 ## Known limitations
 
 - The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, manual graph editing/filtering, non-Docker runtime discovery, and service health checks are not implemented. Host detail charts show recent CPU and memory samples only.
-- PM2/systemd/FRP discovery, health checks, and periodic snapshots are not implemented. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
-- The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, automated snapshot export, full workspace restore, discovered runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
+- PM2/systemd/FRP discovery and health checks are not implemented. Runtime status JSON refreshes every 30 seconds; one compact snapshot per UTC day is written and inventory edits refresh that day’s snapshot. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
+- The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, full historical service snapshot export, discovered non-Docker runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
 - The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.
 - The Client currently supports one SSH target per host, with a fixed port, and does not provide general TCP forwarding.

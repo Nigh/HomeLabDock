@@ -42,6 +42,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		t.Fatalf("unauthenticated inventory status = %d", resp.StatusCode)
 	}
 
+	message := []byte("ssh-stream-roundtrip")
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -49,23 +50,15 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	defer echo.Close()
 	go func() {
 		for {
-			c, e := echo.Accept()
-			if e != nil {
+			c, acceptErr := echo.Accept()
+			if acceptErr != nil {
 				return
 			}
 			go func() {
 				defer c.Close()
-				buffer := make([]byte, 1024)
-				for {
-					n, readErr := c.Read(buffer)
-					if n > 0 {
-						if _, writeErr := c.Write(buffer[:n]); writeErr != nil {
-							return
-						}
-					}
-					if readErr != nil {
-						return
-					}
+				got := make([]byte, len(message))
+				if _, readErr := io.ReadFull(c, got); readErr == nil {
+					_, _ = c.Write(got)
 				}
 			}()
 		}
@@ -223,11 +216,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := tunnel.NewMessageConn(conn)
-	message := []byte("ssh-stream-roundtrip")
 	if _, err = stream.Write(message); err != nil {
-		t.Fatal(err)
-	}
-	if err = stream.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	got := make([]byte, len(message))
@@ -236,6 +225,9 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	if string(got) != string(message) {
 		t.Fatalf("round trip = %q", got)
+	}
+	if err = stream.CloseWrite(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = stream.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("half-close read error = %v, want EOF", err)
@@ -551,5 +543,66 @@ func TestGitSyncAPIRequiresAuthenticationAndReportsLocalWorkspace(t *testing.T) 
 	}
 	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.Local == "" || result.Remote != "" || result.Syncing {
 		t.Fatalf("local Git status: %+v err=%v status=%d", result, err, response.StatusCode)
+	}
+}
+
+func TestWorkspaceRuntimeStatusAndDailySnapshotExport(t *testing.T) {
+	dataDir := t.TempDir()
+	app, err := New(dataDir, strings.Repeat("s", 40), false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	if err = app.publishStatus(true); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(dataDir, "workspace")
+	for _, name := range []string{"hosts.json", "services.json", "connections.json"} {
+		path := filepath.Join(workspace, "runtime", "status", name)
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var header struct {
+			Schema int       `json:"schema_version"`
+			AsOf   time.Time `json:"as_of"`
+		}
+		if json.Unmarshal(data, &header) != nil || header.Schema != 1 || header.AsOf.IsZero() {
+			t.Fatalf("invalid runtime status %s: %s", name, data)
+		}
+		info, statErr := os.Stat(path)
+		if statErr != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("unsafe status file mode for %s: %v %v", name, info, statErr)
+		}
+	}
+	snapshot := filepath.Join(workspace, "snapshots", "state-"+time.Now().UTC().Format("2006-01-02")+".json")
+	if _, err = os.Stat(snapshot); err != nil {
+		t.Fatalf("daily snapshot missing: %v", err)
+	}
+	if err = app.publishStatus(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusExportRejectsWorkspaceSymlink(t *testing.T) {
+	dataDir := t.TempDir()
+	app, err := New(dataDir, strings.Repeat("t", 40), false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	workspace := filepath.Join(dataDir, "workspace")
+	outside := t.TempDir()
+	if err = os.RemoveAll(filepath.Join(workspace, "runtime")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(outside, filepath.Join(workspace, "runtime")); err != nil {
+		t.Fatal(err)
+	}
+	if err = app.publishStatus(false); err == nil {
+		t.Fatal("status export followed a workspace symlink")
+	}
+	if _, err = os.Stat(filepath.Join(outside, "status", "hosts.json")); !os.IsNotExist(err) {
+		t.Fatalf("wrote outside workspace: %v", err)
 	}
 }
