@@ -103,7 +103,7 @@ func TestSystemdCollectorReadsUnitAndUnitFileMetadata(t *testing.T) {
 	}
 	bin := t.TempDir()
 	script := filepath.Join(bin, "systemctl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase $1 in\n  list-units) printf '%s\\n' 'ssh.service loaded active running OpenSSH server';;\n  list-unit-files) printf '%s\\n' 'ssh.service enabled enabled';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase $1 in\n  list-units) printf '%s\\n' 'ssh.service loaded active running OpenSSH server';;\n  list-unit-files) printf '%s\\n' 'ssh.service enabled enabled';;\n  show) printf '%s\\n' 'CPUUsageNSec=1000000000' 'MemoryCurrent=4096' 'NRestarts=2';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -111,8 +111,11 @@ func TestSystemdCollectorReadsUnitAndUnitFileMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || snapshot.Services[0].Description != "OpenSSH server" || snapshot.Services[0].SubState != "running" || snapshot.Services[0].UnitFileState != "enabled" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") {
+	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || snapshot.Services[0].Description != "OpenSSH server" || snapshot.Services[0].SubState != "running" || snapshot.Services[0].UnitFileState != "enabled" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") || snapshot.Services[0].RestartCount == nil || *snapshot.Services[0].RestartCount != 2 || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].MemoryUsedBytes != 4096 || snapshot.ServiceMetrics[0].CPUPercent != nil {
 		t.Fatalf("systemd snapshot = %+v", snapshot)
+	}
+	if err := snapshot.Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("valid systemd resource snapshot rejected: %v", err)
 	}
 }
 
@@ -128,13 +131,65 @@ func TestNormalizeSystemdUnitFilesRejectsMalformedRows(t *testing.T) {
 	}
 }
 
+func TestSystemdMetricsUseCumulativeCPUAndExposeMemoryAndRestarts(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemctl is a Linux collector")
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "systemctl")
+	body := "#!/bin/sh\n[ \"$1\" = show ] || exit 3\nprintf 'CPUUsageNSec=%s\\nMemoryCurrent=2048\\nNRestarts=4\\n' \"$CPU_USAGE\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CPU_USAGE", "1000000000")
+	collector := NewSystemd(true, false)
+	at := time.Now().UTC()
+	services := []Service{{ID: "systemd-api", Name: "api.service", Runtime: "systemd", RuntimeID: "api.service", State: "running"}}
+	first, truncated, err := collector.collectSystemdMetrics(context.Background(), services, false, at)
+	if err != nil || truncated || len(first) != 1 || first[0].CPUPercent != nil || first[0].MemoryUsedBytes != 2048 || services[0].RestartCount == nil || *services[0].RestartCount != 4 {
+		t.Fatalf("first systemd sample = %+v services=%+v truncated=%v err=%v", first, services, truncated, err)
+	}
+	if err = os.Setenv("CPU_USAGE", "1500000000"); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := collector.collectSystemdMetrics(context.Background(), services, false, at.Add(time.Second))
+	if err != nil || len(second) != 1 || second[0].CPUPercent == nil || *second[0].CPUPercent != 50 || second[0].MemoryUsedBytes != 2048 {
+		t.Fatalf("subsequent systemd sample = %+v err=%v", second, err)
+	}
+}
+
+func TestSystemdMetricsRotateAndKeepLastKnownRestartCounts(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemctl is a Linux collector")
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "systemctl")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = show ] || exit 3\nprintf '%s\\n' 'CPUUsageNSec=1000000000' 'MemoryCurrent=2048' 'NRestarts=1'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	services := make([]Service, 33)
+	for i := range services {
+		id := fmt.Sprintf("systemd-unit-%02d", i)
+		services[i] = Service{ID: id, Name: id + ".service", Runtime: "systemd", RuntimeID: id + ".service", State: "running"}
+	}
+	collector := NewSystemd(true, false)
+	collector.metricsAt[0] = 32
+	collector.restartCounts = map[string]uint64{"systemd:systemd-unit-31": 7}
+	metrics, truncated, err := collector.collectSystemdMetrics(context.Background(), services, false, time.Now().UTC())
+	if err != nil || !truncated || len(metrics) != 32 || services[32].RestartCount == nil || *services[32].RestartCount != 1 || services[31].RestartCount == nil || *services[31].RestartCount != 7 {
+		t.Fatalf("rotating systemd sample lost bounds or cached restart counts: metrics=%d truncated=%v selected=%+v cached=%+v err=%v", len(metrics), truncated, services[32], services[31], err)
+	}
+}
+
 func TestSystemdCollectorIncludesUserManagerAndKeepsSystemResultsOnUserBusFailure(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("systemctl is a Linux collector")
 	}
 	bin := t.TempDir()
 	script := filepath.Join(bin, "systemctl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase \"$1:$2\" in\n  --user:list-units) printf '%s\\n' 'app.service loaded active running User application';;\n  --user:list-unit-files) printf '%s\\n' 'app.service enabled-runtime enabled';;\n  list-units:*) printf '%s\\n' 'ssh.service loaded active running OpenSSH';;\n  list-unit-files:*) printf '%s\\n' 'ssh.service enabled enabled';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase \"$1:$2\" in\n  --user:list-units) printf '%s\\n' 'app.service loaded active running User application';;\n  --user:list-unit-files) printf '%s\\n' 'app.service enabled-runtime enabled';;\n  --user:show) printf '%s\\n' 'CPUUsageNSec=1000000000' 'MemoryCurrent=4096' 'NRestarts=1';;\n  list-units:*) printf '%s\\n' 'ssh.service loaded active running OpenSSH';;\n  list-unit-files:*) printf '%s\\n' 'ssh.service enabled enabled';;\n  show:*) printf '%s\\n' 'CPUUsageNSec=1000000000' 'MemoryCurrent=2048' 'NRestarts=2';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

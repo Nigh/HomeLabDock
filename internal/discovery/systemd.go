@@ -6,13 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-const maxSystemdOutput = 1 << 20
+const (
+	maxSystemdOutput       = 1 << 20
+	maxSystemdMetricSample = 32
+	systemdMetricWorkers   = 8
+)
 
-type Systemd struct{ includeSystem, includeUser bool }
+type Systemd struct {
+	includeSystem, includeUser bool
+	metricsAt                  [2]int
+	previousCPU                map[string]systemdCPUObservation
+	restartCounts              map[string]uint64
+}
+
+type systemdCPUObservation struct {
+	usageNS uint64
+	at      time.Time
+}
 
 func NewSystemd(includeSystem, includeUser bool) *Systemd {
 	return &Systemd{includeSystem: includeSystem, includeUser: includeUser}
@@ -30,7 +47,13 @@ func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
 		if err != nil {
 			failures = append(failures, err.Error())
 		}
+		metrics, truncated, metricErr := s.collectSystemdMetrics(ctx, services, user, at)
 		snapshot.Services = append(snapshot.Services, services...)
+		snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, metrics...)
+		snapshot.MetricsTruncated = snapshot.MetricsTruncated || truncated
+		if metricErr != nil {
+			failures = append(failures, metricErr.Error())
+		}
 	}
 	if len(failures) != 0 {
 		snapshot.CollectorStatus = "error"
@@ -38,6 +61,193 @@ func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
 		return snapshot, errors.New(snapshot.CollectorError)
 	}
 	return snapshot, nil
+}
+
+func (s *Systemd) collectSystemdMetrics(ctx context.Context, services []Service, user bool, at time.Time) ([]ServiceMetric, bool, error) {
+	candidates := make([]Service, 0, len(services))
+	for _, service := range services {
+		if service.Runtime == "systemd" {
+			candidates = append(candidates, service)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
+	if len(candidates) == 0 {
+		return nil, false, nil
+	}
+	truncated := len(candidates) > maxSystemdMetricSample
+	selected := candidates
+	cursor := 0
+	if user {
+		cursor = 1
+	}
+	if truncated {
+		start := s.metricsAt[cursor] % len(candidates)
+		s.metricsAt[cursor] = (start + maxSystemdMetricSample) % len(candidates)
+		selected = make([]Service, maxSystemdMetricSample)
+		for i := range selected {
+			selected[i] = candidates[(start+i)%len(candidates)]
+		}
+	} else {
+		s.metricsAt[cursor] = 0
+	}
+	type result struct {
+		service Service
+		values  map[string]string
+		err     error
+	}
+	jobs := make(chan Service)
+	results := make(chan result, len(selected))
+	workers := min(systemdMetricWorkers, len(selected))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for service := range jobs {
+				values, err := systemctlServiceMetrics(ctx, user, strings.TrimPrefix(service.RuntimeID, "user:"))
+				results <- result{service: service, values: values, err: err}
+			}
+		}()
+	}
+feedJobs:
+	for _, service := range selected {
+		select {
+		case jobs <- service:
+		case <-ctx.Done():
+			break feedJobs
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+	if s.previousCPU == nil {
+		s.previousCPU = make(map[string]systemdCPUObservation)
+	}
+	if s.restartCounts == nil {
+		s.restartCounts = make(map[string]uint64)
+	}
+	scopePrefix := "systemd:"
+	if user {
+		scopePrefix = "systemd-user:"
+	}
+	currentIDs := make(map[string]bool, len(services))
+	runningIDs := make(map[string]bool, len(candidates))
+	for _, service := range services {
+		if service.Runtime == "systemd" {
+			currentIDs[scopePrefix+service.ID] = true
+			if service.State == "running" {
+				runningIDs[scopePrefix+service.ID] = true
+			}
+		}
+	}
+	metrics := make([]ServiceMetric, 0, len(selected))
+	failures := 0
+	for result := range results {
+		if result.err != nil {
+			failures++
+			continue
+		}
+		serviceIndex := -1
+		for i := range services {
+			if services[i].ID == result.service.ID {
+				serviceIndex = i
+				break
+			}
+		}
+		if serviceIndex < 0 {
+			continue
+		}
+		if count, ok := parseSystemdCounter(result.values["NRestarts"]); ok {
+			s.restartCounts[scopePrefix+result.service.ID] = count
+		}
+		if count, ok := s.restartCounts[scopePrefix+result.service.ID]; ok {
+			serviceCount := count
+			services[serviceIndex].RestartCount = &serviceCount
+		}
+		if result.service.State != "running" {
+			continue
+		}
+		metric := ServiceMetric{ServiceID: result.service.ID, CollectedAt: at}
+		valid := false
+		if memory, ok := parseSystemdCounter(result.values["MemoryCurrent"]); ok && memory <= 1<<63-1 {
+			metric.MemoryUsedBytes = memory
+			valid = true
+		}
+		cpuKey := scopePrefix + result.service.ID
+		if usage, ok := parseSystemdCounter(result.values["CPUUsageNSec"]); ok {
+			if previous, exists := s.previousCPU[cpuKey]; exists && usage >= previous.usageNS && at.After(previous.at) {
+				cpu := float64(usage-previous.usageNS) * 100 / float64(at.Sub(previous.at).Nanoseconds())
+				if cpu <= 10000 {
+					metric.CPUPercent = &cpu
+					valid = true
+				}
+			}
+			s.previousCPU[cpuKey] = systemdCPUObservation{usageNS: usage, at: at}
+		}
+		if valid {
+			metrics = append(metrics, metric)
+		}
+	}
+	for i := range services {
+		if services[i].Runtime == "systemd" {
+			if count, ok := s.restartCounts[scopePrefix+services[i].ID]; ok {
+				serviceCount := count
+				services[i].RestartCount = &serviceCount
+			}
+		}
+	}
+	for key := range s.previousCPU {
+		if strings.HasPrefix(key, scopePrefix) && !runningIDs[key] {
+			delete(s.previousCPU, key)
+		}
+	}
+	for key := range s.restartCounts {
+		if strings.HasPrefix(key, scopePrefix) && !currentIDs[key] {
+			delete(s.restartCounts, key)
+		}
+	}
+	if ctx.Err() != nil {
+		return metrics, truncated, ctx.Err()
+	}
+	if failures > 0 {
+		return metrics, truncated, fmt.Errorf("systemd metrics unavailable for %d services", failures)
+	}
+	return metrics, truncated, nil
+}
+
+func systemctlServiceMetrics(ctx context.Context, user bool, unit string) (map[string]string, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := []string{"show", "--no-pager", "--property=CPUUsageNSec,MemoryCurrent,NRestarts", "--", unit}
+	if user {
+		args = append([]string{"--user"}, args...)
+	}
+	cmd := exec.CommandContext(queryCtx, "systemctl", args...)
+	var stdout, stderr cappedBuffer
+	stdout.limit, stderr.limit = 16<<10, 2048
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if queryCtx.Err() != nil {
+			return nil, queryCtx.Err()
+		}
+		return nil, fmt.Errorf("systemd metrics query failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	values := make(map[string]string, 3)
+	for _, line := range bytes.Split(stdout.Bytes(), []byte{'\n'}) {
+		key, value, ok := strings.Cut(string(line), "=")
+		if ok && (key == "CPUUsageNSec" || key == "MemoryCurrent" || key == "NRestarts") {
+			values[key] = value
+		}
+	}
+	return values, nil
+}
+
+func parseSystemdCounter(value string) (uint64, bool) {
+	if value == "" || value == "infinity" {
+		return 0, false
+	}
+	parsed, err := strconv.ParseUint(value, 10, 64)
+	return parsed, err == nil
 }
 
 func collectSystemdManager(ctx context.Context, at time.Time, user bool) ([]Service, error) {
