@@ -23,7 +23,7 @@ Compose containers get a stable candidate identity from project, service, and re
 
 Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units`. It reports unit name and active state only, with a stable ID derived from the unit name. It does not inspect unit files, user-level systemd managers, or execute service actions. Docker discovery and systemd discovery are mutually exclusive modes for each Client snapshot; when the systemd flag is set, systemd is selected even if a Docker socket is configured (the socket may still be used for Docker log collection).
 
-The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for this mode. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. User-level units, PM2, FRP configuration, process discovery, and host network connection discovery are not implemented.
+The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for this mode. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. User-level units, process discovery, and host network connection discovery are not implemented.
 
 Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. This is especially important on Synology DSM, where the socket path and permissions vary by installation.
 
@@ -32,3 +32,19 @@ Docker socket collection is not available in the default Client Compose file; un
 Set `HOMELABDOCK_PM2_HOMES` to a comma-separated list of PM2 home directories on a Linux Client with `pm2` on `PATH`. The Client runs the fixed `pm2 jlist` query separately with each `PM2_HOME`, so multiple user daemons can be inspected when the Client can access their control sockets. It records only the application name, namespace, and state; PM2 environment variables, process arguments, and executable paths are not stored. Stable candidate IDs include the configured PM2 home path, namespace, and app name.
 
 PM2 mode is mutually exclusive with systemd mode. If `HOMELABDOCK_PM2_HOMES` is set, it is selected even when a Docker socket is mounted; that socket may still be used for Docker log collection. The default Docker Client image does not include PM2 or mount host PM2 sockets, so use a native Client where possible. A failed configured home reports a collector error and preserves the last successful snapshot. The collector only observes existing PM2 processes and never restarts, installs, or changes applications.
+
+## Optional FRP configuration candidates
+
+Set `HOMELABDOCK_FRP_CONFIGS` to a comma-separated list of explicitly mounted FRP TOML, YAML, or JSON files. Mount only the files needed for discovery read-only; for example:
+
+```yaml
+environment:
+  HOMELABDOCK_FRP_CONFIGS: /host/etc/frp/frpc.toml,/host/etc/frp/frps.toml
+volumes:
+  - /etc/frp/frpc.toml:/host/etc/frp/frpc.toml:ro
+  - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro
+```
+
+The collector accepts at most 16 regular files of at most 1 MiB each. It reads common client `serverAddr`, `serverPort`, and `proxies` fields and server bind/vhost ports (including frps's default control port 7000). It records proxy type, local endpoint, configured remote port, and configured domains as separate `configured` candidates. Authentication fields and unrelated config values are not copied into discovery snapshots. A candidate describes configuration only; it does not verify that `frpc` or `frps` is running, that a tunnel is active, or that a forwarded endpoint is reachable.
+
+This initial collector does not expand `includes` globs, parse legacy INI, inspect FRP process state, or infer cross-host topology edges. Declare client-to-server and forwarding relationships in `connections.yaml` until the operator can verify and record them. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).

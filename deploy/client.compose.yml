@@ -18,6 +18,7 @@ services:
       HOMELABDOCK_DOCKER_SOCKET: ${HOMELABDOCK_DOCKER_SOCKET:-}
       HOMELABDOCK_SYSTEMD_DISCOVERY: ${HOMELABDOCK_SYSTEMD_DISCOVERY:-false}
       HOMELABDOCK_PM2_HOMES: ${HOMELABDOCK_PM2_HOMES:-}
+      HOMELABDOCK_FRP_CONFIGS: ${HOMELABDOCK_FRP_CONFIGS:-}
       HOMELABDOCK_METRICS_INTERVAL: 30s
       HOMELABDOCK_LOG_FILES: ${HOMELABDOCK_LOG_FILES:-}
       HOMELABDOCK_JOURNAL_LOGS: ${HOMELABDOCK_JOURNAL_LOGS:-false}
@@ -26,3 +27,6 @@ services:
       - /proc:/host/proc:ro
       # Optional and highly privileged: uncomment only if Docker discovery is required.
       # - /var/run/docker.sock:/var/run/docker.sock
+      # Optional: mount only the FRP config files listed by HOMELABDOCK_FRP_CONFIGS.
+      # - /etc/frp/frpc.toml:/host/etc/frp/frpc.toml:ro
+      # - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro

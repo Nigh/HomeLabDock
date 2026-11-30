@@ -39,6 +39,7 @@ type Config struct {
 	SystemdDiscovery                                                             bool
 	JournalLogs                                                                  bool
 	PM2Homes                                                                     []string
+	FRPConfigs                                                                   []string
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
 }
@@ -59,6 +60,7 @@ type Client struct {
 	docker      *discovery.Docker
 	systemd     *discovery.Systemd
 	pm2         *discovery.PM2
+	frp         *discovery.FRP
 	http        *http.Client
 }
 
@@ -94,7 +96,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -323,7 +325,7 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && len(c.cfg.PM2Homes) == 0 {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.FRPConfigs) == 0 {
 		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
 		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
 			c.log.Warn("runtime discovery status upload failed", "error", err)
@@ -333,18 +335,33 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		var snapshot discovery.Snapshot
-		var err error
-		if len(c.cfg.PM2Homes) != 0 {
-			snapshot, err = c.pm2.Collect(ctx)
-		} else if c.cfg.SystemdDiscovery {
-			snapshot, err = c.systemd.Collect(ctx)
-		} else {
-			snapshot, err = c.docker.Collect(ctx)
+		collectedAt := time.Now().UTC()
+		services := make([]discovery.Service, 0)
+		var failures []string
+		collect := func(snapshot discovery.Snapshot, err error) {
+			if err != nil {
+				failures = append(failures, truncateError(err.Error(), 256))
+				return
+			}
+			for _, service := range snapshot.Services {
+				service.ObservedAt = collectedAt
+				services = append(services, service)
+			}
 		}
-		if err != nil {
-			snapshot = discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "error", CollectorError: truncateError(err.Error(), 256)}
-			c.log.Warn("runtime discovery unavailable", "error", err)
+		if len(c.cfg.PM2Homes) != 0 {
+			collect(c.pm2.Collect(ctx))
+		} else if c.cfg.SystemdDiscovery {
+			collect(c.systemd.Collect(ctx))
+		} else if c.cfg.DockerSocket != "" {
+			collect(c.docker.Collect(ctx))
+		}
+		if len(c.cfg.FRPConfigs) != 0 {
+			collect(c.frp.Collect(ctx))
+		}
+		snapshot := discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "ok", Services: services}
+		if len(failures) != 0 {
+			snapshot = discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "error", CollectorError: truncateError(strings.Join(failures, "; "), 256)}
+			c.log.Warn("runtime discovery unavailable", "error", snapshot.CollectorError)
 		}
 		if uploadErr := c.uploadDiscoveries(ctx, snapshot); uploadErr != nil && ctx.Err() == nil {
 			c.log.Warn("Docker discovery upload failed", "error", uploadErr)

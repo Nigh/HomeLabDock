@@ -292,7 +292,10 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	logExportResponse.Body.Close()
 	observedAt := time.Now().UTC()
-	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}}}})
+	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{
+		map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}},
+		map[string]any{"id": "frp-test", "name": "nas-web", "runtime": "frp", "runtime_id": "nas-web", "state": "configured", "observed_at": observedAt, "ports": []int{8080}, "frp": map[string]any{"role": "client", "proxy_type": "tcp", "server_address": "relay.example.net", "server_port": 7000, "local_address": "127.0.0.1", "local_port": 8080, "remote_port": 18080}},
+	}})
 	upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(snapshot)))
 	upload.Header.Set("Authorization", "Bearer "+identity.Token)
 	upload.Header.Set("Content-Type", "application/json")
@@ -314,13 +317,20 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		Discoveries []struct {
 			Host     string `json:"host"`
 			Services []struct {
-				Name string `json:"name"`
+				Name  string `json:"name"`
+				State string `json:"state"`
+				FRP   struct {
+					Role       string `json:"role"`
+					ServerPort int    `json:"server_port"`
+					LocalPort  int    `json:"local_port"`
+					RemotePort int    `json:"remote_port"`
+				} `json:"frp"`
 			} `json:"services"`
 		} `json:"discoveries"`
 	}
 	decodeErr := json.NewDecoder(queryResponse.Body).Decode(&discovered)
 	queryResponse.Body.Close()
-	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 1 || discovered.Discoveries[0].Services[0].Name != "test" {
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 {
 		t.Fatalf("discovery query: %+v err=%v status=%d", discovered, decodeErr, queryResponse.StatusCode)
 	}
 	failedSnapshot, _ := json.Marshal(map[string]any{"collected_at": time.Now().UTC(), "collector_status": "error", "collector_error": "Docker socket unavailable", "services": []any{}})
@@ -344,13 +354,14 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		Discoveries []struct {
 			CollectorStatus string `json:"collector_status"`
 			Services        []struct {
-				Name string `json:"name"`
+				Name    string `json:"name"`
+				Runtime string `json:"runtime"`
 			} `json:"services"`
 		} `json:"discoveries"`
 	}
 	decodeErr = json.NewDecoder(queryResponse.Body).Decode(&afterFailure)
 	queryResponse.Body.Close()
-	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 1 {
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 2 || afterFailure.Discoveries[0].Services[1].Runtime != "frp" {
 		t.Fatalf("collector error removed last observations: %+v err=%v", afterFailure, decodeErr)
 	}
 

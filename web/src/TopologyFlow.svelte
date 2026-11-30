@@ -9,11 +9,11 @@
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
   type Service = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[] } };
   type Connection = { id: string; source: string; destination: string; type: string; protocol?: string; source_port?: number; destination_port?: number; description?: string };
-  type DockerService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
-  type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: DockerService[] };
+  type RuntimeCandidate = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
+  type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[] };
   type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string };
   type Management = { source: string; destination: string; state: string; last_observation: string };
-  type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: DockerService; observedAt?: string };
+  type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observedAt?: string };
   type GraphNode = Node<GraphData>;
   type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string };
   type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void };
@@ -104,9 +104,9 @@
     let candidateCount = 0;
     const columns = 3;
     const rowHeights = new Array(Math.ceil(hostModels.length / columns)).fill(210) as number[];
-    const childServices = new Map<string, Array<{ service?: Service; candidate?: DockerService }>>();
+    const childServices = new Map<string, Array<{ service?: Service; candidate?: RuntimeCandidate }>>();
     for (const model of hostModels) {
-      const items: Array<{ service?: Service; candidate?: DockerService }> = [];
+      const items: Array<{ service?: Service; candidate?: RuntimeCandidate }> = [];
       if (showDeclared && model.host) {
         for (const service of services.filter((item) => item.host_id === model.host?.id)) {
           if (matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`) || matches(`${model.name} ${model.host.id}`)) items.push({ service });
@@ -241,9 +241,9 @@
     <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
   </div>
   {#if showObserved && showCandidates}
-    {#if discoveries.length === 0}<p class="candidate-status" role="status">No Docker discovery snapshots are available yet.</p>{/if}
+    {#if discoveries.length === 0}<p class="candidate-status" role="status">No runtime discovery snapshots are available yet.</p>{/if}
     {#each discoveries.filter((item) => item.collector_status !== 'ok' || Date.now() - new Date(item.collected_at).getTime() > 180_000) as item (item.host)}
-      <p class="candidate-status" role="status">{item.host}: {item.collector_status === 'disabled' ? 'Docker collector disabled' : item.collector_status !== 'ok' ? `Collector error: ${item.collector_error || 'unavailable'}` : `Observation stale · ${new Date(item.collected_at).toLocaleString()}`}</p>
+      <p class="candidate-status" role="status">{item.host}: {item.collector_status === 'disabled' ? 'Runtime collectors disabled' : item.collector_status !== 'ok' ? `Collector error: ${item.collector_error || 'unavailable'}` : `Observation stale · ${new Date(item.collected_at).toLocaleString()}`}</p>
     {/each}
   {/if}
   <div class="flow-canvas">
@@ -268,8 +268,14 @@
             {#if client}<button class="text-button" type="button" onclick={() => onSelectHost(client.id)}>Open host details</button>{/if}
           {:else if data.kind === 'candidate' && data.candidate}
             <p>{data.candidate.state}{data.candidate.health ? ` · ${data.candidate.health}` : ''}</p>
-            <dl><div><dt>Compose</dt><dd>{data.candidate.compose_project ? `${data.candidate.compose_project}/${data.candidate.compose_service}` : 'Not labelled'}</dd></div><div><dt>Image</dt><dd>{data.candidate.image || 'Unknown'}</dd></div><div><dt>Ports</dt><dd>{data.candidate.ports?.join(', ') || 'None reported'}</dd></div><div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
-            <p class="inspector-note">Candidate observations do not change declared inventory.</p>
+            {#if data.candidate.frp}
+              {@const frp = data.candidate.frp}
+              <dl><div><dt>Evidence</dt><dd>FRP configuration · {frp.role}</dd></div>{#if frp.role === 'client'}<div><dt>Proxy name</dt><dd>{data.candidate.runtime_id}</dd></div><div><dt>Proxy type</dt><dd>{frp.proxy_type}</dd></div><div><dt>FRP server</dt><dd>{frp.server_address}:{frp.server_port}</dd></div><div><dt>Local service</dt><dd>{frp.local_address}:{frp.local_port || 'plugin'}</dd></div><div><dt>Server port</dt><dd>{frp.remote_port || 'Assigned by FRP'}</dd></div>{#if frp.domains?.length}<div><dt>Domains</dt><dd>{frp.domains.join(', ')}</dd></div>{/if}{:else}<div><dt>Bind address</dt><dd>{frp.bind_address || 'Default'}</dd></div>{/if}<div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
+              <p class="inspector-note">This describes configured forwarding only; it does not verify an active tunnel or reachable endpoint.</p>
+            {:else}
+              <dl><div><dt>Compose</dt><dd>{data.candidate.compose_project ? `${data.candidate.compose_project}/${data.candidate.compose_service}` : 'Not labelled'}</dd></div><div><dt>Image</dt><dd>{data.candidate.image || 'Unknown'}</dd></div><div><dt>Ports</dt><dd>{data.candidate.ports?.join(', ') || 'None reported'}</dd></div><div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
+              <p class="inspector-note">Candidate observations do not change declared inventory.</p>
+            {/if}
           {:else if data.kind === 'service' || data.kind === 'external'}
             {@const service = services.find((item) => item.id === data.refID)}
             {#if service}<p>{service.purpose || service.type}</p><dl><div><dt>Runtime</dt><dd>{service.runtime || 'Not declared'}</dd></div><div><dt>Endpoints</dt><dd>{service.endpoints?.join(', ') || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{service.ports?.join(', ') || 'Not declared'}</dd></div><div><dt>Configuration</dt><dd>{service.config_files?.join(', ') || 'Not declared'}</dd></div><div><dt>Health</dt><dd>{prettyState(serviceHealth(service, health))}</dd></div>{#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}</dl><button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>{/if}

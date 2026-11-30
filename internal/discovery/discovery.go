@@ -21,6 +21,7 @@ type Service struct {
 	ComposeProject string    `json:"compose_project,omitempty"`
 	ComposeService string    `json:"compose_service,omitempty"`
 	Ports          []int     `json:"ports,omitempty"`
+	FRP            *FRPProxy `json:"frp,omitempty"`
 	ObservedAt     time.Time `json:"observed_at"`
 }
 
@@ -32,7 +33,7 @@ type Snapshot struct {
 }
 
 var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
-var allowedStates = map[string]bool{"running": true, "created": true, "restarting": true, "paused": true, "exited": true, "dead": true, "removing": true}
+var allowedStates = map[string]bool{"running": true, "created": true, "restarting": true, "paused": true, "exited": true, "dead": true, "removing": true, "configured": true}
 
 func StableID(identity string) string {
 	return stableRuntimeID("docker", identity)
@@ -65,8 +66,25 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
 			return fmt.Errorf("invalid discovered service at index %d", i)
+		}
+		if service.Runtime == "frp" {
+			if service.State != "configured" || service.FRP == nil || (service.FRP.Role != "client" && service.FRP.Role != "server") || len(service.FRP.ProxyType) > 32 || len(service.FRP.ServerAddress) > 256 || len(service.FRP.LocalAddress) > 256 || len(service.FRP.BindAddress) > 256 || service.FRP.ServerPort < 0 || service.FRP.ServerPort > 65535 || service.FRP.LocalPort < 0 || service.FRP.LocalPort > 65535 || service.FRP.RemotePort < 0 || service.FRP.RemotePort > 65535 || len(service.FRP.Domains) > 32 {
+				return fmt.Errorf("invalid FRP candidate at index %d", i)
+			}
+			if service.FRP.Role == "client" && (service.FRP.ProxyType == "" || service.FRP.ServerAddress == "") || service.FRP.Role == "server" && (service.FRP.ProxyType != "" || service.FRP.ServerAddress != "") {
+				return fmt.Errorf("invalid FRP role metadata at index %d", i)
+			}
+			for _, domain := range service.FRP.Domains {
+				if len(domain) > 253 || strings.ContainsAny(domain, "\x00\r\n") {
+					return fmt.Errorf("invalid FRP domain at index %d", i)
+				}
+			}
+		} else if service.FRP != nil {
+			return fmt.Errorf("non-FRP candidate at index %d contains FRP metadata", i)
+		} else if service.State == "configured" {
+			return fmt.Errorf("non-FRP candidate at index %d has configured state", i)
 		}
 		if !service.ObservedAt.Equal(s.CollectedAt) {
 			return fmt.Errorf("discovered service %q timestamp does not match snapshot", service.ID)
