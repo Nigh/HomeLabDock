@@ -522,6 +522,48 @@ func TestLoginSetsHttpOnlySessionAndLogoutRevokesIt(t *testing.T) {
 	}
 }
 
+func TestAuditEndpointRequiresSessionAndReportsSuccessfulLogin(t *testing.T) {
+	admin := strings.Repeat("u", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(app.Handler())
+	defer s.Close()
+	unauthorized, err := http.Get(s.URL + "/api/audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorized.Body.Close()
+	if unauthorized.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated audit status = %d", unauthorized.StatusCode)
+	}
+	login, err := http.Post(s.URL+"/api/login", "application/json", strings.NewReader(fmt.Sprintf(`{"token":%q}`, admin)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer login.Body.Close()
+	if login.StatusCode != http.StatusNoContent {
+		t.Fatalf("login status = %d", login.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodGet, s.URL+"/api/audit?limit=10", nil)
+	request.AddCookie(login.Cookies()[0])
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body struct {
+		Events []struct {
+			Action  string `json:"action"`
+			Outcome string `json:"outcome"`
+		} `json:"events"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK || len(body.Events) != 1 || body.Events[0].Action != "auth.login" || body.Events[0].Outcome != "success" {
+		t.Fatalf("audit response status=%d events=%+v err=%v", response.StatusCode, body.Events, err)
+	}
+}
+
 func nilLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 func authHeader(token string) http.Header {
 	h := http.Header{}

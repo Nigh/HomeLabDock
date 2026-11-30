@@ -139,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/logs/export", s.exportLogs)
 	mux.HandleFunc("GET /api/git/status", s.gitStatus)
 	mux.HandleFunc("POST /api/git/sync", s.triggerGitSync)
+	mux.HandleFunc("GET /api/audit", s.auditEvents)
 	mux.HandleFunc("GET /api/inventory", s.getInventory)
 	mux.HandleFunc("PUT /api/inventory/{file}", s.updateInventory)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
@@ -360,6 +361,7 @@ func (s *Server) writeOperation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.recordAudit("operations.updated", name, "success")
 	s.log.Info("operations knowledge updated", "path", name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -388,6 +390,7 @@ func (s *Server) deleteOperation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "operation file unavailable", status)
 		return
 	}
+	s.recordAudit("operations.deleted", name, "success")
 	s.log.Info("operations knowledge removed", "path", name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -422,6 +425,7 @@ func (s *Server) triggerGitSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Git synchronization is already running", http.StatusConflict)
 		return
 	}
+	s.recordAudit("git.sync.requested", "workspace", "accepted")
 	parent := s.gitCtx
 	if parent == nil {
 		parent = context.Background()
@@ -500,6 +504,7 @@ func (s *Server) updateInventory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.recordAudit("inventory.updated", r.PathValue("file"), "success")
 	if err = s.publishStatus(true); err != nil {
 		s.log.Warn("inventory status snapshot failed", "error", err)
 	}
@@ -548,6 +553,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessions[sid] = time.Now().Add(24 * time.Hour)
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "homelabdock_session", Value: sid, Path: "/", HttpOnly: true, Secure: s.secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: 86400})
+	s.recordAudit("auth.login", "admin", "success")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -556,10 +562,14 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin rejected", 403)
 		return
 	}
+	authenticated := s.authed(r)
 	if c, err := r.Cookie("homelabdock_session"); err == nil {
 		s.mu.Lock()
 		delete(s.sessions, c.Value)
 		s.mu.Unlock()
+	}
+	if authenticated {
+		s.recordAudit("auth.logout", "admin", "success")
 	}
 	http.SetCookie(w, &http.Cookie{Name: "homelabdock_session", Value: "", Path: "/", HttpOnly: true, Secure: s.secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	w.WriteHeader(http.StatusNoContent)
@@ -572,6 +582,39 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"authenticated":true}`))
 }
+
+func (s *Server) recordAudit(action, target, outcome string) {
+	if err := s.hub.RecordAudit("admin", action, target, outcome); err != nil {
+		s.log.Warn("audit event could not be stored", "error", err)
+	}
+}
+
+func (s *Server) auditEvents(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	limit := 100
+	if value := r.URL.Query().Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > 200 {
+			http.Error(w, "invalid audit limit", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	events, err := s.hub.AuditEvents(limit)
+	if err != nil {
+		http.Error(w, "audit history unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int                  `json:"schema_version"`
+		Events []storage.AuditEvent `json:"events"`
+	}{1, events})
+}
+
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if !s.authed(r) {
 		http.Error(w, "unauthorized", 401)
@@ -924,6 +967,7 @@ func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	s.recordAudit("node.enrollment_token.created", input.NodeName, "success")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		NodeName  string `json:"node_name"`
@@ -945,6 +989,7 @@ func (s *Server) revokeNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not revoke node", 500)
 		return
 	}
+	s.recordAudit("node.credential.revoked", r.PathValue("id"), "success")
 	w.WriteHeader(http.StatusNoContent)
 }
 

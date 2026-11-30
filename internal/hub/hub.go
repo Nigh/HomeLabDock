@@ -127,6 +127,9 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode)}
 	h.mu.Unlock()
 	h.log.Info("node connected", "node", node.Name, "id", node.ID)
+	if err := h.store.RecordAudit("node:"+node.Name, "node.connected", node.Name, "success"); err != nil {
+		h.log.Warn("audit event could not be stored", "error", err)
+	}
 	<-mux.CloseChan()
 	h.mu.Lock()
 	if h.nodes[node.ID] != nil && h.nodes[node.ID].mux == mux {
@@ -134,6 +137,9 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 	h.log.Info("node disconnected", "node", node.Name)
+	if err := h.store.RecordAudit("node:"+node.Name, "node.disconnected", node.Name, "closed"); err != nil {
+		h.log.Warn("audit event could not be stored", "error", err)
+	}
 }
 
 func (h *Hub) Observe(token string, sample metrics.Snapshot) error {
@@ -210,6 +216,14 @@ func (h *Hub) MaintainLogs() error { return h.store.MaintainLogs() }
 
 func (h *Hub) CreateEnrollment(name string) (string, error) { return h.store.CreateEnrollment(name) }
 
+func (h *Hub) RecordAudit(actor, action, target, outcome string) error {
+	return h.store.RecordAudit(actor, action, target, outcome)
+}
+
+func (h *Hub) AuditEvents(limit int) ([]storage.AuditEvent, error) {
+	return h.store.AuditEvents(limit)
+}
+
 func (h *Hub) RevokeNode(id string) error {
 	h.mu.Lock()
 	if n := h.nodes[id]; n != nil {
@@ -273,6 +287,15 @@ func (h *Hub) Dial(ctx context.Context, nodeName string, port uint16, local net.
 		return err
 	}
 	_ = stream.SetDeadline(time.Time{})
+	target := fmt.Sprintf("%s:%d", nodeName, port)
+	if err = h.store.RecordAudit("admin", "ssh.tunnel.opened", target, "success"); err != nil {
+		h.log.Warn("audit event could not be stored", "error", err)
+	}
+	defer func() {
+		if err := h.store.RecordAudit("admin", "ssh.tunnel.closed", target, "closed"); err != nil {
+			h.log.Warn("audit event could not be stored", "error", err)
+		}
+	}()
 	return bridge(ctx, local, tunnel.NewFramedConn(stream))
 }
 

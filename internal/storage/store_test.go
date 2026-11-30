@@ -60,6 +60,57 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	}
 }
 
+func TestAuditEventsAreBoundedAndNewestFirst(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.RecordAudit("admin", "auth.login", "admin", "success"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordAudit("admin", "node.credential.revoked", "node-123", "success"); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.AuditEvents(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Action != "node.credential.revoked" || events[0].Target != "node-123" || events[0].At.IsZero() {
+		t.Fatalf("recent audit event = %+v", events)
+	}
+	if err = s.RecordAudit("", "auth.login", "admin", "success"); err == nil {
+		t.Fatal("audit event without an actor was accepted")
+	}
+}
+
+func TestAuditRetentionKeepsNewestTenThousandEvents(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "audit-retention.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10005; i++ {
+		if _, err = tx.Exec(`INSERT INTO audit_events(occurred_at,actor,action,target,outcome) VALUES(?,?,?,?,?)`, time.Now().UTC().Format(time.RFC3339Nano), "test", "test", "", "success"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordAudit("test", "test", "", "success"); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = s.db.QueryRow(`SELECT count(*) FROM audit_events`).Scan(&count); err != nil || count != 10000 {
+		t.Fatalf("audit event count = %d, err = %v", count, err)
+	}
+}
+
 func TestEnrollmentIsScopedSingleUseAndRevocable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(path)

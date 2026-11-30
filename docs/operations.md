@@ -12,4 +12,4 @@ The authenticated endpoints are `GET /api/operations`, `GET /api/operations/{cat
 
 Saved changes are part of the canonical Git workspace. Automatic synchronization commits them when the scanner accepts the staged files. Removing a resolved active issue deletes the current Markdown file; Git history retains earlier versions after synchronization. The UI does not require a second resolved-issue archive or a prose report for routine restarts.
 
-These API/UI changes are visible in application logs, but HomeLabDock does not yet keep a complete structured audit record for every Markdown edit or deletion.
+Successful Markdown edits and deletions are recorded in the bounded audit history, alongside other supported administrative events. This is an operational record, not an immutable compliance ledger; only the newest 10,000 events are retained.

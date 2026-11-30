@@ -20,6 +20,7 @@
 - Optional systemd service discovery using `systemctl list-units` from a native Client with host bus access, and PM2 discovery across configured `PM2_HOME` locations using `pm2 jlist`. Both report bounded candidates only; PM2 environment data is discarded and neither collector performs service actions.
 - Optional declared HTTP, HTTPS, and TCP service health checks run from the service host by default or from one or more managed Client vantage points, including for external services. Results are authenticated, stored per service and probe host in SQLite, and displayed independently from host tunnel state.
 - Authenticated Operations view lists, creates, edits, and deletes allowlisted Markdown files in `operations/active`, `operations/runbooks`, and `operations/decisions`; writes are size-bounded, atomic, symlink-checked, and coordinated with Git sync.
+- Bounded SQLite audit history records successful browser authentication, node connections, credential revocation/enrollment, SSH tunnel lifecycle, inventory and operational Markdown changes, and Git sync requests; Operations view displays the latest 100 events. It does not record failed login attempts or encrypted SSH contents.
 - Atomic, versioned `/runtime/status/{hosts,services,connections}.json` exports every 30 seconds plus a daily JSON snapshot under the Git workspace; inventory edits refresh the current day. Symlinked export directories are rejected.
 - Git workspace with local commits, private SSH remote sync, first-import handling, fast-forward updates, divergence protection, common-secret scanning, sync status UI, and `labctl sync`. `labctl status`, `topology`, and `inventory` provide online status/topology queries and read-only offline snapshot/inventory inspection. The server coordinates cooperating UI/sync/manual flock operations.
 - Docker Server and Client images built for linux/amd64; Go binaries cross-compile for linux/arm64. Compose examples, CI and deployment/security/recovery documentation are in place. The local environment cannot execute arm64 image build steps without QEMU; CI image workflow includes QEMU.
@@ -29,7 +30,7 @@
 - Complete Docker Compose multi-node test environment with Git remote and monitored sample services. Locally, the Server has passed tests with two independent Clients, each SSH alias, SCP/SFTP transfers, and rsync in both directions.
 - FRP discovery, socket observations, automatic topology layout, and observed service-level network edges. systemd discovery currently covers system service state only; user-level units and unit-file details remain unsupported. PM2 discovery requires `pm2` on PATH and explicit access to each configured daemon socket.
 - PM2 and systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
-- Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, FRP discovery, and additional systemd details such as user-level units and unit-file metadata.
+- Admin SSH workspace, xterm.js browser terminal, full settings page, FRP discovery, and additional systemd details such as user-level units and unit-file metadata.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 
 ## Boundaries

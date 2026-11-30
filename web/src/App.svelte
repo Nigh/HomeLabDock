@@ -6,6 +6,7 @@
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
   type OperationFile = { path: string; updated_at: string; size: number };
+  type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
@@ -73,6 +74,9 @@
   let operationsLoading = $state(false);
   let operationsSaving = $state(false);
   let operationsMessage = $state('');
+  let auditEvents = $state<AuditEvent[]>([]);
+  let auditError = $state('');
+  let auditLoading = $state(false);
 
   const staleAfterMs = 90_000;
   const metricRangeMs = { '1h': 3_600_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, '365d': 31_536_000_000 };
@@ -103,6 +107,7 @@
       if (selected) { await loadSelectedMetrics(selected); await loadSelectedDiscoveries(selected); }
       if (view === 'logs') await loadLogs();
       if (view === 'git') await loadGitStatus();
+      if (view === 'operations') await loadAudit();
       confirmingRevoke = false;
       error = '';
     } catch {
@@ -127,8 +132,9 @@
     try {
       const response = await fetch('/api/operations');
       if (!response.ok) throw new Error('Could not load operational knowledge.');
-      const body: { files: OperationFile[] } = await response.json();
-      operationFiles = body.files;
+      const body: { files?: OperationFile[] | null } = await response.json();
+      operationFiles = body.files ?? [];
+      void loadAudit();
       const current = operationFiles.some((file) => file.path === operationPath);
       if (selectFirst && !operationPath && !operationName) {
         const first = operationFiles.find((file) => file.path.startsWith(`${operationCategory}/`));
@@ -139,6 +145,20 @@
     } catch (reason) {
       operationsMessage = reason instanceof Error ? reason.message : 'Could not load operational knowledge.';
     } finally { operationsLoading = false; }
+  }
+
+  async function loadAudit() {
+    auditLoading = true;
+    auditError = '';
+    try {
+      const response = await fetch('/api/audit?limit=100');
+      if (response.status === 401) { authenticated = false; return; }
+      if (!response.ok) throw new Error('Audit history is unavailable.');
+      const body: { events?: AuditEvent[] | null } = await response.json();
+      auditEvents = body.events ?? [];
+    } catch (reason) {
+      auditError = reason instanceof Error ? reason.message : 'Audit history is unavailable.';
+    } finally { auditLoading = false; }
   }
 
   async function openOperation(path: string) {
@@ -215,8 +235,8 @@
       if (logQuery.trim()) params.set('q', logQuery.trim());
       const response = await fetch(`/api/logs?${params}`);
       if (!response.ok) throw new Error('Could not load logs.');
-      const body: { logs: LogEntry[] } = await response.json();
-      logs = body.logs;
+      const body: { logs?: LogEntry[] | null } = await response.json();
+      logs = body.logs ?? [];
       logOffset = offset;
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'Could not load logs.';
@@ -339,9 +359,10 @@
       const from = new Date(until.getTime() - metricRangeMs[metricRange]);
       const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`);
       if (!response.ok) throw new Error('Metrics are not available.');
-      const body: { points: HostMetric[]; latest?: HostMetric } = await response.json();
-      latestMetric = body.latest ?? body.points.at(-1) ?? null;
-      metricHistory = body.points;
+      const body: { points?: HostMetric[] | null; latest?: HostMetric } = await response.json();
+      const points = body.points ?? [];
+      latestMetric = body.latest ?? points.at(-1) ?? null;
+      metricHistory = points;
     } catch {
       latestMetric = null;
       metricHistory = [];
@@ -633,6 +654,14 @@
                 <div class="inventory-footer"><span class:inventory-error={operationsMessage && !operationsMessage.startsWith('Saved.') && !operationsMessage.startsWith('Deleted.') && !operationsMessage.startsWith('New Markdown')} role="status">{operationsMessage || 'Plain Markdown only. Keep credentials out; Git sync runs the workspace secret scan.'}</span><button class="primary-button" onclick={() => void saveOperation()} disabled={operationsSaving || operationsLoading}>{operationsSaving ? 'Saving…' : 'Save Markdown'}</button></div>
               </div>
             </div>
+          </section>
+          <section class="audit-panel" aria-label="Recent audit events">
+            <div class="audit-heading"><h2>Recent audit events</h2><span>Newest first · up to 100 records</span></div>
+            {#if auditLoading && auditEvents.length === 0}<p class="logs-empty">Loading audit history…</p>
+            {:else if auditError}<p class="logs-empty" role="alert">{auditError}</p>
+            {:else if auditEvents.length === 0}<p class="logs-empty">No auditable events have been recorded yet.</p>
+            {:else}<div class="audit-table-wrap"><table class="audit-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th></tr></thead><tbody>{#each auditEvents as event (event.id)}<tr><td><time datetime={event.at}>{new Date(event.at).toLocaleString()}</time></td><td>{event.actor}</td><td>{event.action}</td><td>{event.target || '—'}</td><td>{event.outcome}</td></tr>{/each}</tbody></table></div>{/if}
+            <p class="audit-note">The relay records SSH tunnel lifecycle metadata only. End-to-end encrypted SSH contents and shell commands are not visible here.</p>
           </section>
         {:else if view === 'logs'}
           <section class="logs-panel" aria-label="Log records">

@@ -32,6 +32,15 @@ type Node struct {
 	LastSeen  time.Time `json:"last_seen"`
 }
 
+type AuditEvent struct {
+	ID      int64     `json:"id"`
+	At      time.Time `json:"at"`
+	Actor   string    `json:"actor"`
+	Action  string    `json:"action"`
+	Target  string    `json:"target"`
+	Outcome string    `json:"outcome"`
+}
+
 type Store struct {
 	db              *sql.DB
 	logDir          string
@@ -109,6 +118,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		db.Close()
 		return nil, fmt.Errorf("normalize log timestamps: %w", err)
 	}
+	if err = ensureAuditSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -133,6 +146,28 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		return nil, err
 	}
 	return &Store{db: db, logDir: logDir, logQuota: logQuota, logRetention: logRetention, metricRetention: metricRetention}, nil
+}
+
+func ensureAuditSchema(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=8`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, outcome TEXT NOT NULL)`,
+		`CREATE INDEX audit_events_recent ON audit_events(id DESC)`,
+		`INSERT INTO schema_migrations(version) VALUES(8)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("audit migration: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func normalizeLogTimestampKeys(db *sql.DB) error {
@@ -198,6 +233,48 @@ func logTimeKey(at time.Time) string {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) RecordAudit(actor, action, target, outcome string) error {
+	if len(actor) == 0 || len(actor) > 128 || len(action) == 0 || len(action) > 128 || len(target) > 256 || len(outcome) == 0 || len(outcome) > 64 {
+		return errors.New("invalid audit event")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO audit_events(occurred_at,actor,action,target,outcome) VALUES(?,?,?,?,?)`, time.Now().UTC().Format(time.RFC3339Nano), actor, action, target, outcome); err == nil {
+		_, err = tx.Exec(`DELETE FROM audit_events WHERE id NOT IN (SELECT id FROM audit_events ORDER BY id DESC LIMIT 10000)`)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) AuditEvents(limit int) ([]AuditEvent, error) {
+	if limit < 1 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT id,occurred_at,actor,action,target,outcome FROM audit_events ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	events := make([]AuditEvent, 0, limit)
+	for rows.Next() {
+		var event AuditEvent
+		var at string
+		if err = rows.Scan(&event.ID, &at, &event.Actor, &event.Action, &event.Target, &event.Outcome); err != nil {
+			return nil, err
+		}
+		if event.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
 
 func (s *Store) Authenticate(token string) (Node, error) {
 	var n Node
