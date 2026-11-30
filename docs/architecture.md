@@ -30,7 +30,7 @@ Node traffic uses a separate WebSocket from operator streams. Each SSH session i
 - Clients optionally tail only explicitly configured files. Their persistent byte cursors advance after the bounded 8 MiB local queue is durably written. HTTPS batches use stable IDs for deduplication. The Server fsyncs daily JSONL segments before acknowledging and stores only indexes/offsets in SQLite; log retention is 30 days with a configurable disk quota.
 
 The Server never terminates SSH encryption. Normal OpenSSH host key verification still happens on the operator's workstation.
-- The Server uses SQLite WAL for inventory metadata, metric history, and log indexes. Log messages and the future Git workspace remain file-backed.
+- The Server uses SQLite WAL for observed host metadata, metric history, and log indexes. Declared YAML, Git history, and log messages remain file-backed.
 - A transport failure ends SSH sessions. No administrative byte stream is replayed.
 
 ## Current tables

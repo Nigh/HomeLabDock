@@ -12,6 +12,10 @@ services:
       HOMELABDOCK_ADMIN_TOKEN: ${HOMELABDOCK_ADMIN_TOKEN:?Set a strong token in .env}
       HOMELABDOCK_COOKIE_SECURE: "true"
       HOMELABDOCK_LOG_QUOTA_BYTES: ${HOMELABDOCK_LOG_QUOTA_BYTES:-10737418240}
+      HOMELABDOCK_GIT_REMOTE: ${HOMELABDOCK_GIT_REMOTE:-}
+      HOMELABDOCK_GIT_BRANCH: ${HOMELABDOCK_GIT_BRANCH:-main}
+      HOMELABDOCK_GIT_SSH_KEY: ${HOMELABDOCK_GIT_SSH_KEY:-/data/credentials/github_deploy_key}
+      HOMELABDOCK_GIT_KNOWN_HOSTS: ${HOMELABDOCK_GIT_KNOWN_HOSTS:-/data/credentials/github_known_hosts}
     volumes:
       - ./data:/data
     expose:

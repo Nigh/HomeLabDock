@@ -8,6 +8,10 @@ If a Client credential is compromised, select that host in the UI and use **Revo
 
 If the Server is down, existing services continue running, but HomeLabDock reverse SSH is unavailable. Use any separately maintained LAN, VPN, direct SSH, or FRP route. Current data does not yet provide an independent declared inventory or last-known service snapshot.
 
-## Not implemented
+## Git workspace restore
 
-Restoring an infrastructure Git repository onto a fresh Server, decrypting SOPS/age secrets, restoring logs/metrics, activating a controlled recovery endpoint, and reconciling split-brain edits are not available yet. Keep independent backups of native service configuration, credentials, and the Server data directory until those workflows ship.
+A fresh Server can import the declared workspace from its private Git remote: install its repository Deploy Key and verified GitHub host key under `/data/credentials`, set `HOMELABDOCK_GIT_REMOTE`, start the Server, then use **Git → Sync now** or `labctl sync run`. See [Git setup](git-sync.md). Same-path local content that differs from the remote stops import and remains on disk for manual reconciliation.
+
+Git restores inventory, committed deployment files, `AGENTS.md`, operations notes, access metadata, and encrypted files already committed there. It does not restore SQLite users or node credentials, metric history, historical logs, uncommitted workspace content, or other Server data. Restore those from a separate consistent `/data` backup. Keep the administrator token separately. Age/SOPS identity provisioning, automatic snapshots, and recovery endpoint activation are not yet implemented.
+
+If the old Server returns after offline edits, fetch and resolve any divergence manually before resuming synchronization. There is no automatic failover or split-brain controller. Existing managed services continue independently while HomeLabDock is unavailable.

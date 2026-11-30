@@ -33,6 +33,8 @@ func main() {
 		hosts(os.Args[2:])
 	case "logs":
 		queryLogs(os.Args[2:])
+	case "sync":
+		gitSync(os.Args[2:])
 	case "ssh-config":
 		sshConfig(os.Args[2:])
 	case "generate-token":
@@ -46,7 +48,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl logs [options]           search indexed log records\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl logs [options]           search indexed log records\n  labctl sync status [--json] | run inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
 }
 func serverURL() string {
 	v := os.Getenv("HOMELABDOCK_SERVER")
@@ -280,4 +282,61 @@ func generateToken() {
 		os.Exit(1)
 	}
 	fmt.Println(hex.EncodeToString(b))
+}
+
+func gitSync(args []string) {
+	if len(args) < 1 || len(args) > 2 || args[0] != "status" && args[0] != "run" || len(args) == 2 && (args[0] != "status" || args[1] != "--json") {
+		fmt.Fprintln(os.Stderr, "usage: labctl sync status|run")
+		os.Exit(2)
+	}
+	method, path := http.MethodGet, "/api/git/status"
+	if args[0] == "run" {
+		method, path = http.MethodPost, "/api/git/sync"
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(serverURL(), "/")+path, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	req.Header.Set("Authorization", "Bearer "+adminToken())
+	accessHeaders(req.Header)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		fmt.Fprintln(os.Stderr, strings.TrimSpace(string(body)))
+		os.Exit(1)
+	}
+	if args[0] == "run" {
+		fmt.Fprintln(os.Stdout, "Git synchronization started")
+		return
+	}
+	var status struct {
+		Remote         string    `json:"remote"`
+		Branch         string    `json:"branch"`
+		Local          string    `json:"local_revision"`
+		RemoteRevision string    `json:"remote_revision"`
+		LastFetch      time.Time `json:"last_fetch"`
+		LastPush       time.Time `json:"last_push"`
+		Pending        bool      `json:"pending_changes"`
+		Conflict       bool      `json:"conflict"`
+		Syncing        bool      `json:"syncing"`
+		Error          string    `json:"error"`
+	}
+	if err = json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(args) == 2 && args[1] == "--json" {
+		_ = json.NewEncoder(os.Stdout).Encode(status)
+		return
+	}
+	fmt.Printf("remote: %s\nbranch: %s\nlocal: %s\nremote revision: %s\npending: %t\nconflict: %t\nsyncing: %t\n", status.Remote, status.Branch, status.Local, status.RemoteRevision, status.Pending, status.Conflict, status.Syncing)
+	if status.Error != "" {
+		fmt.Fprintln(os.Stderr, "last error:", status.Error)
+	}
 }

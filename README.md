@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> This repository is an early, working implementation. SSH connectivity, node enrollment, host metrics, and configured-file log ingestion are implemented. Runtime discovery, infrastructure Git sync, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
+> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, validated declared inventory, and guarded Git workspace synchronization. Runtime discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
 
 ## What works today
 
@@ -15,11 +15,12 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Per-host, name-scoped, single-use enrollment token with a 30-minute expiry; persistent Client token is stored as a hash by the Server and saved with mode `0600` by the Client.
 - Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
 - Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
-- `labctl dial`, `labctl hosts`, `labctl logs`, `labctl ssh-config`, and `labctl generate-token`.
+- `labctl dial`, `labctl hosts`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
 - Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with 30-day retention. The first CPU sample is correctly unknown until a second counter sample. Optional filesystem metrics use an explicitly configured mount root.
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
 - Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable JSONL segments, SQLite index, 30-day retention, and searchable log view.
 - Declared hosts, services, and connections in validated YAML workspace files; atomic inventory editing in the UI with explicit separation from observed Client connections and metrics.
+- Local Git workspace, optional private SSH remote sync, safe fast-forward import, divergence reporting, staged secret scanning, and a Git status/sync UI with `labctl sync status|run`.
 - Live connection inventory with accurate offline / unknown state and a responsive topology screen using the MIT-licensed [xianii-theme](https://github.com/Nigh/xianii-theme).
 - Docker build targets for Server, Client, and `labctl`; Compose examples; multi-architecture release workflow.
 
@@ -110,6 +111,10 @@ The Client and `labctl` can send Cloudflare Access service-token headers when bo
 | `HOMELABDOCK_ADMIN_TOKEN` | Server, `labctl` | yes | Separate administrator credential, at least 32 characters. |
 | `HOMELABDOCK_COOKIE_SECURE` | Server | no | Secure cookie flag; default `true`, set `false` only for local HTTP development. |
 | `HOMELABDOCK_LOG_QUOTA_BYTES` | Server | no | Maximum JSONL log segment storage; default 10 GiB, minimum 1 MiB. Old segments and index rows are retained for 30 days. |
+| `HOMELABDOCK_GIT_REMOTE` | Server | no | Optional infrastructure Git SSH remote. Use a repository-scoped Deploy Key; leave empty to keep a local-only Git workspace. |
+| `HOMELABDOCK_GIT_BRANCH` | Server | no | Workspace branch; default `main`. |
+| `HOMELABDOCK_GIT_SSH_KEY` | Server | no | Deploy Key private-key path; default `/data/credentials/github_deploy_key`; mode must be `0600` or stricter. |
+| `HOMELABDOCK_GIT_KNOWN_HOSTS` | Server | no | Pre-verified Git SSH host keys; default `/data/credentials/github_known_hosts`. Host keys are checked strictly. |
 | `HOMELABDOCK_SERVER` | Client, `labctl` | yes | Server base URL using `https://` in production or `http://` locally. |
 | `HOMELABDOCK_NODE_NAME` | Client | yes | Stable enrolled display name. |
 | `HOMELABDOCK_ENROLLMENT_TOKEN` | Client first start | first start only | One-time, host-scoped credential from the UI. |
@@ -138,7 +143,7 @@ Query logs from the terminal with `labctl logs --host cn-vps --service app --sin
 - Keep administrator, Cloudflare Access, and Client data-volume credentials out of Git.
 - A Client disconnection marks its connection state offline/unknown; it does not prove the host or its services are down.
 
-Git initialization/synchronization, age/SOPS secret management, and offline workspace restore are planned but not available in this build. Log collection sources and retention are currently fixed. Keep an independent backup of the workspace; SQLite is not the source of truth for declared inventory.
+Git synchronization uses a local working tree as declared-state storage. When a remote is configured, the Server attempts sync at startup and every five minutes; use the UI or `labctl sync run` for manual sync. See [Git setup and recovery](docs/git-sync.md). Age/SOPS encryption and automated workspace restore are not implemented. Secret scanning blocks common credential formats but is not exhaustive; review files before committing and keep the age recovery identity separate. SQLite is not the source of truth for declared inventory.
 
 ## Development and checks
 
@@ -157,7 +162,7 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 
 - The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, runtime discovery, and service health status are not implemented. Host detail charts show recent CPU and memory samples only.
 - Service discovery, health checks, and periodic snapshots are not implemented. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
-- The infrastructure Git workspace, automatic Git sync/conflict UI, age/SOPS workflows, secret scanning, and SSH workspace daemon are not implemented.
+- The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, automated snapshot export, full workspace restore, discovered runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
 - The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.
 - The Client currently supports one SSH target per host, with a fixed port, and does not provide general TCP forwarding.

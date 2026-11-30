@@ -1,0 +1,162 @@
+package gitsync
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func gitAt(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestSyncPushesAndFastForwardsWithoutDroppingChanges(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	os.Mkdir(bare, 0700)
+	gitAt(t, bare, "init", "--bare", "--initial-branch=main")
+	workspace := filepath.Join(root, "workspace")
+	os.Mkdir(workspace, 0700)
+	os.WriteFile(filepath.Join(workspace, "README.md"), []byte("initial\n"), 0600)
+	manager, err := New(Config{Workspace: workspace, DataDir: filepath.Join(root, "data"), Remote: "file://" + bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitAt(t, bare, "log", "--format=%s", "-1"); got != "Update infrastructure workspace" {
+		t.Fatalf("remote commit = %q", got)
+	}
+
+	clone := filepath.Join(root, "clone")
+	gitAt(t, root, "clone", bare, clone)
+	os.WriteFile(filepath.Join(clone, "remote.txt"), []byte("remote change\n"), 0600)
+	gitAt(t, clone, "add", "remote.txt")
+	gitAt(t, clone, "commit", "-m", "remote update")
+	gitAt(t, clone, "push")
+	if err = manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(workspace, "remote.txt")); err != nil || string(body) != "remote change\n" {
+		t.Fatalf("remote change not restored locally: %q %v", body, err)
+	}
+	status, err := manager.Status(context.Background())
+	if err != nil || status.LocalRevision != status.RemoteRevision || status.Conflict {
+		t.Fatalf("status after fast-forward: %+v %v", status, err)
+	}
+}
+
+func TestSyncStopsOnDivergenceAndSecret(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	os.Mkdir(bare, 0700)
+	gitAt(t, bare, "init", "--bare", "--initial-branch=main")
+	workspace := filepath.Join(root, "workspace")
+	os.Mkdir(workspace, 0700)
+	os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("value: one\n"), 0600)
+	manager, err := New(Config{Workspace: workspace, DataDir: filepath.Join(root, "data"), Remote: "file://" + bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	clone := filepath.Join(root, "clone")
+	gitAt(t, root, "clone", bare, clone)
+	os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("value: local\n"), 0600)
+	os.WriteFile(filepath.Join(clone, "config.yaml"), []byte("value: remote\n"), 0600)
+	gitAt(t, clone, "add", "config.yaml")
+	gitAt(t, clone, "commit", "-m", "remote conflict")
+	gitAt(t, clone, "push")
+	if err = manager.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "diverged") {
+		t.Fatalf("expected divergence, got %v", err)
+	}
+	status, err := manager.Status(context.Background())
+	if err != nil || !status.Conflict {
+		t.Fatalf("divergence was not reported: %+v %v", status, err)
+	}
+	local, _ := os.ReadFile(filepath.Join(workspace, "config.yaml"))
+	if string(local) != "value: local\n" {
+		t.Fatalf("local change was lost: %q", local)
+	}
+
+	secret := filepath.Join(workspace, "secret.env")
+	os.WriteFile(secret, []byte("API_TOKEN=super-secret-token-value-12345\n"), 0600)
+	gitAt(t, workspace, "add", "secret.env")
+	if err = manager.scanStaged(); err == nil {
+		t.Fatal("secret scanner accepted a common credential")
+	}
+}
+
+func TestSyncImportsExistingRemoteIntoWorkspace(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	os.Mkdir(bare, 0700)
+	gitAt(t, bare, "init", "--bare", "--initial-branch=main")
+	seed := filepath.Join(root, "seed")
+	gitAt(t, root, "clone", bare, seed)
+	os.WriteFile(filepath.Join(seed, "README.md"), []byte("remote workspace\n"), 0600)
+	gitAt(t, seed, "add", "README.md")
+	gitAt(t, seed, "commit", "-m", "seed workspace")
+	gitAt(t, seed, "push")
+	workspace := filepath.Join(root, "workspace")
+	os.Mkdir(workspace, 0700)
+	os.WriteFile(filepath.Join(workspace, "README.md"), []byte("remote workspace\n"), 0600)
+	os.WriteFile(filepath.Join(workspace, "local-only.txt"), []byte("keep me\n"), 0600)
+	manager, err := New(Config{Workspace: workspace, DataDir: filepath.Join(root, "data"), Remote: "file://" + bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(workspace, "README.md")); err != nil || string(body) != "remote workspace\n" {
+		t.Fatalf("remote data missing: %q %v", body, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(workspace, "local-only.txt")); err != nil || string(body) != "keep me\n" {
+		t.Fatalf("local untracked file lost: %q %v", body, err)
+	}
+}
+
+func TestInitialImportPreservesConflictingLocalFile(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	os.Mkdir(bare, 0700)
+	gitAt(t, bare, "init", "--bare", "--initial-branch=main")
+	seed := filepath.Join(root, "seed")
+	gitAt(t, root, "clone", bare, seed)
+	os.WriteFile(filepath.Join(seed, "inventory.yaml"), []byte("remote: true\n"), 0600)
+	gitAt(t, seed, "add", "inventory.yaml")
+	gitAt(t, seed, "commit", "-m", "seed")
+	gitAt(t, seed, "push")
+	workspace := filepath.Join(root, "workspace")
+	os.Mkdir(workspace, 0700)
+	localPath := filepath.Join(workspace, "inventory.yaml")
+	os.WriteFile(localPath, []byte("local: true\n"), 0600)
+	manager, err := New(Config{Workspace: workspace, DataDir: filepath.Join(root, "data"), Remote: "file://" + bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "differs from the Git remote") {
+		t.Fatalf("expected preserved import conflict, got %v", err)
+	}
+	if body, err := os.ReadFile(localPath); err != nil || string(body) != "local: true\n" {
+		t.Fatalf("local file lost: %q %v", body, err)
+	}
+	if got := gitAt(t, bare, "log", "--format=%s", "-1"); got != "seed" {
+		t.Fatalf("remote history changed: %q", got)
+	}
+}

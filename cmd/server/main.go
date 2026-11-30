@@ -26,6 +26,7 @@ func main() {
 	srv := &http.Server{Addr: addr, Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	app.StartGitSync(stop)
 	go func() {
 		<-stop.Done()
 		ctx, c := context.WithTimeout(context.Background(), 10*time.Second)

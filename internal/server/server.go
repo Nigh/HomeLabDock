@@ -16,10 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Nigh/HomeLabDock/internal/gitsync"
 	"github.com/Nigh/HomeLabDock/internal/hub"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/logs"
@@ -34,6 +36,12 @@ type Server struct {
 	secureCookie bool
 	hub          *hub.Hub
 	workspace    *inventory.Workspace
+	gitSync      *gitsync.Sync
+	gitRunning   atomic.Bool
+	gitCtx       context.Context
+	gitCancel    context.CancelFunc
+	gitDone      chan struct{}
+	gitWG        sync.WaitGroup
 	log          *slog.Logger
 	mu           sync.RWMutex
 	sessions     map[string]time.Time
@@ -64,7 +72,16 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, log: log, sessions: map[string]time.Time{}}, nil
+	gitSync, err := gitsync.New(gitsync.Config{
+		Workspace: filepath.Join(dataDir, "workspace"), DataDir: dataDir,
+		Remote: os.Getenv("HOMELABDOCK_GIT_REMOTE"), Branch: os.Getenv("HOMELABDOCK_GIT_BRANCH"),
+		SSHKey: os.Getenv("HOMELABDOCK_GIT_SSH_KEY"), KnownHosts: os.Getenv("HOMELABDOCK_GIT_KNOWN_HOSTS"),
+	})
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, gitSync: gitSync, log: log, sessions: map[string]time.Time{}}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -80,12 +97,89 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
+	mux.HandleFunc("GET /api/git/status", s.gitStatus)
+	mux.HandleFunc("POST /api/git/sync", s.triggerGitSync)
 	mux.HandleFunc("GET /api/inventory", s.getInventory)
 	mux.HandleFunc("PUT /api/inventory/{file}", s.updateInventory)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
 	mux.HandleFunc("GET /api/dial", s.dial)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
+}
+
+func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	status, err := s.gitSync.Status(r.Context())
+	if err != nil {
+		http.Error(w, "Git status unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		gitsync.Status
+		Syncing bool `json:"syncing"`
+	}{status, s.gitRunning.Load()})
+}
+
+func (s *Server) triggerGitSync(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	if !s.gitRunning.CompareAndSwap(false, true) {
+		http.Error(w, "Git synchronization is already running", http.StatusConflict)
+		return
+	}
+	parent := s.gitCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	s.gitWG.Add(1)
+	go func() {
+		defer s.gitWG.Done()
+		defer cancel()
+		defer s.gitRunning.Store(false)
+		if err := s.gitSync.Sync(ctx); err != nil {
+			s.log.Error("infrastructure Git synchronization failed", "error", err)
+		}
+	}()
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) StartGitSync(ctx context.Context) {
+	if s.gitSync == nil || s.gitCancel != nil {
+		return
+	}
+	background, cancel := context.WithCancel(ctx)
+	s.gitCtx, s.gitCancel, s.gitDone = background, cancel, make(chan struct{})
+	go func() {
+		defer close(s.gitDone)
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			if s.gitSync.HasRemote() && s.gitRunning.CompareAndSwap(false, true) {
+				ctx, cancel := context.WithTimeout(background, 2*time.Minute)
+				if err := s.gitSync.Sync(ctx); err != nil && background.Err() == nil {
+					s.log.Error("infrastructure Git synchronization failed", "error", err)
+				}
+				cancel()
+				s.gitRunning.Store(false)
+			}
+			select {
+			case <-background.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 func (s *Server) getInventory(w http.ResponseWriter, r *http.Request) {
@@ -423,6 +517,19 @@ func (s *Server) dial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.gitCancel != nil {
+		s.gitCancel()
+		select {
+		case <-s.gitDone:
+		case <-ctx.Done():
+		}
+	}
+	finished := make(chan struct{})
+	go func() { s.gitWG.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+	}
 	s.mu.Lock()
 	s.sessions = map[string]time.Time{}
 	s.mu.Unlock()

@@ -17,16 +17,22 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/client ./cmd/client \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/labctl ./cmd/labctl
 
-FROM alpine:3.22 AS runtime
+FROM alpine:3.22 AS runtime-base
 RUN apk add --no-cache ca-certificates \
  && addgroup -S -g 10001 homelabdock \
  && adduser -S -D -H -u 10001 -G homelabdock homelabdock \
  && mkdir -p /data \
  && chown 10001:10001 /data
-USER 10001:10001
 WORKDIR /app
 
-FROM runtime AS server
+FROM runtime-base AS runtime
+USER 10001:10001
+
+FROM runtime-base AS server-runtime
+RUN apk add --no-cache git openssh-client
+USER 10001:10001
+
+FROM server-runtime AS server
 COPY --from=build --chown=10001:10001 /out/server /usr/local/bin/homelabdock-server
 EXPOSE 8080
 VOLUME ["/data"]

@@ -402,3 +402,65 @@ func waitFor(t *testing.T, d time.Duration, fn func() bool) {
 	}
 	t.Fatal("condition not reached before deadline")
 }
+
+func TestGitSyncAPIRequiresAuthenticationAndReportsLocalWorkspace(t *testing.T) {
+	admin := strings.Repeat("g", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	response, err := http.Get(origin.URL + "/api/git/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated Git status = %d", response.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/git/sync", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	request.Header.Set("Origin", "https://attacker.invalid")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin Git mutation = %d", response.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodPost, origin.URL+"/api/git/sync", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("sync trigger = %d", response.StatusCode)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for app.gitRunning.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if app.gitRunning.Load() {
+		t.Fatal("local Git sync did not finish")
+	}
+	request, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/git/status", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var result struct {
+		Local   string `json:"local_revision"`
+		Remote  string `json:"remote"`
+		Syncing bool   `json:"syncing"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.Local == "" || result.Remote != "" || result.Syncing {
+		t.Fatalf("local Git status: %+v err=%v status=%d", result, err, response.StatusCode)
+	}
+}

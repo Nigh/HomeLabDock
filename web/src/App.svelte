@@ -2,13 +2,14 @@
   import { onMount } from 'svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
-  type View = 'topology' | 'hosts' | 'logs' | 'inventory';
+  type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'git';
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string };
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; purpose?: string };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
+  type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');
@@ -42,6 +43,9 @@
   let inventoryLoading = $state(false);
   let inventorySaving = $state(false);
   let inventoryMessage = $state('');
+  let gitStatus = $state<GitStatus | null>(null);
+  let gitLoading = $state(false);
+  let gitMessage = $state('');
 
   const staleAfterMs = 90_000;
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
@@ -68,6 +72,7 @@
       if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
       if (selected) await loadSelectedMetrics(selected);
       if (view === 'logs') await loadLogs();
+      if (view === 'git') await loadGitStatus();
       confirmingRevoke = false;
       error = '';
     } catch {
@@ -93,6 +98,27 @@
     } finally {
       logsLoading = false;
     }
+  }
+
+  async function loadGitStatus() {
+    gitLoading = true;
+    try {
+      const response = await fetch('/api/git/status');
+      if (!response.ok) throw new Error('Could not load Git synchronization status.');
+      gitStatus = await response.json();
+    } catch (reason) {
+      gitMessage = reason instanceof Error ? reason.message : 'Could not load Git synchronization status.';
+    } finally { gitLoading = false; }
+  }
+
+  async function syncGit() {
+    gitMessage = '';
+    try {
+      const response = await fetch('/api/git/sync', { method: 'POST' });
+      if (!response.ok) throw new Error(await response.text() || 'Could not start Git synchronization.');
+      gitMessage = 'Synchronization started.';
+      await loadGitStatus();
+    } catch (reason) { gitMessage = reason instanceof Error ? reason.message : 'Could not start Git synchronization.'; }
   }
 
   async function loadInventory() {
@@ -315,6 +341,9 @@
         <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-current={view === 'inventory' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg>Inventory
         </button>
+        <button class:active={view === 'git'} onclick={() => { view = 'git'; void loadGitStatus(); }} aria-current={view === 'git' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="10" r="2"/><path d="M6 6v8m2-4h4m-6-4a4 4 0 0 0 4 4"/></svg>Git
+        </button>
       </nav>
       <div class="sidebar-bottom">
         <div class="server-chip"><span class="status-dot online"></span><div><strong>Server</strong><small>Connected locally</small></div></div>
@@ -324,7 +353,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : 'Inventory'}</strong></div>
+        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : 'Git sync'}</strong></div>
         <div class="top-actions">
           <span class="live-state"><span class="status-dot online"></span>Server online</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
@@ -335,10 +364,10 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : 'Declared inventory'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
-          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : void refresh()} disabled={loading || logsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
+          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : void refresh()} disabled={loading || logsLoading || gitLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
           </div>
         </div>
 
@@ -360,7 +389,7 @@
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
             <span class="logs-range">Last hour · up to 100 records</span>
           </form>
-        {:else if view !== 'inventory'}<div class="map-toolbar">
+        {:else if view !== 'inventory' && view !== 'git'}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
             <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
             <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
@@ -371,7 +400,16 @@
           </div>
         </div>{/if}
 
-        {#if view === 'inventory'}
+        {#if view === 'git'}
+          <section class="git-panel" aria-label="Git synchronization status">
+            <header><div><span class="section-kicker">INFRASTRUCTURE REPOSITORY</span><h2>{gitStatus?.remote || 'No Git remote configured'}</h2><p>Branch {gitStatus?.branch || 'main'} · credentials are read from the Server data directory.</p></div><button class="primary-button" onclick={() => void syncGit()} disabled={!gitStatus?.remote || gitStatus.syncing}>{gitStatus?.syncing ? 'Syncing…' : 'Sync now'}</button></header>
+            {#if gitLoading && !gitStatus}<div class="logs-empty">Loading Git status…</div>
+            {:else if gitStatus}<dl><div><dt>Local revision</dt><dd>{gitStatus.local_revision || 'No commit yet'}</dd></div><div><dt>Remote revision</dt><dd>{gitStatus.remote_revision || 'Not fetched'}</dd></div><div><dt>Local changes / divergence</dt><dd>{gitStatus.pending_changes ? 'Pending' : 'Clean'}</dd></div><div><dt>Last successful fetch</dt><dd>{gitStatus.last_fetch ? new Date(gitStatus.last_fetch).toLocaleString() : 'Never'}</dd></div><div><dt>Last successful push</dt><dd>{gitStatus.last_push ? new Date(gitStatus.last_push).toLocaleString() : 'Never'}</dd></div><div><dt>Conflict state</dt><dd class:git-error={gitStatus.conflict}>{gitStatus.conflict ? 'Resolve with Git' : 'None'}</dd></div></dl>
+              {#if gitStatus.error || gitMessage}<p class="git-notice" role="status">{gitMessage || gitStatus.error}</p>{/if}
+              <p class="git-help">A divergence stops automatic sync without force-pushing or discarding either side. Resolve it in the workspace with Git, then run sync again.</p>
+            {:else}<p class="git-notice" role="alert">{gitMessage || 'Git status unavailable.'}</p>{/if}
+          </section>
+        {:else if view === 'inventory'}
           <section class="inventory-editor" aria-label="Declared inventory editor">
             <div class="inventory-tabs" role="tablist" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button role="tab" aria-selected={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
             {#if inventoryLoading}<div class="logs-empty">Loading inventory…</div>{:else}<label class="sr-only" for="inventory-yaml">Edit {inventoryFile}</label><textarea id="inventory-yaml" spellcheck="false" bind:value={inventoryFiles[inventoryFile]}></textarea>{/if}

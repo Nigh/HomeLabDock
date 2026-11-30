@@ -9,7 +9,7 @@ HomeLabDock assumes one owner and a small number of trusted administrators. It d
 - Persistent Client token: generated at enrollment; the Server stores its verifier and the Client writes the secret atomically with `0600` permissions to its data volume. Revoking a node deletes its verifier and disconnects its active transport.
 - Browser session: random opaque, HTTP-only, SameSite=Strict cookie, one-day expiry. It is kept in memory and ends on Server restart.
 - Cloudflare Access service token: optional, independent credentials for Access policies. Do not commit these values.
-- SSH keys and host keys remain owned by OpenSSH and the operator; HomeLabDock does not decrypt or store them.
+- SSH keys and host keys remain owned by OpenSSH and the operator; HomeLabDock does not decrypt or store them. The optional Git Deploy Key and dedicated Git known-hosts file are stored outside the workspace under `/data/credentials`; the private key must be mode `0600` or stricter and Git SSH host checking is strict.
 
 The administrator token is a bearer credential. Protect it like a root-equivalent management secret. `labctl dial` requires it and does not put it in command arguments, but shell environment and generated process environments still require normal host protection.
 
@@ -25,7 +25,7 @@ The administrator token is a bearer credential. Protect it like a root-equivalen
 
 ## Data and limits
 
-Persisted state includes host IDs and credential verifiers, 30-day metric history, and 30-day indexed logs in JSONL segments outside SQLite. The Client only reads operator-configured log files; it starts at EOF, caps each message at 64 KiB, and keeps an 8 MiB offline queue. The Server log directory has a default 10 GiB quota configurable with `HOMELABDOCK_LOG_QUOTA_BYTES`. Collected log content and source metadata are untrusted data and are escaped by Svelte in the UI. Disk capacity metrics are optional and require an explicit read-only mount root; service discovery is not yet implemented. Offline metric and log queues both drop oldest data when full and report drops after successful reconnection.
+Persisted state includes host IDs and credential verifiers, 30-day metric history, and 30-day indexed logs in JSONL segments outside SQLite. The Client only reads operator-configured log files; it starts at EOF, caps each message at 64 KiB, and keeps an 8 MiB offline queue. The Server log directory has a default 10 GiB quota configurable with `HOMELABDOCK_LOG_QUOTA_BYTES`. Collected log content and source metadata are untrusted data and are escaped by Svelte in the UI. Disk capacity metrics are optional and require an explicit read-only mount root; service discovery is not yet implemented. Git synchronization uses a heuristic scan of staged files for common secret formats and blocks staged files larger than 1 MiB; this cannot guarantee that arbitrary credentials are found. SOPS/age is not yet implemented by HomeLabDock. Offline metric and log queues both drop oldest data when full and report drops after successful reconnection.
 
 A fully compromised Server process can access its administrator token in its environment and can authorize SSH byte streams to managed configured endpoints. Tunnel encryption cannot protect against a compromised Server endpoint. The repository does not claim shell-command audit logging because SSH is end-to-end encrypted.
 
@@ -34,4 +34,4 @@ A fully compromised Server process can access its administrator token in its env
 - Use HTTPS via Cloudflare Tunnel or another trusted TLS reverse proxy in production.
 - Keep `/data`, `.env`, and Client data volumes private and backed up.
 - Restrict host port 22 to the intended local routes and maintain OpenSSH key and `known_hosts` hygiene.
-- The current release does not have rate limiting, account password management, multiple administrator roles, or encrypted Git secrets. Do not expose it as an unauthenticated public service.
+- The current release does not have rate limiting, account password management, multiple administrator roles, or SOPS/age secret encryption. Do not expose it as an unauthenticated public service.

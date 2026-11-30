@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -102,7 +103,7 @@ const defaultAgents = `# HomeLabDock infrastructure workspace
 - Preserve native Compose, PM2, systemd, FRP, proxy, and shell configuration formats. Keep credentials out of plaintext Git files.
 - Make reversible changes, update inventory and persistent configuration, then verify the result. Record unresolved issues and temporary workarounds in ` + "`operations/active/`" + `; delete obsolete records after resolution.
 - Keep reusable knowledge in runbooks or decisions. Do not duplicate logs, routine shell history, or information already in config files and Git history.
-- Synchronize related changes with meaningful commits. Inspect conflicts before resolving; never force-push or discard remote work.
+- Run manual Git sequences with ` + "`flock .homelabdock.lock git ...`" + ` while automatic sync is enabled. Synchronize related changes with meaningful commits. Inspect conflicts before resolving; never force-push or discard remote work.
 - When HomeLabDock Server is unavailable, use the repository clone, snapshots, and separately documented direct/LAN/FRP routes. Do not assume every host remains reachable.
 - Restore encrypted credentials only with the independently backed-up age identity. Back up that identity separately from Git.
 `
@@ -124,7 +125,7 @@ func New(root string) (*Workspace, error) {
 			return nil, err
 		}
 	}
-	for name, content := range map[string]string{"AGENTS.md": defaultAgents, ".gitignore": "runtime/\n.env\n*.key\n*.pem\n*.plaintext\nsecrets/*\n!secrets/*.sops.yaml\n", "README.md": "# Infrastructure workspace\n\nDeclared inventory is stored in `inventory/`. Host configuration, access routes, operational knowledge, and recovery notes are kept in their native formats. See `AGENTS.md` for the working conventions.\n"} {
+	for name, content := range map[string]string{"AGENTS.md": defaultAgents, ".gitignore": "runtime/\n.env\n*.key\n*.pem\n*.plaintext\n.homelabdock.lock\nsecrets/*\n!secrets/*.sops.yaml\n", "README.md": "# Infrastructure workspace\n\nDeclared inventory is stored in `inventory/`. Host configuration, access routes, operational knowledge, and recovery notes are kept in their native formats. See `AGENTS.md` for the working conventions.\n"} {
 		path := filepath.Join(root, name)
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			if err = atomicWrite(path, []byte(content)); err != nil {
@@ -138,8 +139,11 @@ func New(root string) (*Workspace, error) {
 }
 
 func (w *Workspace) Read() (View, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	unlock, err := w.Lock()
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
 	files := map[string]string{}
 	for name := range defaults {
 		content, err := os.ReadFile(filepath.Join(w.root, "inventory", name))
@@ -162,8 +166,11 @@ func (w *Workspace) Update(name string, content []byte) error {
 	if len(content) > 1<<20 {
 		return errors.New("inventory file exceeds 1 MiB")
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	unlock, err := w.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	files := map[string]string{}
 	for file := range defaults {
 		data := content
@@ -180,6 +187,25 @@ func (w *Workspace) Update(name string, content []byte) error {
 		return err
 	}
 	return atomicWrite(filepath.Join(w.root, "inventory", name), content)
+}
+
+func (w *Workspace) Lock() (func(), error) {
+	w.mu.Lock()
+	file, err := os.OpenFile(filepath.Join(w.root, ".homelabdock.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		w.mu.Unlock()
+		return nil, err
+	}
+	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		file.Close()
+		w.mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = file.Close()
+		w.mu.Unlock()
+	}, nil
 }
 
 func parseFiles(files map[string]string) (Inventory, error) {
