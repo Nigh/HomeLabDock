@@ -66,3 +66,41 @@ func TestImportRejectsLoosePermissionsAndAcceptsPrivateFile(t *testing.T) {
 		t.Fatalf("valid imported identity rejected: %v", err)
 	}
 }
+
+func TestExportCreatesPrivateBackupOutsideManagedDirectories(t *testing.T) {
+	root := t.TempDir()
+	data, workspace := filepath.Join(root, "data"), filepath.Join(root, "workspace")
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(data, workspace, ""); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "backup", "age-identity.txt")
+	if err := os.Mkdir(filepath.Dir(destination), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(data, workspace, destination); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join(data, "credentials", "age-identity.txt"))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("export differs from source: %v", err)
+	}
+	info, err := os.Stat(destination)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("export permissions: %v %v", info, err)
+	}
+	for _, path := range []string{filepath.Join(workspace, "identity.txt"), filepath.Join(data, "identity.txt")} {
+		if err := Export(data, workspace, path); err == nil {
+			t.Fatalf("allowed export inside protected directory: %s", path)
+		}
+	}
+	if err := Export(data, workspace, destination); err == nil {
+		t.Fatal("overwrote existing backup")
+	}
+}

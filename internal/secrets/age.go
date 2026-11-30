@@ -78,6 +78,51 @@ func Inspect(dataDir, workspace string) (Status, error) {
 	return status, nil
 }
 
+func Export(dataDir, workspace, destination string) error {
+	if dataDir == "" || workspace == "" || destination == "" {
+		return errors.New("data directory, workspace, and export path are required")
+	}
+	identityPath := filepath.Join(dataDir, "credentials", "age-identity.txt")
+	info, err := os.Lstat(identityPath)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return errors.New("stored age identity must be a regular file with permissions 0600")
+	}
+	identity, err := os.ReadFile(identityPath)
+	if err != nil {
+		return err
+	}
+	identities, err := parseIdentity(string(identity))
+	if err != nil || len(identities) != 1 {
+		return errors.New("stored age identity is invalid")
+	}
+	path, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("export directory must exist: %w", err)
+	}
+	path = filepath.Join(parent, filepath.Base(path))
+	for _, protected := range []string{dataDir, workspace} {
+		root, err := filepath.EvalSymlinks(protected)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return errors.New("age identity export must be outside the data directory and Git workspace")
+		}
+	}
+	return writeExclusive(path, identity, 0600)
+}
+
 func readIdentity(path string) (string, error) {
 	if path == "" {
 		return "", nil

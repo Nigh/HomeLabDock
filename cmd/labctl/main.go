@@ -57,7 +57,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n                                               provision SOPS age encryption outside Git\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
 }
 
 func manageSecrets(args []string) {
@@ -69,6 +69,7 @@ func manageSecrets(args []string) {
 	dataDir := fs.String("data-dir", envOr("HOMELABDOCK_DATA_DIR", "/data"), "persistent HomeLabDock data directory")
 	workspace := fs.String("workspace", "", "infrastructure Git workspace; defaults to DATA_DIR/workspace")
 	importPath := fs.String("import", "", "existing age identity file to import")
+	outputPath := fs.String("output", "", "new protected path outside the data directory and Git workspace")
 	_ = fs.Parse(args[1:])
 	if *workspace == "" {
 		*workspace = *dataDir + "/workspace"
@@ -80,8 +81,14 @@ func manageSecrets(args []string) {
 		status, err = secrets.Init(*dataDir, *workspace, *importPath)
 	case "status":
 		status, err = secrets.Inspect(*dataDir, *workspace)
+	case "export":
+		err = secrets.Export(*dataDir, *workspace, *outputPath)
+		if err == nil {
+			fmt.Fprintf(os.Stdout, "Age identity exported with mode 0600 to %s. Store it in an independent protected backup.\n", *outputPath)
+			return
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: labctl secrets init|status [options]")
+		fmt.Fprintln(os.Stderr, "usage: labctl secrets init|status [options] | export --output FILE [options]")
 		os.Exit(2)
 	}
 	if err != nil {

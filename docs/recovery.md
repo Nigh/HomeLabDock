@@ -12,7 +12,13 @@ Run these commands from the directory containing the active `docker-compose.yml`
 ./scripts/backup.sh /secure-backups/homelabdock-$(date +%Y%m%d).tar.gz
 ```
 
-The archive is created with mode `0600`; existing archives are never overwritten. Keep it outside the live data directory. It contains credentials and the age decryption identity, so encrypt it with an independent recovery key before moving it off the NAS. The administrator token and Cloudflare Tunnel token come from the deployment environment and must be backed up separately. Keep a separate protected copy of the age identity as well.
+The archive is created with mode `0600`; existing archives are never overwritten. Keep it outside the live data directory. It contains credentials and the age decryption identity, so encrypt it with an independent recovery key before moving it off the NAS. The administrator token and Cloudflare Tunnel token come from the deployment environment and must be backed up separately. Keep an independent protected copy of the age identity as well. To export it without copying files as root, mount a separate protected host directory at `/recovery` in the Server container, writable only by the Server UID, then run:
+
+```sh
+docker compose exec server labctl secrets export --output /recovery/age-identity.txt
+```
+
+The command refuses existing destinations and paths inside `/data` or the Git workspace, validates the stored identity, and creates the export with mode `0600`. Store it independently of the NAS; protect the backup directory with the same care as other recovery credentials. To restore it, use `labctl secrets init --import /path/to/age-identity.txt` on a fresh Server before encrypting new files.
 
 The backup script uses a temporary root-owned container from the deployed Server image to read the private data directory. Docker access is required; the helper has no network and the data directory is read-only.
 
