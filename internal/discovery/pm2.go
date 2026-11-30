@@ -17,6 +17,7 @@ const (
 	maxPM2Output        = 4 << 20
 	maxPM2MetricSamples = 32
 	maxPM2LogFiles      = 4096
+	pm2QueryTimeout     = 5 * time.Second
 )
 
 type PM2 struct {
@@ -102,14 +103,16 @@ func readPM2Home(ctx context.Context, home string) ([]pm2Entry, error) {
 	if home == "" || len(home) > 4096 {
 		return nil, errors.New("invalid PM2_HOME path")
 	}
-	cmd := exec.CommandContext(ctx, "pm2", "jlist")
+	queryCtx, cancel := context.WithTimeout(ctx, pm2QueryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(queryCtx, "pm2", "jlist")
 	cmd.Env = append(envWithoutPM2Home(os.Environ()), "PM2_HOME="+home)
 	var stdout, stderr cappedBuffer
 	stdout.limit, stderr.limit = maxPM2Output, 4096
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if queryCtx.Err() != nil {
+			return nil, queryCtx.Err()
 		}
 		return nil, fmt.Errorf("PM2 query failed for configured home: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}

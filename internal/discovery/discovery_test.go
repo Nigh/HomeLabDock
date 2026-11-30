@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -392,6 +393,20 @@ func TestPM2LogFilesStayInsideConfiguredHomeLogs(t *testing.T) {
 	files, err := NewPM2([]string{home}).LogFiles(context.Background())
 	if err != nil || len(files) != 2 || files[outPath] != "api" || files[errPath] != "api" {
 		t.Fatalf("PM2 log paths = %#v, err=%v", files, err)
+	}
+}
+
+func TestPM2QueryHonorsCallerCancellation(t *testing.T) {
+	binDir := t.TempDir()
+	command := filepath.Join(binDir, "pm2")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := readPM2Home(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PM2 query cancellation error = %v", err)
 	}
 }
 
