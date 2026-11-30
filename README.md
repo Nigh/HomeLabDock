@@ -19,7 +19,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Optional Docker Engine API discovery of containers, Compose project/service labels, image, state, health, and ports; observations remain separate candidates and do not rewrite declared inventory. Requires an explicitly mounted Docker socket. See [Docker discovery details](docs/discovery.md).
 - Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with 30-day retention. The first CPU sample is correctly unknown until a second counter sample. Optional filesystem metrics use an explicitly configured mount root.
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
-- Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable JSONL segments, SQLite index, 30-day retention, and searchable log view.
+- Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable daily JSONL segments, SQLite offset index, Zstandard compression for closed segments, 30-day retention, and searchable log view.
 - Declared hosts, services, and connections in validated YAML workspace files; atomic inventory editing in the UI with explicit separation from observed Client connections and metrics.
 - Authenticated HTTP/HTTPS/TCP health checks run from the service's declared host Client; results show probe source and become stale independently from host tunnel status.
 - Operations view for maintaining `active/`, `runbooks/`, and `decisions/` Markdown in the Git-backed infrastructure workspace. See [operational knowledge](docs/operations.md).
@@ -113,7 +113,7 @@ The Client and `labctl` can send Cloudflare Access service-token headers when bo
 | `HOMELABDOCK_DATA_DIR` | Server | no | Persistent directory; default `./data`. |
 | `HOMELABDOCK_ADMIN_TOKEN` | Server, `labctl` | yes | Separate administrator credential, at least 32 characters. |
 | `HOMELABDOCK_COOKIE_SECURE` | Server | no | Secure cookie flag; default `true`, set `false` only for local HTTP development. |
-| `HOMELABDOCK_LOG_QUOTA_BYTES` | Server | no | Maximum JSONL log segment storage; default 10 GiB, minimum 1 MiB. Old segments and index rows are retained for 30 days. |
+| `HOMELABDOCK_LOG_QUOTA_BYTES` | Server | no | Maximum log segment storage, including compressed files; default 10 GiB, minimum 1 MiB. Records and unreferenced segments expire after 30 days. |
 | `HOMELABDOCK_GIT_REMOTE` | Server | no | Optional infrastructure Git SSH remote. Use a repository-scoped Deploy Key; leave empty to keep a local-only Git workspace. |
 | `HOMELABDOCK_GIT_BRANCH` | Server | no | Workspace branch; default `main`. |
 | `HOMELABDOCK_GIT_SSH_KEY` | Server | no | Deploy Key private-key path; default `/data/credentials/github_deploy_key`; mode must be `0600` or stricter. |
@@ -142,7 +142,7 @@ Query logs from the terminal with `labctl logs --host cn-vps --service app --sin
 ## Storage and recovery
 
 - Server database: `$HOMELABDOCK_DATA_DIR/HomeLabDock.db` (SQLite WAL).
-- Server log segments and their SQLite index: `$HOMELABDOCK_DATA_DIR/logs/` (daily JSONL, 30-day retention, 10 GiB default quota).
+- Server log segments and their SQLite index: `$HOMELABDOCK_DATA_DIR/logs/` (active daily JSONL, closed Zstandard-compressed segments, 30-day retention, 10 GiB default quota).
 - Declared workspace: `$HOMELABDOCK_DATA_DIR/workspace/` (`inventory/*.yaml`, generated `AGENTS.md`, host/config and operations directories). Current machine-readable state is atomically exported to `runtime/status/`; a compact daily snapshot is written under `snapshots/`.
 - Client identity: `$HOMELABDOCK_DATA_DIR/identity.json` (atomic write, file mode `0600`).
 - Back up the complete Server data directory while the Server is stopped or with a SQLite-aware backup process. Do not copy only the main `.db` file while WAL is active.
@@ -167,7 +167,7 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 ## Known limitations
 
 - The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, PM2/systemd/FRP and socket discovery are not implemented. Host detail charts show recent CPU and memory samples only. Declared HTTP, HTTPS, and TCP service checks run from the service's managed host Client every minute; results show the probe host and freshness independently from the Client tunnel state. Additional vantage-host and external-service checks are not implemented.
-- Runtime status JSON refreshes every 30 seconds; one compact snapshot per UTC day is written and inventory edits refresh that day’s snapshot. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, streaming live tail, and arbitrary-range export are not implemented. The UI exports its current filtered page as JSONL.
+- Runtime status JSON refreshes every 30 seconds; one compact snapshot per UTC day is written and inventory edits refresh that day’s snapshot. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, streaming live tail, and arbitrary-range export are not implemented. The UI exports its current filtered page as JSONL. Closed log segments use independent Zstandard frames so indexed records remain directly retrievable without decompressing a full day.
 - The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, full historical service snapshot export, discovered non-Docker runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
 - Operational Markdown editing is plain text and single-level under the three allowlisted directories; structured edit/delete audit records, Markdown preview, and settings controls are not implemented.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.

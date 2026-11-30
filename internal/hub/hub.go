@@ -194,6 +194,8 @@ func (h *Hub) QueryLogs(nodeName, service, query string, since time.Time, limit,
 	return h.store.QueryLogs(nodeName, service, query, since, limit, offset)
 }
 
+func (h *Hub) MaintainLogs() error { return h.store.MaintainLogs() }
+
 func (h *Hub) CreateEnrollment(name string) (string, error) { return h.store.CreateEnrollment(name) }
 
 func (h *Hub) RevokeNode(id string) error {

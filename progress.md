@@ -13,7 +13,7 @@
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained 30 days and latest sample shown in host detail. Client has a persistent 8 MiB queue with oldest-drop accounting.
 - Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
 - Configured log-file collection from the Client: starts at EOF, tracks durable byte cursors, batches logs over authenticated HTTPS, caps the local offline queue at 8 MiB, deduplicates by stable source offset/content, and reports dropped records.
-- Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, 30-day retention and configurable 10 GiB default disk quota. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
+- Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, 30-day retention and configurable 10 GiB default disk quota. Closed segments are compacted into Zstandard frames with per-record random-access offsets; hourly maintenance expires unreferenced segment files. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
 - The Logs view exports the currently filtered page as JSONL; records retain the same structured fields returned by the authenticated query.
 - Declared inventory editor and separate declared service/connection inventory display.
 - Optional Docker Engine API discovery for running/exited containers and Compose project membership, with stable candidate IDs, image/state/health/port observations, authenticated upload, SQLite latest-snapshot storage, and host detail UI. It never mutates declared inventory.
@@ -27,7 +27,7 @@
 
 - Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
 - Historical metric downsampling/retention controls, PM2/systemd/FRP discovery, host metadata and full service/connection topology.
-- Docker stdout, PM2, systemd journal collectors; streaming log live tail, arbitrary-range export, Zstandard compression/downsampling; configurable log retention and segment maintenance.
+- Docker stdout, PM2, systemd journal collectors; streaming log live tail, arbitrary-range export; configurable log retention and segment maintenance scheduling/retention values.
 - Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 

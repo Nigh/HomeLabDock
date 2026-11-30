@@ -3,6 +3,8 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestEnrollmentIsScopedSingleUseAndRevocable(t *testing.T) {
@@ -134,6 +137,141 @@ func TestHealthStateKeepsNewestProbe(t *testing.T) {
 	results, err := s.HealthChecks("web")
 	if err != nil || len(results) != 1 || results[0].State != "down" || !results[0].CheckedAt.Equal(now) {
 		t.Fatalf("latest health state = %+v err=%v", results, err)
+	}
+}
+
+func TestClosedLogSegmentsCompressAndKeepRandomAccessForLateRecords(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("archive-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "archive-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().Add(-24 * time.Hour).Truncate(24 * time.Hour)
+	add := func(id, message string, at time.Time) {
+		t.Helper()
+		if addErr := s.AddLogs(node, []logs.Record{{ID: id, Timestamp: at, Service: "web", Source: "/var/log/web.log", Severity: "INFO", Message: message}}); addErr != nil {
+			t.Fatal(addErr)
+		}
+	}
+	add("first", "first record", day.Add(time.Hour))
+	add("late", "late record", day.Add(2*time.Hour))
+	if err = s.MaintainLogs(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.QueryLogs(node.Name, "web", "record", day, 10, 0)
+	if err != nil || len(entries) != 2 || entries[0].ID != "late" || entries[1].ID != "first" {
+		t.Fatalf("compressed log query = %+v err=%v", entries, err)
+	}
+	files, err := os.ReadDir(s.logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed := 0
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), ".jsonl") {
+			t.Fatalf("closed uncompressed log segment remains: %s", file.Name())
+		}
+		if strings.HasSuffix(file.Name(), ".zst") {
+			compressed++
+			f, openErr := os.Open(filepath.Join(s.logDir, file.Name()))
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			decoder, decodeErr := zstd.NewReader(f)
+			if decodeErr != nil {
+				f.Close()
+				t.Fatal(decodeErr)
+			}
+			plain, readErr := io.ReadAll(decoder)
+			decoder.Close()
+			f.Close()
+			if readErr != nil || strings.Count(string(plain), "\n") != 2 {
+				t.Fatalf("compressed segment does not contain both records: lines=%d err=%v", strings.Count(string(plain), "\n"), readErr)
+			}
+		}
+	}
+	if compressed != 1 {
+		t.Fatalf("expected one compressed segment after late records were grouped, found %d", compressed)
+	}
+}
+
+func TestLogRetentionRemovesExpiredCompressedSegments(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("retention-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "retention-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().Add(-24 * time.Hour).Truncate(24 * time.Hour)
+	if err = s.AddLogs(node, []logs.Record{{ID: "expire-me", Timestamp: day.Add(time.Hour), Message: "old record"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MaintainLogs(); err != nil {
+		t.Fatal(err)
+	}
+	var segment string
+	if err = s.db.QueryRow(`SELECT segment FROM log_records WHERE record_id='expire-me'`).Scan(&segment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE log_records SET collected_at=? WHERE record_id='expire-me'`, time.Now().UTC().Add(-31*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MaintainLogs(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = s.db.QueryRow(`SELECT count(*) FROM log_records WHERE record_id='expire-me'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expired log index remains: count=%d err=%v", count, err)
+	}
+	if _, err = os.Stat(filepath.Join(s.logDir, segment)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired compressed segment remains: err=%v", err)
+	}
+}
+
+func TestLogCompressionRejectsIndexMismatchWithoutRemovingSource(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("index-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "index-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.AddLogs(node, []logs.Record{{ID: "indexed", Timestamp: time.Now().UTC(), Message: "keep source"}}); err != nil {
+		t.Fatal(err)
+	}
+	var segment string
+	if err = s.db.QueryRow(`SELECT segment FROM log_records WHERE record_id='indexed'`).Scan(&segment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE log_records SET offset=offset+1000 WHERE record_id='indexed'`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.compressClosedLogs(time.Now().UTC().Add(24 * time.Hour)); err == nil {
+		t.Fatal("compression accepted an index that did not match the segment")
+	}
+	if _, err = os.Stat(filepath.Join(s.logDir, segment)); err != nil {
+		t.Fatalf("source segment was removed after index mismatch: %v", err)
 	}
 }
 

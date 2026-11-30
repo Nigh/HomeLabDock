@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bufio"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
+	"github.com/klauspost/compress/zstd"
 )
 
 type Node struct {
@@ -34,7 +36,7 @@ type Store struct {
 	db       *sql.DB
 	logDir   string
 	logQuota int64
-	logsMu   sync.Mutex
+	logsMu   sync.RWMutex
 }
 
 var ErrLogQuota = errors.New("log storage quota reached")
@@ -112,6 +114,10 @@ func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
 			db.Close()
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS logs_by_segment_offset ON log_records(segment,offset)`); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return &Store{db: db, logDir: logDir, logQuota: logQuota}, nil
 }
@@ -305,7 +311,8 @@ func (s *Store) AddLogs(node Node, records []logs.Record) error {
 	}
 	s.logsMu.Lock()
 	defer s.logsMu.Unlock()
-	if err := s.expireLogs(time.Now().UTC().Add(-30 * 24 * time.Hour)); err != nil {
+	now := time.Now().UTC()
+	if err := s.expireLogs(now.Add(-30 * 24 * time.Hour)); err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()
@@ -424,6 +431,8 @@ func dirSize(dir string) (int64, error) {
 }
 
 func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limit, offset int) ([]logs.Entry, error) {
+	s.logsMu.RLock()
+	defer s.logsMu.RUnlock()
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
@@ -443,13 +452,7 @@ func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limi
 		if err = rows.Scan(&segment, &position, &length); err != nil {
 			return nil, err
 		}
-		f, openErr := os.Open(filepath.Join(s.logDir, filepath.Base(segment)))
-		if openErr != nil {
-			return nil, openErr
-		}
-		line := make([]byte, length)
-		_, readErr := f.ReadAt(line, position)
-		f.Close()
+		line, readErr := s.readLogLine(segment, position, length)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -472,8 +475,38 @@ func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limi
 	return out, rows.Err()
 }
 
+func (s *Store) readLogLine(segment string, position, length int64) ([]byte, error) {
+	if length < 1 || length > 2<<20 || position < 0 {
+		return nil, errors.New("invalid log segment index")
+	}
+	f, err := os.Open(filepath.Join(s.logDir, filepath.Base(segment)))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data := make([]byte, length)
+	if _, err = f.ReadAt(data, position); err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(segment, ".zst") {
+		return data, nil
+	}
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(2<<20))
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Close()
+	decoded, err := decoder.DecodeAll(data, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(decoded) > 1<<20 {
+		return nil, errors.New("compressed log record exceeds the record limit")
+	}
+	return decoded, nil
+}
+
 func (s *Store) expireLogs(before time.Time) error {
-	cutoff := before.UTC().Format("2006-01-02")
 	if _, err := s.db.Exec(`DELETE FROM log_records WHERE collected_at < ?`, before.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
@@ -482,13 +515,190 @@ func (s *Store) expireLogs(before time.Time) error {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && len(entry.Name()) == len("2006-01-02.jsonl") && entry.Name()[:10] < cutoff {
+		name := entry.Name()
+		if entry.IsDir() || len(name) < len("2006-01-02.jsonl") || name[10] != '.' || !strings.HasPrefix(name[11:], "jsonl") {
+			continue
+		}
+		var references int
+		if err = s.db.QueryRow(`SELECT count(*) FROM log_records WHERE segment=?`, name).Scan(&references); err != nil {
+			return err
+		}
+		if references == 0 {
 			if err = os.Remove(filepath.Join(s.logDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (s *Store) MaintainLogs() error {
+	s.logsMu.Lock()
+	defer s.logsMu.Unlock()
+	now := time.Now().UTC()
+	if err := s.expireLogs(now.Add(-30 * 24 * time.Hour)); err != nil {
+		return err
+	}
+	return s.compressClosedLogs(now)
+}
+
+func (s *Store) compressClosedLogs(now time.Time) error {
+	entries, err := os.ReadDir(s.logDir)
+	if err != nil {
+		return err
+	}
+	day := now.UTC().Format("2006-01-02")
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || len(name) != len("2006-01-02.jsonl") || !strings.HasSuffix(name, ".jsonl") || name[:10] >= day {
+			continue
+		}
+		if _, err = time.Parse("2006-01-02", name[:10]); err != nil {
+			continue
+		}
+		if err = s.compressSegment(filepath.Join(s.logDir, name), name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) compressSegment(sourcePath, sourceName string) error {
+	info, err := os.Lstat(sourcePath)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("log segment is not a regular file")
+	}
+	var indexed int
+	if err = s.db.QueryRow(`SELECT count(*) FROM log_records WHERE segment=?`, sourceName).Scan(&indexed); err != nil {
+		return err
+	}
+	if indexed == 0 {
+		return os.Remove(sourcePath)
+	}
+	targetName, err := s.compressedTarget(sourceName)
+	if err != nil {
+		return err
+	}
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.logDir, ".logs-zstd-*")
+	if err != nil {
+		source.Close()
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		tmp.Close()
+		source.Close()
+		return err
+	}
+	scanner := bufio.NewScanner(source)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	tx, err := s.db.Begin()
+	if err != nil {
+		tmp.Close()
+		source.Close()
+		return err
+	}
+	defer tx.Rollback()
+	var originalOffset, compressedOffset int64
+	var lineCount int
+	for scanner.Scan() {
+		line := append(append([]byte(nil), scanner.Bytes()...), '\n')
+		frame := encoder.EncodeAll(line, nil)
+		if _, err = tmp.Write(frame); err != nil {
+			break
+		}
+		var updated sql.Result
+		if updated, err = tx.Exec(`UPDATE log_records SET segment=?,offset=?,length=? WHERE segment=? AND offset=?`, targetName, compressedOffset, len(frame), sourceName, originalOffset); err != nil {
+			break
+		}
+		if affected, affectedErr := updated.RowsAffected(); affectedErr != nil || affected != 1 {
+			if affectedErr != nil {
+				err = affectedErr
+			} else {
+				err = errors.New("log segment and index are inconsistent")
+			}
+			break
+		}
+		lineCount++
+		originalOffset += int64(len(line))
+		compressedOffset += int64(len(frame))
+	}
+	if err == nil {
+		err = scanner.Err()
+	}
+	if err == nil && lineCount != indexed {
+		err = errors.New("log segment and index are inconsistent")
+	}
+	if err == nil {
+		err = source.Close()
+	} else {
+		_ = source.Close()
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmpPath, filepath.Join(s.logDir, targetName)); err != nil {
+		return err
+	}
+	if err = syncDirectory(s.logDir); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return os.Remove(sourcePath)
+}
+
+func (s *Store) compressedTarget(sourceName string) (string, error) {
+	for suffix := 0; suffix < 1000; suffix++ {
+		name := sourceName + ".zst"
+		if suffix > 0 {
+			name = fmt.Sprintf("%s.%d.zst", sourceName, suffix)
+		}
+		var references int
+		if err := s.db.QueryRow(`SELECT count(*) FROM log_records WHERE segment=?`, name).Scan(&references); err != nil {
+			return "", err
+		}
+		if references != 0 {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(s.logDir, name)); err == nil {
+			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+				return "", errors.New("unsafe compressed log segment target")
+			}
+			if err = os.Remove(filepath.Join(s.logDir, name)); err != nil {
+				return "", err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		return name, nil
+	}
+	return "", errors.New("could not allocate compressed log segment name")
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 type ObservedDiscovery struct {

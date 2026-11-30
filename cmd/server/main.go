@@ -27,6 +27,7 @@ func main() {
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	app.StartStatusExport(stop)
+	app.StartLogMaintenance(stop)
 	app.StartGitSync(stop)
 	go func() {
 		<-stop.Done()

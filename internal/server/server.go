@@ -35,22 +35,24 @@ import (
 )
 
 type Server struct {
-	adminToken    string
-	secureCookie  bool
-	hub           *hub.Hub
-	workspace     *inventory.Workspace
-	workspacePath string
-	statusDone    chan struct{}
-	statusCancel  context.CancelFunc
-	gitSync       *gitsync.Sync
-	gitRunning    atomic.Bool
-	gitCtx        context.Context
-	gitCancel     context.CancelFunc
-	gitDone       chan struct{}
-	gitWG         sync.WaitGroup
-	log           *slog.Logger
-	mu            sync.RWMutex
-	sessions      map[string]time.Time
+	adminToken           string
+	secureCookie         bool
+	hub                  *hub.Hub
+	workspace            *inventory.Workspace
+	workspacePath        string
+	statusDone           chan struct{}
+	statusCancel         context.CancelFunc
+	logMaintenanceDone   chan struct{}
+	logMaintenanceCancel context.CancelFunc
+	gitSync              *gitsync.Sync
+	gitRunning           atomic.Bool
+	gitCtx               context.Context
+	gitCancel            context.CancelFunc
+	gitDone              chan struct{}
+	gitWG                sync.WaitGroup
+	log                  *slog.Logger
+	mu                   sync.RWMutex
+	sessions             map[string]time.Time
 }
 
 func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Server, error) {
@@ -230,6 +232,31 @@ func (s *Server) queryHealthChecks(w http.ResponseWriter, r *http.Request) {
 		Schema int `json:"schema_version"`
 		Checks any `json:"checks"`
 	}{1, items})
+}
+
+func (s *Server) StartLogMaintenance(ctx context.Context) {
+	if s.logMaintenanceDone != nil {
+		return
+	}
+	background, cancel := context.WithCancel(ctx)
+	s.logMaintenanceCancel = cancel
+	done := make(chan struct{})
+	s.logMaintenanceDone = done
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			if err := s.hub.MaintainLogs(); err != nil && background.Err() == nil {
+				s.log.Warn("log segment maintenance failed", "error", err)
+			}
+			select {
+			case <-background.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
@@ -803,9 +830,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.gitCancel != nil {
 		s.gitCancel()
 	}
+	if s.logMaintenanceCancel != nil {
+		s.logMaintenanceCancel()
+	}
 	if s.statusDone != nil {
 		select {
 		case <-s.statusDone:
+		case <-ctx.Done():
+		}
+	}
+	if s.logMaintenanceDone != nil {
+		select {
+		case <-s.logMaintenanceDone:
 		case <-ctx.Done():
 		}
 	}
