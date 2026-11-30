@@ -709,3 +709,68 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 		t.Fatalf("cross-host health result status=%d", forgedResponse.StatusCode)
 	}
 }
+
+func TestOperationsFilesRequireAdminAndStayInAllowedDirectories(t *testing.T) {
+	admin := strings.Repeat("o", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	if response, requestErr := http.Get(origin.URL + "/api/operations"); requestErr != nil {
+		t.Fatal(requestErr)
+	} else {
+		response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated operations list status=%d", response.StatusCode)
+		}
+	}
+	path := origin.URL + "/api/operations/active/relay.md"
+	put, _ := http.NewRequest(http.MethodPut, path, strings.NewReader("# Current relay issue\n"))
+	put.Header.Set("Authorization", "Bearer "+admin)
+	response, err := http.DefaultClient.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("write operation status=%d", response.StatusCode)
+	}
+	get, _ := http.NewRequest(http.MethodGet, path, nil)
+	get.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	decodeErr := json.NewDecoder(response.Body).Decode(&document)
+	response.Body.Close()
+	if decodeErr != nil || response.StatusCode != http.StatusOK || document.Path != "active/relay.md" || document.Content != "# Current relay issue\n" {
+		t.Fatalf("operation read %+v err=%v status=%d", document, decodeErr, response.StatusCode)
+	}
+	bad, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/operations/active/../AGENTS.md", strings.NewReader("owned"))
+	bad.Header.Set("Authorization", "Bearer "+admin)
+	badResponse, err := http.DefaultClient.Do(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResponse.Body.Close()
+	if badResponse.StatusCode == http.StatusNoContent {
+		t.Fatal("operations API wrote outside its allowlisted directories")
+	}
+	remove, _ := http.NewRequest(http.MethodDelete, path, nil)
+	remove.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(remove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete operation status=%d", response.StatusCode)
+	}
+}

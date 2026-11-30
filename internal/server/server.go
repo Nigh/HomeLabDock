@@ -28,6 +28,7 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
+	"github.com/Nigh/HomeLabDock/internal/operations"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 	"github.com/Nigh/HomeLabDock/internal/webui"
@@ -104,6 +105,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/node/healthchecks", s.nodeHealthChecks)
 	mux.HandleFunc("POST /api/node/healthchecks/results", s.ingestHealthChecks)
 	mux.HandleFunc("GET /api/healthchecks", s.queryHealthChecks)
+	mux.HandleFunc("GET /api/operations", s.listOperations)
+	mux.HandleFunc("GET /api/operations/{category}/{name}", s.readOperation)
+	mux.HandleFunc("PUT /api/operations/{category}/{name}", s.writeOperation)
+	mux.HandleFunc("DELETE /api/operations/{category}/{name}", s.deleteOperation)
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
@@ -225,6 +230,115 @@ func (s *Server) queryHealthChecks(w http.ResponseWriter, r *http.Request) {
 		Schema int `json:"schema_version"`
 		Checks any `json:"checks"`
 	}{1, items})
+}
+
+func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	unlock, err := s.workspace.Lock()
+	if err != nil {
+		http.Error(w, "workspace unavailable", http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
+	files, err := operations.List(filepath.Join(s.workspacePath, "operations"))
+	if err != nil {
+		http.Error(w, "operations unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int               `json:"schema_version"`
+		Files  []operations.File `json:"files"`
+	}{1, files})
+}
+
+func (s *Server) readOperation(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	unlock, err := s.workspace.Lock()
+	if err != nil {
+		http.Error(w, "workspace unavailable", http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
+	name := r.PathValue("category") + "/" + r.PathValue("name")
+	content, err := operations.Read(filepath.Join(s.workspacePath, "operations"), name)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, "operation file unavailable", status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}{name, string(content)})
+}
+
+func (s *Server) writeOperation(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, operations.MaxFileSize)
+	content, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "operation file exceeds 1 MiB", http.StatusRequestEntityTooLarge)
+		return
+	}
+	unlock, err := s.workspace.Lock()
+	if err != nil {
+		http.Error(w, "workspace unavailable", http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
+	name := r.PathValue("category") + "/" + r.PathValue("name")
+	if err = operations.Write(filepath.Join(s.workspacePath, "operations"), name, content); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.log.Info("operations knowledge updated", "path", name)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteOperation(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	unlock, err := s.workspace.Lock()
+	if err != nil {
+		http.Error(w, "workspace unavailable", http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
+	name := r.PathValue("category") + "/" + r.PathValue("name")
+	if err = operations.Delete(filepath.Join(s.workspacePath, "operations"), name); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, "operation file unavailable", status)
+		return
+	}
+	s.log.Info("operations knowledge removed", "path", name)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {

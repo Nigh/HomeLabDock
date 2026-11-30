@@ -1,0 +1,15 @@
+# Operational knowledge
+
+The Operations view edits plain Markdown files under three fixed workspace directories:
+
+- `operations/active/` for current unresolved problems and temporary workarounds.
+- `operations/runbooks/` for reusable maintenance and recovery procedures.
+- `operations/decisions/` for durable architectural decisions.
+
+The UI lists, creates, edits, and deletes single-level `.md` files. Names use letters, numbers, dots, underscores, and dashes. Files are limited to 1 MiB and written atomically with mode `0600`. The editor shows source Markdown as text and does not render discovered or operator content as HTML. Keep credentials out of these files; Git synchronization runs the same heuristic secret scan over staged content.
+
+The authenticated endpoints are `GET /api/operations`, `GET /api/operations/{category}/{name}`, and the corresponding `PUT` and `DELETE` operations. Only the three categories above and Markdown filenames are accepted. Writes and deletes use the workspace lock shared with Git synchronization and inventory editing.
+
+Saved changes are part of the canonical Git workspace. Automatic synchronization commits them when the scanner accepts the staged files. Removing a resolved active issue deletes the current Markdown file; Git history retains earlier versions after synchronization. The UI does not require a second resolved-issue archive or a prose report for routine restarts.
+
+These API/UI changes are visible in application logs, but HomeLabDock does not yet keep a complete structured audit record for every Markdown edit or deletion.

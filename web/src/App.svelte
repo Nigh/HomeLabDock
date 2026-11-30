@@ -2,7 +2,9 @@
   import { onMount } from 'svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
-  type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'git';
+  type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git';
+  type OperationCategory = 'active' | 'runbooks' | 'decisions';
+  type OperationFile = { path: string; updated_at: string; size: number };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string };
@@ -54,6 +56,15 @@
   let discoveryError = $state('');
   let discoveryLoading = $state(false);
   let healthStates = $state<HealthState[]>([]);
+  let operationFiles = $state<OperationFile[]>([]);
+  let operationCategory = $state<OperationCategory>('active');
+  let operationPath = $state('');
+  let operationName = $state('');
+  let operationContent = $state('');
+  let operationOriginal = $state('');
+  let operationsLoading = $state(false);
+  let operationsSaving = $state(false);
+  let operationsMessage = $state('');
 
   const staleAfterMs = 90_000;
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
@@ -105,6 +116,90 @@
       const body: { checks: HealthState[] } = await response.json();
       healthStates = body.checks;
     } catch { healthStates = []; }
+  }
+
+  async function loadOperations(selectFirst = true) {
+    operationsLoading = true;
+    operationsMessage = '';
+    try {
+      const response = await fetch('/api/operations');
+      if (!response.ok) throw new Error('Could not load operational knowledge.');
+      const body: { files: OperationFile[] } = await response.json();
+      operationFiles = body.files;
+      const current = operationFiles.some((file) => file.path === operationPath);
+      if (selectFirst && !operationPath && !operationName) {
+        const first = operationFiles.find((file) => file.path.startsWith(`${operationCategory}/`));
+        if (first) await openOperation(first.path);
+      } else if (operationPath && !current) {
+        operationPath = ''; operationName = ''; operationContent = '';
+      }
+    } catch (reason) {
+      operationsMessage = reason instanceof Error ? reason.message : 'Could not load operational knowledge.';
+    } finally { operationsLoading = false; }
+  }
+
+  async function openOperation(path: string) {
+    const response = await fetch(`/api/operations/${path}`);
+    if (!response.ok) throw new Error('Could not read this Markdown file.');
+    const body: { path: string; content: string } = await response.json();
+    operationPath = body.path;
+    operationCategory = body.path.split('/')[0] as OperationCategory;
+    operationName = body.path.split('/')[1].replace(/\.md$/, '');
+    operationContent = body.content;
+    operationOriginal = body.content;
+    operationsMessage = '';
+  }
+
+  async function selectOperation(path: string) {
+    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
+    try { await openOperation(path); }
+    catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not read this Markdown file.'; }
+  }
+
+  function newOperation() {
+    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
+    operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+    operationsMessage = 'New Markdown file. Choose a name and save.';
+  }
+
+  function chooseOperationCategory(category: OperationCategory) {
+    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
+    operationCategory = category;
+    operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+    void loadOperations();
+  }
+
+  async function saveOperation() {
+    const slug = operationName.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,123}$/.test(slug)) {
+      operationsMessage = 'Use a filename with letters, numbers, dots, underscores, or dashes.';
+      return;
+    }
+    operationsSaving = true;
+    try {
+      const path = `${operationCategory}/${slug}.md`;
+      if (!operationPath && operationFiles.some((file) => file.path === path) && !confirm(`Replace ${path}?`)) return;
+      const response = await fetch(`/api/operations/${path}`, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: operationContent });
+      if (!response.ok) throw new Error(await response.text() || 'Could not save Markdown file.');
+      operationPath = path;
+      operationOriginal = operationContent;
+      operationsMessage = 'Saved. Git sync includes this file after its secret scan.';
+      await loadOperations(false);
+    } catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not save Markdown file.'; }
+    finally { operationsSaving = false; }
+  }
+
+  async function deleteOperation() {
+    if (!operationPath || !confirm(`Delete ${operationPath}?`)) return;
+    operationsSaving = true;
+    try {
+      const response = await fetch(`/api/operations/${operationPath}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error(await response.text() || 'Could not delete Markdown file.');
+      operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+      operationsMessage = 'Deleted. Git history retains the prior version after synchronization.';
+      await loadOperations(false);
+    } catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not delete Markdown file.'; }
+    finally { operationsSaving = false; }
   }
 
   async function loadLogs(offset = logOffset) {
@@ -382,6 +477,9 @@
         <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-current={view === 'inventory' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg>Inventory
         </button>
+        <button class:active={view === 'operations'} onclick={() => { view = 'operations'; chooseOperationCategory(operationCategory); }} aria-current={view === 'operations' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h4"/><path d="M14 14v4m-2-2h4"/></svg>Operations
+        </button>
         <button class:active={view === 'git'} onclick={() => { view = 'git'; void loadGitStatus(); }} aria-current={view === 'git' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="10" r="2"/><path d="M6 6v8m2-4h4m-6-4a4 4 0 0 0 4 4"/></svg>Git
         </button>
@@ -394,7 +492,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : 'Git sync'}</strong></div>
+        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : view === 'operations' ? 'Operations' : 'Git sync'}</strong></div>
         <div class="top-actions">
           <span class="live-state"><span class="status-dot online"></span>Server online</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
@@ -405,10 +503,10 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
-          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : void refresh()} disabled={loading || logsLoading || gitLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
+          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : view === 'operations' ? void loadOperations(false) : void refresh()} disabled={loading || logsLoading || gitLoading || operationsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
           </div>
         </div>
 
@@ -430,7 +528,7 @@
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
             <span class="logs-range">Last hour · up to 100 records</span>
           </form>
-        {:else if view !== 'inventory' && view !== 'git'}<div class="map-toolbar">
+        {:else if view !== 'inventory' && view !== 'operations' && view !== 'git'}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
             <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
             <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
@@ -455,6 +553,32 @@
             <div class="inventory-tabs" role="tablist" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button role="tab" aria-selected={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
             {#if inventoryLoading}<div class="logs-empty">Loading inventory…</div>{:else}<label class="sr-only" for="inventory-yaml">Edit {inventoryFile}</label><textarea id="inventory-yaml" spellcheck="false" bind:value={inventoryFiles[inventoryFile]}></textarea>{/if}
             <div class="inventory-footer"><span class:inventory-error={inventoryMessage && inventoryMessage !== 'Saved and validated.'} role="status">{inventoryMessage || 'YAML is validated against known hosts, services, IDs, and connection references before writing.'}</span><button class="primary-button" onclick={() => void saveInventory()} disabled={inventorySaving || inventoryLoading}>{inventorySaving ? 'Saving…' : 'Validate and save'}</button></div>
+          </section>
+        {:else if view === 'operations'}
+          <section class="operations-panel" aria-label="Operational knowledge editor">
+            <div class="operations-categories" role="tablist" aria-label="Operational knowledge categories">
+              {#each [{id:'active',label:'Active issues'}, {id:'runbooks',label:'Runbooks'}, {id:'decisions',label:'Decisions'}] as category}
+                <button role="tab" aria-selected={operationCategory === category.id} class:active={operationCategory === category.id} onclick={() => chooseOperationCategory(category.id as OperationCategory)}>{category.label}</button>
+              {/each}
+              <button class="primary-button operation-new" onclick={newOperation}>New file</button>
+            </div>
+            <div class="operations-workspace">
+              <aside class="operations-files" aria-label={`${operationCategory} Markdown files`}>
+                {#if operationsLoading}<p class="logs-empty">Loading files…</p>
+                {:else if operationFiles.filter((file) => file.path.startsWith(`${operationCategory}/`)).length === 0}<p class="logs-empty">No Markdown files in this category.</p>
+                {:else}{#each operationFiles.filter((file) => file.path.startsWith(`${operationCategory}/`)) as file (file.path)}<button class:selected={operationPath === file.path} onclick={() => void selectOperation(file.path)}><strong>{file.path.split('/').at(-1)?.replace(/\.md$/, '')}</strong><small>{new Date(file.updated_at).toLocaleDateString()} · {file.size} B</small></button>{/each}{/if}
+              </aside>
+              <div class="operations-editor">
+                <div class="operations-toolbar">
+                  <label><span>Filename</span><input bind:value={operationName} placeholder="restart-procedure" aria-label="Markdown filename without extension" disabled={!!operationPath} /></label>
+                  <span class="operation-extension">.md</span>
+                  {#if operationPath}<button class="text-button operation-delete" onclick={() => void deleteOperation()} disabled={operationsSaving}>Delete</button>{/if}
+                </div>
+                <label class="sr-only" for="operations-markdown">Edit {operationPath || 'new Markdown file'}</label>
+                <textarea id="operations-markdown" spellcheck="false" bind:value={operationContent} placeholder="# Issue or procedure&#10;&#10;Keep the current operational facts and verification steps here." disabled={operationsLoading && !operationPath}></textarea>
+                <div class="inventory-footer"><span class:inventory-error={operationsMessage && !operationsMessage.startsWith('Saved.') && !operationsMessage.startsWith('Deleted.') && !operationsMessage.startsWith('New Markdown')} role="status">{operationsMessage || 'Plain Markdown only. Keep credentials out; Git sync runs the workspace secret scan.'}</span><button class="primary-button" onclick={() => void saveOperation()} disabled={operationsSaving || operationsLoading}>{operationsSaving ? 'Saving…' : 'Save Markdown'}</button></div>
+              </div>
+            </div>
           </section>
         {:else if view === 'logs'}
           <section class="logs-panel" aria-label="Log records">

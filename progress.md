@@ -17,6 +17,7 @@
 - Declared inventory editor and separate declared service/connection inventory display.
 - Optional Docker Engine API discovery for running/exited containers and Compose project membership, with stable candidate IDs, image/state/health/port observations, authenticated upload, SQLite latest-snapshot storage, and host detail UI. It never mutates declared inventory.
 - Optional declared HTTP, HTTPS, and TCP service health checks run from the service's managed host Client, with bounded timeout/count, authenticated result ingestion, SQLite latest state, stale-aware status, and UI labels. These probe results do not imply the host or its management tunnel is down.
+- Authenticated Operations view lists, creates, edits, and deletes allowlisted Markdown files in `operations/active`, `operations/runbooks`, and `operations/decisions`; writes are size-bounded, atomic, symlink-checked, and coordinated with Git sync.
 - Atomic, versioned `/runtime/status/{hosts,services,connections}.json` exports every 30 seconds plus a daily JSON snapshot under the Git workspace; inventory edits refresh the current day. Symlinked export directories are rejected.
 - Git workspace with local commits, private SSH remote sync, first-import handling, fast-forward updates, divergence protection, common-secret scanning, sync status UI, and `labctl sync`. The server coordinates cooperating UI/sync/manual flock operations.
 - Docker Server and Client images built for linux/amd64; Go binaries cross-compile for linux/arm64. Compose examples, CI and deployment/security/recovery documentation are in place. The local environment cannot execute arm64 image build steps without QEMU; CI image workflow includes QEMU.
@@ -26,7 +27,7 @@
 - Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
 - Historical metric downsampling/retention controls, PM2/systemd/FRP discovery, host metadata and full service/connection topology.
 - Docker stdout, PM2, systemd journal collectors; log live tail/export and compression/downsampling; configurable log retention and segment maintenance.
-- Admin SSH workspace, xterm.js browser terminal, full operations/settings pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.
+- Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 
 ## Boundaries

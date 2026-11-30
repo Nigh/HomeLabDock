@@ -24,7 +24,7 @@ The first sync imports an existing remote when generated starter files do not co
 
 ## Manual Git coordination
 
-The UI inventory editor and automatic sync use the workspace lock file. For a multi-command Git session while automatic sync is enabled, hold that same Linux `flock` lock around the sequence:
+The UI inventory editor, Operations view, and automatic sync use the workspace lock file. For a multi-command Git session while automatic sync is enabled, hold that same Linux `flock` lock around the sequence:
 
 ```sh
 cd /data/workspace
@@ -35,7 +35,7 @@ Do not run `git push --force`. Resolve conflicts with normal Git tools, preservi
 
 ## Offline maintenance and recovery
 
-The repository contains inventory, configuration, `AGENTS.md`, access metadata, operations knowledge, and any committed encrypted files. Clone or pull it on an operator workstation and use its documented direct/LAN/FRP SSH routes when the Server is down. HomeLabDock does not yet export periodic status snapshots or generate/manage age identities. Keep a separately backed up age identity if the repository uses SOPS.
+The repository contains inventory, configuration, `AGENTS.md`, access metadata, operations knowledge, and daily compact last-known state snapshots. Current machine-readable status is generated under `runtime/status/` and ignored by Git. Clone or pull the repository on an operator workstation and use its documented direct/LAN/FRP SSH routes when the Server is down. HomeLabDock does not yet generate or manage age identities. Keep a separately backed up age identity if the repository uses SOPS.
 
 Restoring this workspace from Git on a fresh Server is available by configuring the same remote and credentials, then running a sync. Conflicting generated local files stop import rather than being discarded. This restores declared files only: historical logs, metrics, SQLite users and node credentials, and other data under the Server data directory require a separate backup. There is no automatic failover controller; do not point Clients at multiple Servers without explicitly changing configuration.
 

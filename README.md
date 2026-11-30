@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, validated declared inventory, and guarded Git workspace synchronization. PM2/systemd/FRP discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
+> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, declared inventory, Docker discovery, per-host HTTP/TCP health checks, operational Markdown editing, and guarded Git workspace synchronization. PM2/systemd/FRP discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
 
 ## What works today
 
@@ -21,6 +21,8 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
 - Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable JSONL segments, SQLite index, 30-day retention, and searchable log view.
 - Declared hosts, services, and connections in validated YAML workspace files; atomic inventory editing in the UI with explicit separation from observed Client connections and metrics.
+- Authenticated HTTP/HTTPS/TCP health checks run from the service's declared host Client; results show probe source and become stale independently from host tunnel status.
+- Operations view for maintaining `active/`, `runbooks/`, and `decisions/` Markdown in the Git-backed infrastructure workspace. See [operational knowledge](docs/operations.md).
 - Local Git workspace, optional private SSH remote sync, safe fast-forward import, divergence reporting, staged secret scanning, and a Git status/sync UI with `labctl sync status|run`.
 - Live connection inventory with accurate offline / unknown state and a responsive topology screen using the MIT-licensed [xianii-theme](https://github.com/Nigh/xianii-theme).
 - Docker build targets for Server, Client, and `labctl`; Compose examples; multi-architecture release workflow.
@@ -167,6 +169,7 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 - The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, PM2/systemd/FRP and socket discovery are not implemented. Host detail charts show recent CPU and memory samples only. Declared HTTP, HTTPS, and TCP service checks run from the service's managed host Client every minute; results show the probe host and freshness independently from the Client tunnel state. Additional vantage-host and external-service checks are not implemented.
 - Runtime status JSON refreshes every 30 seconds; one compact snapshot per UTC day is written and inventory edits refresh that day’s snapshot. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
 - The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, full historical service snapshot export, discovered non-Docker runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
+- Operational Markdown editing is plain text and single-level under the three allowlisted directories; structured edit/delete audit records, Markdown preview, and settings controls are not implemented.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
 - The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.
 - The Client currently supports one SSH target per host, with a fixed port, and does not provide general TCP forwarding.
