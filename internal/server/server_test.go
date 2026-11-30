@@ -978,6 +978,12 @@ func TestWorkspaceRuntimeStatusAndDailySnapshotExport(t *testing.T) {
 	if err = app.publishStatus(true); err != nil {
 		t.Fatal(err)
 	}
+	if err = app.hub.RecordAudit("test", "test.event", "target", "success"); err != nil {
+		t.Fatal(err)
+	}
+	if err = app.publishStatus(false); err != nil {
+		t.Fatal(err)
+	}
 	workspace := filepath.Join(dataDir, "workspace")
 	for _, name := range []string{"hosts.json", "services.json", "connections.json"} {
 		path := filepath.Join(workspace, "runtime", "status", name)
@@ -996,6 +1002,18 @@ func TestWorkspaceRuntimeStatusAndDailySnapshotExport(t *testing.T) {
 		if statErr != nil || info.Mode().Perm() != 0600 {
 			t.Fatalf("unsafe status file mode for %s: %v %v", name, info, statErr)
 		}
+	}
+	auditPath := filepath.Join(workspace, "runtime", "audit", "events.json")
+	auditData, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audit struct {
+		Schema int                  `json:"schema_version"`
+		Events []storage.AuditEvent `json:"events"`
+	}
+	if json.Unmarshal(auditData, &audit) != nil || audit.Schema != 1 || len(audit.Events) != 1 || audit.Events[0].Action != "test.event" {
+		t.Fatalf("invalid runtime audit export: %s", auditData)
 	}
 	snapshot := filepath.Join(workspace, "snapshots", "state-"+time.Now().UTC().Format("2006-01-02")+".json")
 	if _, err = os.Stat(snapshot); err != nil {

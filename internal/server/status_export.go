@@ -106,6 +106,25 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 			return err
 		}
 	}
+	audit, err := s.hub.AuditEvents(200)
+	if err != nil {
+		return err
+	}
+	auditDir, err := ensureWorkspaceDir(s.workspacePath, "runtime", "audit")
+	if err != nil {
+		return err
+	}
+	auditData, err := json.MarshalIndent(struct {
+		SchemaVersion int                  `json:"schema_version"`
+		AsOf          time.Time            `json:"as_of"`
+		Events        []storage.AuditEvent `json:"events"`
+	}{1, bundle.AsOf, audit}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = writeAtomic(filepath.Join(auditDir, "events.json"), auditData); err != nil {
+		return err
+	}
 	unlock, err := s.workspace.Lock()
 	if err != nil {
 		return err

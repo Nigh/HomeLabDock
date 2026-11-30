@@ -164,7 +164,7 @@ To collect host filesystem metrics, mount a host filesystem read-only (for examp
 
 Query logs from the terminal with `labctl logs --host cn-vps --service app --since 1h --q timeout --json`; use `--limit` and `--offset` for pagination. Text mode quotes messages so terminal control characters are not emitted raw.
 
-Use `labctl status` for current host, service, discovery, and per-probe health state; `labctl topology` prints declared dependencies and live management links. Both commands support `--json` for automation. During an outage, run `labctl status --offline --path <repo>` or `labctl topology --offline --path <repo>` against the latest committed snapshot; `labctl inventory --path <repo>` validates and prints declared YAML without requiring a Server or writing to the repository.
+Use `labctl status` for current host, service, discovery, and per-probe health state; `labctl topology` prints declared dependencies and live management links. Both commands support `--json` for automation. The live workspace also atomically exports recent audit events to `runtime/audit/events.json` for shell tools and AI agents; runtime data stays out of Git. During an outage, run `labctl status --offline --path <repo>` or `labctl topology --offline --path <repo>` against the latest committed snapshot; `labctl inventory --path <repo>` validates and prints declared YAML without requiring a Server or writing to the repository.
 
 ## Storage and recovery
 

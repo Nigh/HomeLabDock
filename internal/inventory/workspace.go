@@ -128,7 +128,7 @@ const defaultAgents = `# HomeLabDock infrastructure workspace
 - ` + "`access/`" + `: SSH aliases, known host keys, route preferences, and recovery instructions.
 - ` + "`operations/active/`" + `: unresolved issues and temporary workarounds only.
 - ` + "`operations/runbooks/`" + ` and ` + "`operations/decisions/`" + `: reusable procedures and durable architecture decisions.
-- ` + "`snapshots/`" + `: compact daily last-known state exports; ` + "`runtime/status/`" + `: current generated JSON status, not committed.
+- ` + "`snapshots/`" + `: compact daily last-known state exports; ` + "`runtime/status/`" + ` and ` + "`runtime/audit/`" + `: current generated JSON status and recent audit events, not committed.
 - ` + "`secrets/`" + `: commit only SOPS-encrypted data. Keep age identities outside this repository.
 
 ## Operating guidance
@@ -136,6 +136,7 @@ const defaultAgents = `# HomeLabDock infrastructure workspace
 - Inspect current status and affected dependencies before changing a host or service. Verify changes with the actual service and access route.
 - Use SSH aliases from ` + "`access/ssh-config`" + ` when available. Record preferred and fallback routes in ` + "`access/recovery.md`" + `.
 - Live status is under ` + "`runtime/status/`" + ` when the Server is available. Historical log queries use the Server UI or ` + "`labctl logs`" + `.
+- Recent machine-readable audit events are under ` + "`runtime/audit/events.json`" + `; the Server database retains the bounded audit history.
 - Preserve native Compose, PM2, systemd, FRP, proxy, and shell configuration formats. Keep credentials out of plaintext Git files.
 - Make reversible changes, update inventory and persistent configuration, then verify the result. Record unresolved issues and temporary workarounds in ` + "`operations/active/`" + `; delete obsolete records after resolution.
 - Keep reusable knowledge in runbooks or decisions. Do not duplicate logs, routine shell history, or information already in config files and Git history.
