@@ -1,4 +1,4 @@
-.PHONY: web test vet build clean
+.PHONY: web test vet build e2e-compose clean
 
 web:
 	cd web && npm ci && npm run build
@@ -17,6 +17,9 @@ build: web
 	go build -trimpath -o bin/homelabdock-server ./cmd/server
 	go build -trimpath -o bin/homelabdock-client ./cmd/client
 	go build -trimpath -o bin/labctl ./cmd/labctl
+
+e2e-compose:
+	sh tests/scripts/e2e-compose.sh
 
 clean:
 	rm -rf bin internal/webui/dist/assets

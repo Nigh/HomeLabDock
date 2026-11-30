@@ -10,10 +10,6 @@ case "$1" in /*) ;; *) echo "backup path must be absolute" >&2; exit 2 ;; esac
 umask 077
 data_dir=${HOMELABDOCK_BACKUP_DATA_DIR:-./data}
 data_dir=$(cd "$data_dir" 2>/dev/null && pwd -P) || { echo "data directory not found" >&2; exit 1; }
-if find "$data_dir" ! -type d ! -type f -print -quit | grep -q .; then
-	echo "data directory contains links or special files; remove them before backup" >&2
-	exit 1
-fi
 archive=$1
 archive_dir=$(dirname "$archive")
 mkdir -p "$archive_dir"
@@ -40,7 +36,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 stopped=1
 docker compose stop server
-tar -czf "$temporary" -C "$data_dir" .
+
+server_image=$(docker compose images --quiet server) || { echo "could not locate the Server image" >&2; exit 1; }
+[ -n "$server_image" ] || { echo "Server image is unavailable for backup" >&2; exit 1; }
+docker run --rm --user 0:0 --network none --mount "type=bind,source=$data_dir,target=/data,readonly" \
+	--entrypoint sh "$server_image" \
+	-ec 'if find /data ! -type d ! -type f -print -quit | grep -q .; then echo "data directory contains links or special files" >&2; exit 1; fi; tar -czf - -C /data .' >"$temporary"
 chmod 600 "$temporary"
 ln "$temporary" "$archive"
 rm -f "$temporary"

@@ -9,16 +9,18 @@ services:
         test -d /data/e2e-git-remote.git || git init --bare --initial-branch=main /data/e2e-git-remote.git
         mkdir -p /data/credentials
         if [ -n "$$WORKSPACE_PUBLIC_KEY" ]; then printf '%s\n' "$$WORKSPACE_PUBLIC_KEY" > /data/credentials/admin_authorized_keys; chmod 0600 /data/credentials/admin_authorized_keys; fi
-        chown -R 10001:10001 /data
+        chown -R "$${HOMELABDOCK_E2E_UID:-10001}:$${HOMELABDOCK_E2E_GID:-10001}" /data
     environment:
       WORKSPACE_PUBLIC_KEY: ${HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY:-}
+      HOMELABDOCK_E2E_UID: ${HOMELABDOCK_E2E_UID:-10001}
+      HOMELABDOCK_E2E_GID: ${HOMELABDOCK_E2E_GID:-10001}
     volumes:
       - e2e-data:/data
 
   server:
     image: homelabdock/server:e2e
     build:
-      context: .
+      context: ..
       dockerfile: Dockerfile
       target: server
     restart: unless-stopped
@@ -34,7 +36,7 @@ services:
     volumes:
       - e2e-data:/data
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${HOMELABDOCK_E2E_HTTP_PORT:-18080}:8080"
       - "127.0.0.1:2222:2222"
     depends_on:
       git-remote-init:
@@ -47,7 +49,7 @@ services:
 
   ssh-test-a:
     build:
-      context: ./tests/e2e/sshd
+      context: ../tests/e2e/sshd
     environment:
       AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
     expose:
@@ -55,7 +57,7 @@ services:
 
   ssh-test-b:
     build:
-      context: ./tests/e2e/sshd
+      context: ../tests/e2e/sshd
     environment:
       AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
     expose:
@@ -69,7 +71,7 @@ services:
   client-cn:
     image: homelabdock/client:e2e
     build:
-      context: .
+      context: ..
       dockerfile: Dockerfile
       target: client
     restart: unless-stopped
@@ -89,7 +91,7 @@ services:
   client-us:
     image: homelabdock/client:e2e
     build:
-      context: .
+      context: ..
       dockerfile: Dockerfile
       target: client
     restart: unless-stopped

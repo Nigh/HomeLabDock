@@ -14,6 +14,14 @@ cat > "$tmp/bin/docker" <<'SH'
 printf '%s\n' "$*" >> "$DOCKER_CALLS"
 case "$*" in
   'compose ps --status running --services') printf 'server\n' ;;
+  'compose images --quiet server') printf 'homelabdock-test-image\n' ;;
+  run*)
+    if find "$HOMELABDOCK_BACKUP_DATA_DIR" ! -type d ! -type f -print -quit | grep -q .; then
+      echo 'data directory contains links or special files' >&2
+      exit 1
+    fi
+    tar -czf - -C "$HOMELABDOCK_BACKUP_DATA_DIR" .
+    ;;
 esac
 SH
 chmod +x "$tmp/bin/docker"

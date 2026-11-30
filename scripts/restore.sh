@@ -17,6 +17,8 @@ mkdir -p "$parent"
 parent=$(cd "$parent" && pwd -P)
 data_dir="$parent/$base"
 stage=$(mktemp -d "$parent/.homelabdock-restore.XXXXXX")
+data_uid=${HOMELABDOCK_DATA_UID:-10001}
+data_gid=${HOMELABDOCK_DATA_GID:-10001}
 was_running=0
 running_services=$(docker compose ps --status running --services) || { rm -rf "$stage"; echo "could not inspect Compose service state" >&2; exit 1; }
 if printf '%s\n' "$running_services" | grep -Fxq server; then was_running=1; fi
@@ -59,7 +61,7 @@ if ! mv "$stage/data" "$data_dir"; then
 	echo "restore failed; previous data was kept" >&2
 	exit 1
 fi
-if ! docker compose run --rm --no-deps --user 0:0 --entrypoint chown server -R 10001:10001 /data; then
+if ! docker compose run --rm --no-deps --user 0:0 --entrypoint chown server -R "$data_uid:$data_gid" /data; then
 	rm -rf "$data_dir"
 	[ ! -e "$previous" ] || mv "$previous" "$data_dir"
 	echo "could not set Server data ownership; previous data was restored" >&2

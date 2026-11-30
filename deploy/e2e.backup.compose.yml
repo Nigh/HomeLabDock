@@ -1,0 +1,12 @@
+services:
+  git-remote-init:
+    volumes:
+      - type: bind
+        source: ${HOMELABDOCK_E2E_DATA_DIR:?Set a temporary e2e data directory}
+        target: /data
+
+  server:
+    volumes:
+      - type: bind
+        source: ${HOMELABDOCK_E2E_DATA_DIR:?Set a temporary e2e data directory}
+        target: /data
