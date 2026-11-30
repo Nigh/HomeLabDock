@@ -181,6 +181,10 @@ func (h *Hub) Discoveries(nodeID string) ([]storage.ObservedDiscovery, error) {
 	return h.store.Discoveries(nodeID)
 }
 
+func (h *Hub) DiscoveryServiceHistory(nodeID string, limit int) ([]storage.DiscoveryServiceObservation, error) {
+	return h.store.DiscoveryServiceHistory(nodeID, limit)
+}
+
 func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return h.store.Metrics(nodeID, limit)
 }

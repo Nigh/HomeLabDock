@@ -205,6 +205,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/observations", s.observe)
 	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
 	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
+	mux.HandleFunc("GET /api/discoveries/history", s.queryDiscoveryHistory)
 	mux.HandleFunc("GET /api/node/healthchecks", s.nodeHealthChecks)
 	mux.HandleFunc("POST /api/node/healthchecks/results", s.ingestHealthChecks)
 	mux.HandleFunc("GET /api/healthchecks", s.queryHealthChecks)
@@ -843,6 +844,37 @@ func (s *Server) queryDiscoveries(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(struct {
 		Schema      int                         `json:"schema_version"`
 		Discoveries []storage.ObservedDiscovery `json:"discoveries"`
+	}{1, items})
+}
+
+func (s *Server) queryDiscoveryHistory(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	nodeID := r.URL.Query().Get("node_id")
+	if nodeID == "" || len(nodeID) > 128 {
+		http.Error(w, "node_id is required", http.StatusBadRequest)
+		return
+	}
+	limit := 100
+	if value := r.URL.Query().Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > 500 {
+			http.Error(w, "limit must be between 1 and 500", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	items, err := s.hub.DiscoveryServiceHistory(nodeID, limit)
+	if err != nil {
+		http.Error(w, "discovery history unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema       int                                   `json:"schema_version"`
+		Observations []storage.DiscoveryServiceObservation `json:"observations"`
 	}{1, items})
 }
 

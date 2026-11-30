@@ -15,6 +15,7 @@
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
   type ObservedService = { id: string; name: string; runtime: string; runtime_id: string; state: string; description?: string; sub_state?: string; unit_file_state?: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
+  type ObservedServiceHistory = { observed_at: string; service: ObservedService };
   type ObservedConnection = { id: string; protocol: 'tcp' | 'udp'; local_address: string; local_port: number; remote_address?: string; remote_port?: number; state: string; count: number };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type RuntimeSettings = { schema_version: number; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number };
@@ -70,6 +71,7 @@
   let settingsMessage = $state('');
   let settingsDraft = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
   let observedServices = $state<ObservedService[]>([]);
+  let observedServiceHistory = $state<ObservedServiceHistory[]>([]);
   let observedConnections = $state<ObservedConnection[]>([]);
   let networkTruncated = $state(false);
   let discoveryAt = $state<string | null>(null);
@@ -413,7 +415,12 @@
       discoveryAt = latest?.collected_at || null;
       discoveryStatus = latest?.collector_status ?? 'unknown';
       discoveryError = latest?.collector_error ?? '';
-    } catch { observedServices = []; observedConnections = []; networkTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
+      try {
+        const historyResponse = await fetch(`/api/discoveries/history?node_id=${encodeURIComponent(nodeID)}&limit=100`);
+        const historyBody: { observations?: ObservedServiceHistory[] } = historyResponse.ok ? await historyResponse.json() : {};
+        observedServiceHistory = historyBody.observations ?? [];
+      } catch { observedServiceHistory = []; }
+    } catch { observedServices = []; observedServiceHistory = []; observedConnections = []; networkTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
     finally { discoveryLoading = false; }
   }
 
@@ -878,6 +885,10 @@
             </section>
             <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
               {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span>{#if service.frp}<small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>{#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}{:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}<small>Configuration candidate · tunnel health not verified</small>{:else if service.runtime === 'systemd'}{#if service.description}<small>{service.description}</small>{/if}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}</small>{:else}<small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
+              <div class="metric-heading service-history-heading"><h3>Service state history</h3><span>recent changes · up to 100</span></div>
+              {#if discoveryLoading}<p class="metric-empty">Loading service history…</p>
+              {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span>{event.service.runtime} · {event.service.state}{event.service.health ? ` · ${event.service.health}` : ''}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{new Date(event.observed_at).toLocaleString()}</small></article>{/each}</div><p class="detail-note">Records first sightings and observed state or configuration changes. Changes are retained for the configured metrics retention period; absence is not inferred from partial collector failures.</p>
+              {:else}<p class="metric-empty">No service state changes have been recorded yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed network sockets">
               <div class="metric-heading"><h3>Network sockets</h3><span>{observedConnections.length} groups{discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}</span></div>

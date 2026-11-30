@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
@@ -57,6 +58,136 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	}
 	if _, err = s.MetricHistory(node.ID, start, start, 2); err == nil {
 		t.Fatal("empty metric range was accepted")
+	}
+}
+
+func TestDiscoveryServiceHistoryRecordsChangesAndIgnoresPartialAbsence(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("service-history-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-history-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	service := discovery.Service{ID: "docker-compose/photos/web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", Image: "nginx:1.27", ObservedAt: at}
+	record := func(at time.Time, status string, services ...discovery.Service) {
+		t.Helper()
+		for i := range services {
+			services[i].ObservedAt = at
+		}
+		if recordErr := s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at, CollectorStatus: status, Services: services}); recordErr != nil {
+			t.Fatal(recordErr)
+		}
+	}
+	record(at, "ok", service)
+	record(at.Add(time.Minute), "ok", service)
+	record(at.Add(2*time.Minute), "error")
+	service.State = "exited"
+	service.RuntimeID = "container-2"
+	record(at.Add(3*time.Minute), "ok", service)
+	other := discovery.Service{ID: "pm2/api", Name: "api", Runtime: "pm2", RuntimeID: "pm2-1", State: "running"}
+	record(at.Add(4*time.Minute), "error", other)
+	observations, err := s.DiscoveryServiceHistory(node.ID, 10)
+	if err != nil || len(observations) != 3 {
+		t.Fatalf("service history has %d entries, err=%v: %+v", len(observations), err, observations)
+	}
+	if observations[0].Service.ID != other.ID || observations[1].Service.State != "exited" || observations[2].Service.State != "running" || observations[0].ObservedAt.Before(observations[1].ObservedAt) {
+		t.Fatalf("unexpected service history order/content: %+v", observations)
+	}
+	limited, err := s.DiscoveryServiceHistory(node.ID, 1)
+	if err != nil || len(limited) != 1 || limited[0].Service.ID != other.ID {
+		t.Fatalf("bounded service history query = %+v, err=%v", limited, err)
+	}
+}
+
+func TestDiscoveryServiceHistoryUsesMetricRetention(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-history-retention.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.metricRetention = 3 * time.Hour
+	token, err := s.CreateEnrollment("service-retention-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-retention-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := discovery.Service{ID: "systemd/nginx.service", Name: "nginx.service", Runtime: "systemd", RuntimeID: "nginx.service", State: "running"}
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	service.ObservedAt = old
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: old, CollectorStatus: "ok", Services: []discovery.Service{service}}); err != nil {
+		t.Fatal(err)
+	}
+	s.metricRetention = time.Hour
+	now := time.Now().UTC()
+	service.State = "exited"
+	service.ObservedAt = now
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: now, CollectorStatus: "ok", Services: []discovery.Service{service}}); err != nil {
+		t.Fatal(err)
+	}
+	observations, err := s.DiscoveryServiceHistory(node.ID, 10)
+	if err != nil || len(observations) != 1 || observations[0].Service.State != "exited" {
+		t.Fatalf("retained service history = %+v, err=%v", observations, err)
+	}
+}
+
+func TestDiscoveryServiceHistoryCapsRowsPerNode(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-history-cap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("service-cap-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-cap-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, err := tx.Prepare(`INSERT INTO discovery_service_history(node_id,service_id,observed_at,payload) VALUES(?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Minute)
+	for i := 0; i <= maxDiscoveryHistoryPerNode; i++ {
+		if _, err = statement.Exec(node.ID, fmt.Sprintf("service-%05d", i), logTimeKey(at.Add(time.Duration(i)*time.Millisecond)), `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = statement.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var oldest string
+	if err = s.db.QueryRow(`SELECT count(*) FROM discovery_service_history WHERE node_id=?`, node.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.QueryRow(`SELECT service_id FROM discovery_service_history WHERE node_id=? ORDER BY id LIMIT 1`, node.ID).Scan(&oldest); err != nil {
+		t.Fatal(err)
+	}
+	if count != maxDiscoveryHistoryPerNode || oldest != "service-00001" {
+		t.Fatalf("service history cap kept %d rows starting with %q", count, oldest)
 	}
 }
 

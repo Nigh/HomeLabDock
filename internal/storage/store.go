@@ -52,6 +52,8 @@ type Store struct {
 
 var ErrLogQuota = errors.New("log storage quota reached")
 
+const maxDiscoveryHistoryPerNode = 10_000
+
 func Open(path string) (*Store, error) {
 	return OpenWithRetention(path, 10<<30, 30*24*time.Hour, 30*24*time.Hour)
 }
@@ -122,6 +124,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		db.Close()
 		return nil, err
 	}
+	if err = ensureDiscoveryServiceHistorySchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -165,6 +171,30 @@ func ensureAuditSchema(db *sql.DB) error {
 		if _, err = tx.Exec(q); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("audit migration: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func ensureDiscoveryServiceHistorySchema(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=9`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`CREATE TABLE discovery_service_history (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, service_id TEXT NOT NULL, observed_at TEXT NOT NULL, payload TEXT NOT NULL)`,
+		`CREATE INDEX discovery_service_history_recent ON discovery_service_history(node_id,observed_at DESC,id DESC)`,
+		`CREATE UNIQUE INDEX discovery_service_history_dedupe ON discovery_service_history(node_id,service_id,observed_at)`,
+		`CREATE TABLE discovery_service_current (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, service_id TEXT NOT NULL, observed_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,service_id))`,
+		`INSERT INTO schema_migrations(version) VALUES(9)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("discovery service history migration: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -1098,6 +1128,13 @@ type ObservedDiscovery struct {
 	NetworkTruncated bool                          `json:"network_truncated,omitempty"`
 }
 
+type DiscoveryServiceObservation struct {
+	NodeID     string            `json:"node_id"`
+	Host       string            `json:"host"`
+	ObservedAt time.Time         `json:"observed_at"`
+	Service    discovery.Service `json:"service"`
+}
+
 type ObservedHealth struct {
 	Host string `json:"host"`
 	healthcheck.Result
@@ -1155,12 +1192,112 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 		status = "ok"
 	}
 	now := snapshot.CollectedAt.UTC().Format(time.RFC3339Nano)
+	historyAt := logTimeKey(snapshot.CollectedAt)
 	if status == "disabled" || status == "error" && len(snapshot.Services) == 0 && len(snapshot.Connections) == 0 && !snapshot.NetworkTruncated {
 		_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error`, nodeID, "", now, status, snapshot.CollectorError, `{"collected_at":"0001-01-01T00:00:00Z","services":[]}`)
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error,payload=excluded.payload`, nodeID, now, now, status, snapshot.CollectorError, string(payload))
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	baselineRows, err := tx.Query(`SELECT service_id,payload FROM discovery_service_current WHERE node_id=?`, nodeID)
+	if err != nil {
+		return err
+	}
+	previousByID := make(map[string]discovery.Service)
+	for baselineRows.Next() {
+		var id, baselinePayload string
+		var service discovery.Service
+		if err = baselineRows.Scan(&id, &baselinePayload); err != nil {
+			_ = baselineRows.Close()
+			return err
+		}
+		if err = json.Unmarshal([]byte(baselinePayload), &service); err != nil {
+			_ = baselineRows.Close()
+			return fmt.Errorf("decode service observation baseline: %w", err)
+		}
+		previousByID[id] = service
+	}
+	if err = baselineRows.Close(); err != nil {
+		return err
+	}
+	for _, service := range snapshot.Services {
+		old, exists := previousByID[service.ID]
+		old.ObservedAt, service.ObservedAt = time.Time{}, time.Time{}
+		oldState, marshalErr := json.Marshal(old)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		newState, marshalErr := json.Marshal(service)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		service.ObservedAt = snapshot.CollectedAt.UTC()
+		servicePayload, marshalErr := json.Marshal(service)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if !exists || string(oldState) != string(newState) {
+			if _, err = tx.Exec(`INSERT OR IGNORE INTO discovery_service_history(node_id,service_id,observed_at,payload) VALUES(?,?,?,?)`, nodeID, service.ID, historyAt, string(servicePayload)); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`INSERT INTO discovery_service_current(node_id,service_id,observed_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id) DO UPDATE SET observed_at=excluded.observed_at,payload=excluded.payload`, nodeID, service.ID, historyAt, string(servicePayload)); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error,payload=excluded.payload`, nodeID, now, now, status, snapshot.CollectorError, string(payload)); err != nil {
+		return err
+	}
+	cutoff := logTimeKey(time.Now().UTC().Add(-s.metricRetention))
+	if _, err = tx.Exec(`DELETE FROM discovery_service_history WHERE observed_at < ?`, cutoff); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM discovery_service_current WHERE observed_at < ?`, cutoff); err != nil {
+		return err
+	}
+	var historyRows int
+	if err = tx.QueryRow(`SELECT count(*) FROM discovery_service_history WHERE node_id=?`, nodeID).Scan(&historyRows); err != nil {
+		return err
+	}
+	if historyRows > maxDiscoveryHistoryPerNode {
+		if _, err = tx.Exec(`DELETE FROM discovery_service_history WHERE node_id=? AND id NOT IN (SELECT id FROM discovery_service_history WHERE node_id=? ORDER BY id DESC LIMIT ?)`, nodeID, nodeID, maxDiscoveryHistoryPerNode); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DiscoveryServiceHistory(nodeID string, limit int) ([]DiscoveryServiceObservation, error) {
+	if nodeID == "" {
+		return nil, errors.New("node ID is required")
+	}
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT h.node_id,n.name,h.observed_at,h.payload FROM discovery_service_history h JOIN nodes n ON n.id=h.node_id WHERE h.node_id=? ORDER BY h.observed_at DESC,h.id DESC LIMIT ?`, nodeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	observations := make([]DiscoveryServiceObservation, 0, limit)
+	for rows.Next() {
+		var observation DiscoveryServiceObservation
+		var observedAt, payload string
+		if err = rows.Scan(&observation.NodeID, &observation.Host, &observedAt, &payload); err != nil {
+			return nil, err
+		}
+		if observation.ObservedAt, err = time.Parse(time.RFC3339Nano, observedAt); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(payload), &observation.Service); err != nil {
+			return nil, err
+		}
+		observations = append(observations, observation)
+	}
+	return observations, rows.Err()
 }
 
 func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {

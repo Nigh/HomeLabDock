@@ -55,4 +55,8 @@ Set `HOMELABDOCK_NETWORK_DISCOVERY=true` to read `/proc/net/tcp`, `tcp6`, `udp`,
 
 These are current-state observations, not a replayable event history. A reconnect triggers fresh collection; short-lived sockets may disappear before then. Observations do not identify the owning process. The topology can correlate a fresh established TCP socket to a declared service only when its remote IP matches an explicit `addresses` entry on a different host and its remote port matches exactly one declared service port there. The result is an unverified grouped edge, not a discovered dependency. Daily Git snapshots omit socket tuples.
 
+## Service state history
+
+The Server records a service observation when a runtime service is first seen or its discovered state or configuration metadata changes. This avoids writing one identical copy per minute. The authenticated `GET /api/discoveries/history?node_id=<id>&limit=100` endpoint and host detail view return at most 500 recent records. Entries use the configured metrics retention period and are capped at 10,000 records per Client. These are change observations, not a complete per-sample time series; collector failures and disabled collectors never create inferred service-removal events. Partial successful service observations may still add positive history entries.
+
 Host details and live `runtime/status/connections.json` show these records; daily Git snapshots omit them because short-lived socket tuples are operationally noisy. Matching is bounded to 256 grouped links, ignores stale/error snapshots and UDP, and requires an unambiguous host/IP/port match. Socket state is evidence at one collection time and does not establish a declared dependency or service health.

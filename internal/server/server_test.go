@@ -362,6 +362,23 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 || len(discovered.Discoveries[0].Connections) != 1 || discovered.Discoveries[0].Connections[0].Protocol != "tcp" || discovered.Discoveries[0].Connections[0].RemoteAddress != "192.0.2.8" {
 		t.Fatalf("discovery query: %+v err=%v status=%d", discovered, decodeErr, queryResponse.StatusCode)
 	}
+	serviceHistoryRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries/history?node_id="+url.QueryEscape(nodeID)+"&limit=10", nil)
+	serviceHistoryRequest.Header.Set("Authorization", "Bearer "+admin)
+	serviceHistoryResponse, err := http.DefaultClient.Do(serviceHistoryRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serviceHistory struct {
+		Schema       int `json:"schema_version"`
+		Observations []struct {
+			Service discovery.Service `json:"service"`
+		} `json:"observations"`
+	}
+	historyErr := json.NewDecoder(serviceHistoryResponse.Body).Decode(&serviceHistory)
+	serviceHistoryResponse.Body.Close()
+	if historyErr != nil || serviceHistoryResponse.StatusCode != http.StatusOK || serviceHistory.Schema != 1 || len(serviceHistory.Observations) != 2 {
+		t.Fatalf("discovery service history: status=%d body=%+v err=%v", serviceHistoryResponse.StatusCode, serviceHistory, historyErr)
+	}
 	failedSnapshot, _ := json.Marshal(map[string]any{"collected_at": time.Now().UTC(), "collector_status": "error", "collector_error": "Docker socket unavailable", "services": []any{}})
 	failedUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(failedSnapshot)))
 	failedUpload.Header.Set("Authorization", "Bearer "+identity.Token)
@@ -1094,6 +1111,49 @@ func TestCurrentStatusAPIIsAuthenticatedAndIncludesDeclaredTopology(t *testing.T
 	var result statusBundle
 	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.SchemaVersion != 1 || len(result.DeclaredServices) != 1 || result.DeclaredServices[0].ID != "photos" {
 		t.Fatalf("status bundle=%+v status=%d err=%v", result, response.StatusCode, err)
+	}
+}
+
+func TestDiscoveryServiceHistoryQueryIsAuthenticatedAndBounded(t *testing.T) {
+	admin := strings.Repeat("h", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	response, err := http.Get(origin.URL + "/api/discoveries/history?node_id=node-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated discovery history status = %d", response.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries/history?node_id=node-1&limit=501", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unbounded discovery history status = %d", response.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries/history?node_id=missing&limit=20", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body struct {
+		Schema       int                                   `json:"schema_version"`
+		Observations []storage.DiscoveryServiceObservation `json:"observations"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK || body.Schema != 1 || len(body.Observations) != 0 {
+		t.Fatalf("empty discovery history response: status=%d body=%+v err=%v", response.StatusCode, body, err)
 	}
 }
 
