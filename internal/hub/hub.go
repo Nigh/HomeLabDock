@@ -27,7 +27,7 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 )
 
-const maxStreamsPerNode = 32
+const maxStreamsPerNode = protocol.MaxStreamsPerNode
 
 type nodeSession struct {
 	node    storage.Node

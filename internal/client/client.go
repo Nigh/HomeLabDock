@@ -100,8 +100,8 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.MaxStreams == 0 {
 		cfg.MaxStreams = maxStreams
 	}
-	if cfg.MaxStreams < 1 || cfg.MaxStreams > 256 {
-		return nil, errors.New("maximum concurrent streams must be between 1 and 256")
+	if cfg.MaxStreams < 1 || cfg.MaxStreams > protocol.MaxStreamsPerNode {
+		return nil, fmt.Errorf("maximum concurrent streams must be between 1 and %d", protocol.MaxStreamsPerNode)
 	}
 	if cfg.ReconnectMin == 0 {
 		cfg.ReconnectMin = time.Second

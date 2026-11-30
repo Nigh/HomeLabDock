@@ -3,6 +3,7 @@ package protocol
 import "time"
 
 const Version = 2
+const MaxStreamsPerNode = 256
 
 type Hello struct {
 	Type     string `json:"type"`

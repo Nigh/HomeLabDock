@@ -141,7 +141,7 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_ACCESS_CLIENT_SECRET` | Client, `labctl` | no | Cloudflare Access service-token secret. |
 | `HOMELABDOCK_PROC_ROOT` | Client | no | Procfs root to sample; default `/proc`, use `/host/proc` for the Compose host mount. |
 | `HOMELABDOCK_METRICS_INTERVAL` | Client | no | Upload period (minimum 1s); default `30s`. The Server stores one sample per minute for its configured metric retention period. |
-| `HOMELABDOCK_MAX_STREAMS` | Client | no | Maximum concurrent SSH streams per node; default `32`, allowed range `1`–`256`. |
+| `HOMELABDOCK_MAX_STREAMS` | Client | no | Maximum concurrent SSH streams per node; default `32`, allowed range `1`–`256`. Server admission also permits up to 256 streams per node. |
 | `HOMELABDOCK_RECONNECT_MIN` | Client | no | Initial reconnect delay; default `1s`, minimum `1s`. |
 | `HOMELABDOCK_RECONNECT_MAX` | Client | no | Maximum exponential reconnect delay; default `30s`, maximum `5m`, and not below the minimum. Jitter adds up to 25%. |
 | `HOMELABDOCK_HEARTBEAT_INTERVAL` | Client | no | yamux liveness probe interval; default `30s`, allowed range `5s`–`2m`. |
