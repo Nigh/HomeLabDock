@@ -639,6 +639,66 @@ func TestLoginSetsHttpOnlySessionAndLogoutRevokesIt(t *testing.T) {
 	}
 }
 
+func TestSettingsEndpointRequiresAuthenticationAndOmitsCredentials(t *testing.T) {
+	t.Setenv("HOMELABDOCK_LOG_QUOTA_BYTES", "2147483648")
+	t.Setenv("HOMELABDOCK_LOG_RETENTION_DAYS", "17")
+	t.Setenv("HOMELABDOCK_METRIC_RETENTION_DAYS", "90")
+	t.Setenv("HOMELABDOCK_LOG_MAINTENANCE_INTERVAL", "30m")
+	admin := strings.Repeat("s", 40)
+	app, err := New(t.TempDir(), admin, true, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(app.Handler())
+	defer server.Close()
+	unauthorized, err := http.Get(server.URL + "/api/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorized.Body.Close()
+	if unauthorized.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated settings status = %d", unauthorized.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/settings", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		SchemaVersion          int    `json:"schema_version"`
+		SecureCookie           bool   `json:"secure_cookie"`
+		SessionLifetimeSeconds int    `json:"session_lifetime_seconds"`
+		GitRemoteConfigured    bool   `json:"git_remote_configured"`
+		LogRetentionDays       int    `json:"log_retention_days"`
+		MetricRetentionDays    int    `json:"metric_retention_days"`
+		LogQuotaBytes          int64  `json:"log_quota_bytes"`
+		LogMaintenanceSeconds  int    `json:"log_maintenance_interval_seconds"`
+		SecretsConfigured      bool   `json:"secrets_configured"`
+		AdminToken             string `json:"admin_token"`
+	}
+	if err = json.Unmarshal(payload, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"admin_token", "age_identity", "sops_identity", "git_ssh_key", "ssh_private_key"} {
+		if _, exists := fields[key]; exists {
+			t.Fatalf("settings response exposed credential field %q", key)
+		}
+	}
+	if response.StatusCode != http.StatusOK || settings.SchemaVersion != 1 || !settings.SecureCookie || settings.SessionLifetimeSeconds != 86400 || settings.GitRemoteConfigured || settings.LogRetentionDays != 17 || settings.MetricRetentionDays != 90 || settings.LogQuotaBytes != 2<<30 || settings.LogMaintenanceSeconds != 1800 || settings.SecretsConfigured || settings.AdminToken != "" {
+		t.Fatalf("unexpected or unsafe settings response: status=%d settings=%+v", response.StatusCode, settings)
+	}
+}
+
 func TestAuditEndpointRequiresSessionAndReportsSuccessfulLogin(t *testing.T) {
 	admin := strings.Repeat("u", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())

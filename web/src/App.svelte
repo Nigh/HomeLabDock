@@ -4,7 +4,7 @@
   import TerminalDialog from './TerminalDialog.svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
-  type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git';
+  type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
   type OperationFile = { path: string; updated_at: string; size: number };
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
@@ -17,6 +17,7 @@
   type ObservedService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
   type ObservedConnection = { id: string; protocol: 'tcp' | 'udp'; local_address: string; local_port: number; remote_address?: string; remote_port?: number; state: string; count: number };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
+  type SettingsStatus = { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_branch: string; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number; secrets_configured: boolean; secrets_status_unavailable?: boolean };
   type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
@@ -61,6 +62,9 @@
   let gitStatus = $state<GitStatus | null>(null);
   let gitLoading = $state(false);
   let gitMessage = $state('');
+  let settingsStatus = $state<SettingsStatus | null>(null);
+  let settingsLoading = $state(false);
+  let settingsError = $state('');
   let observedServices = $state<ObservedService[]>([]);
   let observedConnections = $state<ObservedConnection[]>([]);
   let networkTruncated = $state(false);
@@ -123,6 +127,19 @@
     } finally {
       loading = false;
     }
+  }
+
+  async function loadSettings() {
+    settingsLoading = true;
+    settingsError = '';
+    try {
+      const response = await fetch('/api/settings');
+      if (!response.ok) throw new Error('Server settings are unavailable.');
+      settingsStatus = await response.json();
+    } catch (cause) {
+      settingsError = cause instanceof Error ? cause.message : 'Server settings are unavailable.';
+      settingsStatus = null;
+    } finally { settingsLoading = false; }
   }
 
   async function loadHealthChecks() {
@@ -588,23 +605,26 @@
       </a>
       <div class="workspace-label">WORKSPACE</div>
       <nav aria-label="Primary navigation">
-        <button class:active={view === 'topology'} onclick={() => view = 'topology'} aria-current={view === 'topology' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/><path d="m9 6-4 7m6-7 4 7M6 15h8"/></svg>Topology
+        <button class:active={view === 'topology'} onclick={() => view = 'topology'} aria-label="Topology" title="Topology" aria-current={view === 'topology' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/><path d="m9 6-4 7m6-7 4 7M6 15h8"/></svg><span class="nav-label">Topology</span>
         </button>
-        <button class:active={view === 'hosts'} onclick={() => view = 'hosts'} aria-current={view === 'hosts' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="5" rx="1"/><rect x="3" y="12" width="14" height="5" rx="1"/><path d="M6 5.5h.1m-.1 9h.1"/></svg>Hosts <span class="nav-count">{nodes.length}</span>
+        <button class:active={view === 'hosts'} onclick={() => view = 'hosts'} aria-label="Hosts" title="Hosts" aria-current={view === 'hosts' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="5" rx="1"/><rect x="3" y="12" width="14" height="5" rx="1"/><path d="M6 5.5h.1m-.1 9h.1"/></svg><span class="nav-label">Hosts</span><span class="nav-count">{nodes.length}</span>
         </button>
-        <button class:active={view === 'logs'} onclick={() => { view = 'logs'; void loadLogs(); }} aria-current={view === 'logs' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12M4 8h12M4 12h8M4 16h12"/></svg>Logs
+        <button class:active={view === 'logs'} onclick={() => { view = 'logs'; void loadLogs(); }} aria-label="Logs" title="Logs" aria-current={view === 'logs' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12M4 8h12M4 12h8M4 16h12"/></svg><span class="nav-label">Logs</span>
         </button>
-        <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-current={view === 'inventory' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg>Inventory
+        <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-label="Inventory" title="Inventory" aria-current={view === 'inventory' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg><span class="nav-label">Inventory</span>
         </button>
-        <button class:active={view === 'operations'} onclick={() => { view = 'operations'; chooseOperationCategory(operationCategory); }} aria-current={view === 'operations' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h4"/><path d="M14 14v4m-2-2h4"/></svg>Operations
+        <button class:active={view === 'operations'} onclick={() => { view = 'operations'; chooseOperationCategory(operationCategory); }} aria-label="Operations" title="Operations" aria-current={view === 'operations' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h4"/><path d="M14 14v4m-2-2h4"/></svg><span class="nav-label">Operations</span>
         </button>
-        <button class:active={view === 'git'} onclick={() => { view = 'git'; void loadGitStatus(); }} aria-current={view === 'git' ? 'page' : undefined}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="10" r="2"/><path d="M6 6v8m2-4h4m-6-4a4 4 0 0 0 4 4"/></svg>Git
+        <button class:active={view === 'git'} onclick={() => { view = 'git'; void loadGitStatus(); }} aria-label="Git" title="Git" aria-current={view === 'git' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="10" r="2"/><path d="M6 6v8m2-4h4m-6-4a4 4 0 0 0 4 4"/></svg><span class="nav-label">Git</span>
+        </button>
+        <button class:active={view === 'settings'} onclick={() => { view = 'settings'; void loadSettings(); }} aria-label="Settings" title="Settings" aria-current={view === 'settings' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2.5v2m0 11v2m7.5-7.5h-2m-11 0h-2m12.8-5.3-1.4 1.4m-7.8 7.8-1.4 1.4m10.6 0-1.4-1.4m-7.8-7.8L5.7 4.7"/></svg><span class="nav-label">Settings</span>
         </button>
       </nav>
       <div class="sidebar-bottom">
@@ -615,7 +635,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : view === 'operations' ? 'Operations' : 'Git sync'}</strong></div>
+        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : view === 'operations' ? 'Operations' : view === 'settings' ? 'Settings' : 'Git sync'}</strong></div>
         <div class="top-actions">
           <span class="live-state"><span class="status-dot online"></span>Server online</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
@@ -626,10 +646,10 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Filter collected records and export matching history.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : view === 'settings' ? 'Settings' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Filter collected records and export matching history.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : view === 'settings' ? 'Review effective server policy and jump to operational configuration.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
-          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : view === 'operations' ? void loadOperations(false) : void refresh()} disabled={loading || logsLoading || gitLoading || operationsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
+          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : view === 'operations' ? void loadOperations(false) : view === 'settings' ? void loadSettings() : void refresh()} disabled={loading || logsLoading || gitLoading || operationsLoading || settingsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
           </div>
         </div>
 
@@ -656,7 +676,7 @@
             {#if logsLiveMessage}<span class="logs-live-state" aria-live="polite">{logsLiveMessage}</span>{/if}
             <span class="logs-range">{logRange === '1h' ? 'Last hour' : `Last ${logRange}`} · 100 per page</span>
           </form>
-        {:else if view !== 'inventory' && view !== 'operations' && view !== 'git'}<div class="map-toolbar">
+        {:else if view !== 'inventory' && view !== 'operations' && view !== 'git' && view !== 'settings'}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
             <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
             <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
@@ -667,7 +687,32 @@
           </div>
         </div>{/if}
 
-        {#if view === 'git'}
+        {#if view === 'settings'}
+          <section class="settings-page" aria-label="HomeLabDock settings">
+            {#if settingsLoading && !settingsStatus}<p class="logs-empty" role="status">Loading effective server settings…</p>
+            {:else if settingsError}<p class="git-notice" role="alert">{settingsError} Use Refresh to try again.</p>
+            {:else if settingsStatus}
+              <section class="settings-group" aria-labelledby="settings-access">
+                <header><div><h2 id="settings-access">Access and host lifecycle</h2><p>Operator authentication and Client credentials are managed separately.</p></div><span class:settings-state={settingsStatus.secure_cookie} class:settings-warning={!settingsStatus.secure_cookie}>{settingsStatus.secure_cookie ? 'Secure cookie' : 'Cookie secure flag off'}</span></header>
+                <dl><div><dt>Administrator sign-in</dt><dd>Server token → HTTP-only session</dd></div><div><dt>Session lifetime</dt><dd>{Math.round(settingsStatus.session_lifetime_seconds / 3600)} hours</dd></div><div><dt>Enrolled Clients</dt><dd>{nodes.length}</dd></div></dl>
+                <div class="settings-actions"><button class="text-button" onclick={() => view = 'hosts'}>Manage hosts and revoke access</button></div>
+              </section>
+
+              <section class="settings-group" aria-labelledby="settings-storage">
+                <header><div><h2 id="settings-storage">Storage policy</h2><p>Effective limits for this Server process. Values are configured through its environment and take effect on restart.</p></div></header>
+                <dl><div><dt>Log retention</dt><dd>{settingsStatus.log_retention_days} days</dd></div><div><dt>Metric retention</dt><dd>{settingsStatus.metric_retention_days} days</dd></div><div><dt>Log disk quota</dt><dd>{(settingsStatus.log_quota_bytes / 1024 ** 3).toFixed(1)} GiB</dd></div><div><dt>Log maintenance</dt><dd>{settingsStatus.log_maintenance_interval_seconds >= 3600 ? `${settingsStatus.log_maintenance_interval_seconds / 3600} ${settingsStatus.log_maintenance_interval_seconds === 3600 ? 'hour' : 'hours'}` : `${Math.round(settingsStatus.log_maintenance_interval_seconds / 60)} minutes`}</dd></div></dl>
+                <div class="settings-actions"><button class="text-button" onclick={() => view = 'logs'}>Review collected logs</button><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Configure health checks in inventory</button></div>
+              </section>
+
+              <section class="settings-group" aria-labelledby="settings-workspace">
+                <header><div><h2 id="settings-workspace">Workspace and recovery</h2><p>Declared infrastructure lives in a normal Git working tree and remains usable when this Server is offline.</p></div><span class:settings-state={settingsStatus.git_remote_configured} class:settings-warning={!settingsStatus.git_remote_configured}>{settingsStatus.git_remote_configured ? 'Remote configured' : 'No remote'}</span></header>
+                <dl><div><dt>Workspace</dt><dd class="settings-path">{settingsStatus.workspace_path}</dd></div><div><dt>Git branch</dt><dd>{settingsStatus.git_branch}</dd></div><div><dt>Encrypted secrets</dt><dd>{settingsStatus.secrets_status_unavailable ? 'Identity status unavailable' : settingsStatus.secrets_configured ? 'age identity and SOPS rule configured' : 'Not configured'}</dd></div></dl>
+                <div class="settings-actions"><button class="text-button" onclick={() => { view = 'git'; void loadGitStatus(); }}>Open Git synchronization</button><a class="text-button" href="https://github.com/Nigh/HomeLabDock/blob/main/docs/recovery.md" target="_blank" rel="noreferrer">Read recovery guide</a></div>
+              </section>
+              <p class="settings-note">Credential values are never returned here. The admin token is configured on the Server; Git credentials and the age identity stay outside the synchronized workspace.</p>
+            {/if}
+          </section>
+        {:else if view === 'git'}
           <section class="git-panel" aria-label="Git synchronization status">
             <header><div><span class="section-kicker">INFRASTRUCTURE REPOSITORY</span><h2>{gitStatus?.remote || 'No Git remote configured'}</h2><p>Branch {gitStatus?.branch || 'main'} · credentials are read from the Server data directory.</p></div><button class="primary-button" onclick={() => void syncGit()} disabled={!gitStatus?.remote || gitStatus.syncing}>{gitStatus?.syncing ? 'Syncing…' : 'Sync now'}</button></header>
             {#if gitLoading && !gitStatus}<div class="logs-empty">Loading Git status…</div>

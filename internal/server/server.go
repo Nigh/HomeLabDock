@@ -31,14 +31,19 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/operations"
+	"github.com/Nigh/HomeLabDock/internal/secrets"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 	"github.com/Nigh/HomeLabDock/internal/webui"
 )
 
 type Server struct {
+	dataDir              string
 	adminToken           string
 	secureCookie         bool
+	logQuotaBytes        int64
+	logRetention         time.Duration
+	metricRetention      time.Duration
 	hub                  *hub.Hub
 	workspace            *inventory.Workspace
 	workspacePath        string
@@ -109,7 +114,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
+	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -165,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
+	mux.HandleFunc("GET /api/settings", s.settings)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
@@ -193,6 +199,34 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/terminal", s.terminal)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
+}
+
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	gitStatus, err := s.gitSync.Status(r.Context())
+	if err != nil {
+		http.Error(w, "settings unavailable", http.StatusInternalServerError)
+		return
+	}
+	secretStatus, secretErr := secrets.Inspect(s.dataDir, s.workspacePath)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		SchemaVersion            int    `json:"schema_version"`
+		SecureCookie             bool   `json:"secure_cookie"`
+		SessionLifetimeSeconds   int    `json:"session_lifetime_seconds"`
+		WorkspacePath            string `json:"workspace_path"`
+		GitRemoteConfigured      bool   `json:"git_remote_configured"`
+		GitBranch                string `json:"git_branch"`
+		LogRetentionDays         int    `json:"log_retention_days"`
+		MetricRetentionDays      int    `json:"metric_retention_days"`
+		LogQuotaBytes            int64  `json:"log_quota_bytes"`
+		LogMaintenanceSeconds    int    `json:"log_maintenance_interval_seconds"`
+		SecretsConfigured        bool   `json:"secrets_configured"`
+		SecretsStatusUnavailable bool   `json:"secrets_status_unavailable,omitempty"`
+	}{SchemaVersion: 1, SecureCookie: s.secureCookie, SessionLifetimeSeconds: 86400, WorkspacePath: s.workspacePath, GitRemoteConfigured: gitStatus.Remote != "", GitBranch: gitStatus.Branch, LogRetentionDays: int(s.logRetention.Hours() / 24), MetricRetentionDays: int(s.metricRetention.Hours() / 24), LogQuotaBytes: s.logQuotaBytes, LogMaintenanceSeconds: int(s.logMaintenanceEvery.Seconds()), SecretsConfigured: secretErr == nil && secretStatus.Configured, SecretsStatusUnavailable: secretErr != nil})
 }
 
 func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
