@@ -33,6 +33,12 @@ SOPS encrypts the existing YAML in place; do not stage it before encryption. Ver
 
 The scanner permits ciphertext-shaped values only in files ending `.sops.yaml` that also contain SOPS metadata; plaintext credentials in such files are still blocked. The scanner is heuristic, blocks files over 1 MiB for review, and cannot guarantee detection of arbitrary secrets. Review all changes before committing.
 
+## Browser SSH terminal
+
+The Host detail panel opens an authenticated browser terminal for connected hosts. Add each verified host key to `access/known_hosts` using the same alias as the enrolled Client name, for example `cn-vps ssh-ed25519 AAAA...`. Verify the fingerprint through a trusted route before adding it; `ssh-keyscan` by itself does not authenticate a key. HomeLabDock never accepts a new key automatically. The Server container includes OpenSSH and `labctl`; the terminal requests a pseudo-terminal over the existing fixed-port reverse SSH tunnel and allows up to eight concurrent sessions.
+
+For key authentication, mount or decrypt an operator key outside the Git workspace, restrict it to mode `0600`, and set `HOMELABDOCK_TERMINAL_IDENTITY` to its container path. The key stays on the Server and is never sent to the browser. Without that setting, OpenSSH can prompt for an account password when permitted by host policy. Terminal contents are not audited or stored.
+
 ## Manual Git coordination
 
 The UI inventory editor, Operations view, and automatic sync use the workspace lock file. For a multi-command Git session while automatic sync is enabled, hold that same Linux `flock` lock around the sequence:

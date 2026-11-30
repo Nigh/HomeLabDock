@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import TopologyFlow from './TopologyFlow.svelte';
+  import TerminalDialog from './TerminalDialog.svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git';
@@ -25,6 +26,7 @@
   let query = $state('');
   let theme = $state<'xianii' | 'xianii-light'>('xianii');
   let selected = $state<string | null>(null);
+  let terminalTarget = $state<{ host: string; user: string } | null>(null);
   let latestMetric = $state<HostMetric | null>(null);
   let metricHistory = $state<HostMetric[]>([]);
   let metricLoading = $state(false);
@@ -392,6 +394,11 @@
     if (selected) { void loadSelectedMetrics(selected); void loadSelectedDiscoveries(selected); }
   }
 
+  function openTerminal() {
+    if (!selectedNode) return;
+    terminalTarget = { host: selectedNode.name, user: inventoryHosts.find((host) => host.name === selectedNode.name)?.ssh_user || 'ops' };
+  }
+
   async function checkSession() {
     try {
       const response = await fetch('/api/me');
@@ -428,6 +435,7 @@
     authenticated = false;
     nodes = [];
     selected = null;
+    terminalTarget = null;
   }
 
   function openEnrollment() {
@@ -735,12 +743,15 @@
               {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, or PM2 discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Last known service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span><small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
             </section>
             <p class="detail-note">These runtime observations are candidates and never overwrite declared inventory.</p>
+            <button class="primary-button terminal-launch" type="button" onclick={openTerminal} disabled={!selectedNode.connected}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-11-2 12"/></svg>Open SSH terminal</button>
             <div class="revoke-actions">
               {#if confirmingRevoke}<p>This immediately revokes this Client credential.</p><button class="cancel-button" onclick={() => confirmingRevoke = false}>Cancel</button>{/if}
               <button class="revoke-button" onclick={() => void revokeSelected()}>{confirmingRevoke ? 'Confirm revoke' : 'Revoke Client access'}</button>
             </div>
           </aside>
         {/if}
+
+        {#if terminalTarget}<TerminalDialog host={terminalTarget.host} initialUser={terminalTarget.user} onClose={() => terminalTarget = null} />{/if}
 
         <footer class="page-footer"><span>HomeLabDock keeps services independent of this control plane.</span><span>Refreshes every 15 seconds{updatedAt ? ` · updated ${timeAgo(updatedAt.toISOString())}` : ''}</span></footer>
       </section>

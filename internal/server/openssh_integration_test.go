@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	hdclient "github.com/Nigh/HomeLabDock/internal/client"
+	"github.com/gorilla/websocket"
 )
 
 func TestOpenSSHAndSCPThroughLabctlDial(t *testing.T) {
@@ -94,6 +98,7 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 	})
 
 	adminToken := strings.Repeat("s", 40)
+	t.Setenv("HOMELABDOCK_TERMINAL_IDENTITY", privateKey)
 	app, err := New(filepath.Join(work, "server-data"), adminToken, false, nilLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +106,7 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 	defer app.Shutdown(context.Background())
 	origin := httptest.NewServer(app.Handler())
 	defer origin.Close()
+	app.terminalServerURL = origin.URL
 	port := net.JoinHostPort("127.0.0.1", portText)
 	nodeNames := []string{"ssh-node", "ssh-node-2"}
 	stops := make([]context.CancelFunc, 0, len(nodeNames))
@@ -155,6 +161,16 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 	if output, buildErr := build.CombinedOutput(); buildErr != nil {
 		t.Fatalf("build labctl: %v: %s", buildErr, output)
 	}
+	app.terminalLabctlPath = labctl
+	accessDir := filepath.Join(work, "server-data", "workspace", "access")
+	serverKnownHosts := filepath.Join(accessDir, "known_hosts")
+	knownHostsData, err := os.ReadFile(knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(serverKnownHosts, knownHostsData, 0600); err != nil {
+		t.Fatal(err)
+	}
 	sshOptions := func(node string) []string {
 		return []string{"-F", "/dev/null", "-p", portText, "-i", privateKey, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=" + node, "-o", "ProxyCommand=" + labctl + " dial " + node + " %p"}
 	}
@@ -168,6 +184,78 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 			serverLog, _ := exec.Command("docker", "logs", container).CombinedOutput()
 			t.Fatalf("SSH through %s ProxyCommand: %v: %s\nsshd: %s", name, sshErr, output, serverLog)
 		}
+	}
+	terminalURL := wsURL(t, origin.URL+"/api/terminal?node=ssh-node&port="+portText+"&user=ops")
+	terminalConn, _, err := websocket.DefaultDialer.Dial(terminalURL, authHeader(adminToken))
+	if err != nil {
+		t.Fatalf("open authenticated browser terminal: %v", err)
+	}
+	defer terminalConn.Close()
+	terminalConn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if err = terminalConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"resize","cols":100,"rows":30}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err = terminalConn.WriteMessage(websocket.BinaryMessage, []byte("printf '\\nBROWSER_TERMINAL_OK\\n'\r")); err != nil {
+		t.Fatal(err)
+	}
+	var terminalOutput bytes.Buffer
+	for !bytes.Contains(terminalOutput.Bytes(), []byte("BROWSER_TERMINAL_OK")) {
+		messageType, message, readErr := terminalConn.ReadMessage()
+		if readErr != nil {
+			t.Fatalf("read browser terminal output: %v; received %q", readErr, terminalOutput.String())
+		}
+		if messageType == websocket.BinaryMessage {
+			_, _ = terminalOutput.Write(message)
+		} else {
+			t.Fatalf("browser terminal reported: %s", message)
+		}
+	}
+	_ = terminalConn.Close()
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/audit?limit=20", nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			return false
+		}
+		defer response.Body.Close()
+		var audit struct {
+			Events []struct {
+				Action string `json:"action"`
+			} `json:"events"`
+		}
+		if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&audit) != nil {
+			return false
+		}
+		opened, closed := false, false
+		for _, event := range audit.Events {
+			opened = opened || event.Action == "ssh.terminal.opened"
+			closed = closed || event.Action == "ssh.terminal.closed"
+		}
+		return opened && closed
+	})
+	if err = os.WriteFile(serverKnownHosts, []byte("ssh-node-2 "+sshHostKey+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	terminalURL = wsURL(t, origin.URL+"/api/terminal?node=ssh-node&port="+portText+"&user=ops")
+	terminalConn, _, err = websocket.DefaultDialer.Dial(terminalURL, authHeader(adminToken))
+	if err != nil {
+		t.Fatalf("open terminal for unknown-host-key check: %v", err)
+	}
+	terminalConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var rejectedOutput bytes.Buffer
+	for !bytes.Contains(rejectedOutput.Bytes(), []byte("Host key verification failed")) {
+		messageType, message, readErr := terminalConn.ReadMessage()
+		if readErr != nil {
+			break
+		}
+		if messageType == websocket.BinaryMessage {
+			_, _ = rejectedOutput.Write(message)
+		}
+	}
+	_ = terminalConn.Close()
+	if !bytes.Contains(rejectedOutput.Bytes(), []byte("Host key verification failed")) {
+		t.Fatalf("SSH accepted or failed to report an unverified host key: %q", rejectedOutput.String())
 	}
 
 	localFile := filepath.Join(work, "transfer.txt")

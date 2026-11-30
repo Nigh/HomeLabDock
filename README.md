@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, declared inventory, Docker, systemd, and optional PM2 discovery, per-host HTTP/TCP health checks, operational Markdown editing, and guarded Git workspace synchronization. FRP discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
+> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, declared inventory, Docker, systemd, and optional PM2 discovery, per-host HTTP/TCP health checks, operational Markdown editing, guarded Git workspace synchronization, SOPS age identity provisioning, and an authenticated browser SSH terminal. FRP discovery and the administrative workspace SSH daemon remain unimplemented. See [progress](progress.md) for the current scope.
 
 ## What works today
 
@@ -126,6 +126,8 @@ The Client and `labctl` can send Cloudflare Access service-token headers when bo
 | `HOMELABDOCK_ENROLLMENT_TOKEN` | Client first start | first start only | One-time, host-scoped credential from the UI. |
 | `HOMELABDOCK_NODE_TOKEN` | Client | no | Optional persistent credential override; normally read from `/data/identity.json`. |
 | `HOMELABDOCK_SSH_TARGET` | Client | no | Fixed TCP endpoint; default `127.0.0.1:22`. Requested ports must match this configured port. |
+| `HOMELABDOCK_TERMINAL_IDENTITY` | Server | no | Optional SSH private key for browser terminal sessions; file must be outside Git and mode `0600` or stricter. Interactive password auth also works when enabled on the host. |
+| `HOMELABDOCK_TERMINAL_KNOWN_HOSTS` | Server | no | Verified OpenSSH known_hosts file; default `/data/workspace/access/known_hosts`. Strict checking stays enabled. |
 | `HOMELABDOCK_ACCESS_CLIENT_ID` | Client, `labctl` | no | Cloudflare Access service-token ID. |
 | `HOMELABDOCK_ACCESS_CLIENT_SECRET` | Client, `labctl` | no | Cloudflare Access service-token secret. |
 | `HOMELABDOCK_PROC_ROOT` | Client | no | Procfs root to sample; default `/proc`, use `/host/proc` for the Compose host mount. |
@@ -170,7 +172,7 @@ docker build --target server -t homelabdock/server:dev .
 docker build --target client -t homelabdock/client:dev .
 ```
 
-The Go integration suite verifies authenticated registration, inventory authorization, half-close behavior, and restricted-port handling. When Docker and OpenSSH client tools are available, it builds a temporary OpenSSH server, starts two independent Clients, pins the SSH host key, and verifies both node aliases plus SCP upload/download through `labctl dial`. If local `rsync` is installed, it also checks rsync in both directions. The test skips when Docker is unavailable. Neither test replaces real cross-border network or Cloudflare Tunnel acceptance testing.
+The Go integration suite verifies authenticated registration, inventory authorization, half-close behavior, and restricted-port handling. When Docker and OpenSSH client tools are available, it builds a temporary OpenSSH server, starts two independent Clients, pins the SSH host key, and verifies both node aliases, browser terminal interaction and resize, rejection of an unknown host key, plus SCP upload/download through `labctl dial`. If local `rsync` is installed, it also checks rsync in both directions. The test skips when Docker is unavailable. Neither test replaces real cross-border network or Cloudflare Tunnel acceptance testing.
 
 ## Known limitations
 
@@ -180,6 +182,7 @@ The Go integration suite verifies authenticated registration, inventory authoriz
 - Operational Markdown editing is plain text and single-level under the three allowlisted directories; Markdown preview and settings controls are not implemented. The Operations view shows a bounded audit trail of successful logins, node lifecycle/credential actions, SSH tunnel lifecycle metadata, inventory and operational-file edits, and Git sync requests.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
 - The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.
+- Browser SSH terminal uses the Server's OpenSSH client and a verified `known_hosts` file, plus an optional server-side identity or interactive account password. It is limited to eight concurrent sessions; session metadata is audited, terminal bytes are not. Password authentication may be disabled by the host, and unknown host keys are rejected until verified keys are added to the workspace.
 - The Client currently supports one SSH target per host, with a fixed port, and does not provide general TCP forwarding.
 - Docker images can be built for amd64 and arm64. Actual NAS CPU/filesystem behavior and Cloudflare cross-border stability require deployment acceptance testing.
 

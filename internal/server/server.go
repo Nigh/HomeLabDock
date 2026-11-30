@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,6 +52,9 @@ type Server struct {
 	gitCancel            context.CancelFunc
 	gitDone              chan struct{}
 	gitWG                sync.WaitGroup
+	terminalSlots        chan struct{}
+	terminalServerURL    string
+	terminalLabctlPath   string
 	log                  *slog.Logger
 	mu                   sync.RWMutex
 	sessions             map[string]time.Time
@@ -98,7 +102,30 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, log: log, sessions: map[string]time.Time{}}, nil
+	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}}, nil
+}
+
+func serverEnv(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func terminalServerURL() string {
+	addr := os.Getenv("HOMELABDOCK_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		host = "127.0.0.1"
+		port = "8080"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 func retentionDays(name string, defaultDays int) (time.Duration, error) {
@@ -144,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/inventory/{file}", s.updateInventory)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
 	mux.HandleFunc("GET /api/dial", s.dial)
+	mux.HandleFunc("GET /api/terminal", s.terminal)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
 }
