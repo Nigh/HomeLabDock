@@ -70,6 +70,10 @@
   let settingsSaving = $state(false);
   let settingsError = $state('');
   let settingsMessage = $state('');
+  let adminTokenError = $state('');
+  let adminTokenMessage = $state('');
+  let currentAdminToken = $state('');
+  let rotatedAdminToken = $state('');
   let settingsDraft = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
   let observedServices = $state<ObservedService[]>([]);
   let observedServiceHistory = $state<ObservedServiceHistory[]>([]);
@@ -172,6 +176,23 @@
       settingsMessage = 'Saved for the next Server start.';
       await loadSettings();
     } catch (cause) { settingsError = cause instanceof Error ? cause.message : 'Settings could not be saved.'; }
+    finally { settingsSaving = false; }
+  }
+
+  async function rotateAdminCredential(event: SubmitEvent) {
+    event.preventDefault();
+    settingsSaving = true;
+    adminTokenError = '';
+    adminTokenMessage = '';
+    rotatedAdminToken = '';
+    try {
+      const response = await fetch('/api/settings/admin-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ current_token: currentAdminToken }) });
+      if (!response.ok) throw new Error(await response.text() || 'Administrator token could not be rotated.');
+      const result: { token: string } = await response.json();
+      rotatedAdminToken = result.token;
+      currentAdminToken = '';
+      adminTokenMessage = 'Token rotated. Save the new value now; it will not be shown again.';
+    } catch (cause) { adminTokenError = cause instanceof Error ? cause.message : 'Administrator token could not be rotated.'; }
     finally { settingsSaving = false; }
   }
 
@@ -819,6 +840,13 @@
               <section class="settings-group" aria-labelledby="settings-access">
                 <header><div><h2 id="settings-access">Access and host lifecycle</h2><p>Operator authentication and Client credentials are managed separately.</p></div><span class:settings-state={settingsStatus.secure_cookie} class:settings-warning={!settingsStatus.secure_cookie}>{settingsStatus.secure_cookie ? 'Secure cookie' : 'Cookie secure flag off'}</span></header>
                 <dl><div><dt>Administrator sign-in</dt><dd>Server token → HTTP-only session</dd></div><div><dt>Session lifetime</dt><dd>{Math.round(settingsStatus.session_lifetime_seconds / 3600)} hours</dd></div><div><dt>Enrolled Clients</dt><dd>{nodes.length}</dd></div></dl>
+                <form class="settings-form" onsubmit={rotateAdminCredential}>
+                  <label>Current administrator token<input type="password" autocomplete="current-password" bind:value={currentAdminToken} required /></label>
+                  <p class="settings-form-note">Rotation invalidates existing browser sessions and bearer tokens. The new token is saved in the Server’s private data directory and shown once.</p>
+                  <div class="settings-actions"><button class="text-button" type="submit" disabled={settingsSaving || currentAdminToken.length < 32}>{settingsSaving ? 'Rotating…' : 'Rotate administrator token'}</button></div>
+                  {#if rotatedAdminToken}<label>New token — copy it to a secure password manager<input type="text" readonly aria-label="New administrator token, shown once" value={rotatedAdminToken} onfocus={(event) => event.currentTarget.select()} /></label>{/if}
+                  {#if adminTokenMessage}<p class="settings-feedback" role="status">{adminTokenMessage}</p>{/if}{#if adminTokenError}<p class="settings-feedback settings-feedback-error" role="alert">{adminTokenError}</p>{/if}
+                </form>
                 <div class="settings-actions"><button class="text-button" onclick={() => view = 'hosts'}>Manage hosts and revoke access</button></div>
               </section>
 
@@ -842,7 +870,7 @@
                 <dl><div><dt>Workspace</dt><dd class="settings-path">{settingsStatus.workspace_path}</dd></div><div><dt>Git branch</dt><dd>{settingsStatus.git_branch}</dd></div><div><dt>Encrypted secrets</dt><dd>{settingsStatus.secrets_status_unavailable ? 'Identity status unavailable' : settingsStatus.secrets_configured ? 'age identity and SOPS rule configured' : 'Not configured'}</dd></div></dl>
                 <div class="settings-actions"><button class="text-button" onclick={() => { view = 'git'; void loadGitStatus(); }}>Open Git synchronization</button><a class="text-button" href="https://github.com/Nigh/HomeLabDock/blob/main/docs/recovery.md" target="_blank" rel="noreferrer">Read recovery guide</a></div>
               </section>
-              <p class="settings-note">Credential values are never returned here. The admin token is configured on the Server; Git credentials and the age identity stay outside the synchronized workspace.</p>
+              <p class="settings-note">Credential values are never returned by status views. The administrator token is stored outside the synchronized workspace; Git credentials and the age identity stay private to the Server.</p>
             {/if}
           </section>
         {:else if view === 'git'}

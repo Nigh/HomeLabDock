@@ -119,7 +119,7 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | --- | --- | --- | --- |
 | `HOMELABDOCK_ADDR` | Server | no | Listen address; default `:8080`. |
 | `HOMELABDOCK_DATA_DIR` | Server | no | Persistent directory; default `./data`. |
-| `HOMELABDOCK_ADMIN_TOKEN` | Server, `labctl` | yes | Separate administrator credential, at least 32 characters. |
+| `HOMELABDOCK_ADMIN_TOKEN` | Server initial setup, `labctl` | Server only before first start | Initial administrator token, at least 32 characters. The Server persists its active token in `/data/config/admin-token.json`; after initialization this file takes precedence and must be included in Server data backups. `labctl` still needs the active token in its environment. |
 | `HOMELABDOCK_COOKIE_SECURE` | Server | no | Secure cookie flag; default `true`, set `false` only for local HTTP development. |
 | `HOMELABDOCK_LOG_QUOTA_BYTES` | Server | no | Maximum log segment storage, including compressed files; default 10 GiB, minimum 1 MiB. |
 | `HOMELABDOCK_LOG_RETENTION_DAYS` | Server | no | Log retention; default 30 days, allowed range 1–3650 days. |

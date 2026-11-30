@@ -103,7 +103,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	args = append(args, user+"@"+node)
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.Env = withEnv(os.Environ(), "HOMELABDOCK_SERVER", s.terminalServerURL)
-	cmd.Env = withEnv(cmd.Env, "HOMELABDOCK_ADMIN_TOKEN", s.adminToken)
+	cmd.Env = withEnv(cmd.Env, "HOMELABDOCK_ADMIN_TOKEN", s.adminTokenValue())
 	cmd.WaitDelay = 2 * time.Second
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
 	if err != nil {

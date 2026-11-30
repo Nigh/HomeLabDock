@@ -75,13 +75,21 @@ type Server struct {
 }
 
 func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Server, error) {
-	if len(adminToken) < 32 {
-		return nil, errors.New("administrator token must contain at least 32 characters")
-	}
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(dataDir, "config"), 0700); err != nil {
+	configDir := filepath.Join(dataDir, "config")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return nil, err
+	}
+	if info, err := os.Lstat(configDir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("server config path must be a real directory")
+	}
+	if err := os.Chmod(configDir, 0700); err != nil {
+		return nil, err
+	}
+	adminToken, err := loadAdminToken(filepath.Join(dataDir, "config", "admin-token.json"), adminToken)
+	if err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "HomeLabDock.db")
@@ -199,6 +207,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.settings)
 	mux.HandleFunc("PUT /api/settings", s.updateSettings)
 	mux.HandleFunc("DELETE /api/settings", s.resetSettings)
+	mux.HandleFunc("POST /api/settings/admin-token", s.rotateAdminToken)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
@@ -657,18 +666,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Token string `json:"token"`
 	}
-	if json.NewDecoder(r.Body).Decode(&input) != nil || subtle.ConstantTimeCompare([]byte(input.Token), []byte(s.adminToken)) != 1 {
+	if json.NewDecoder(r.Body).Decode(&input) != nil {
+		s.recordAuditAs("anonymous", "auth.login", "admin", "rejected")
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	s.mu.Lock()
+	if subtle.ConstantTimeCompare([]byte(input.Token), []byte(s.adminToken)) != 1 {
+		s.mu.Unlock()
 		s.recordAuditAs("anonymous", "auth.login", "admin", "rejected")
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
 	id := make([]byte, 32)
 	if _, err := rand.Read(id); err != nil {
+		s.mu.Unlock()
 		http.Error(w, "session unavailable", 500)
 		return
 	}
 	sid := hex.EncodeToString(id)
-	s.mu.Lock()
 	s.sessions[sid] = time.Now().Add(24 * time.Hour)
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "homelabdock_session", Value: sid, Path: "/", HttpOnly: true, Secure: s.secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: 86400})
@@ -771,6 +787,12 @@ func (s *Server) currentStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authed(r *http.Request) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.authedLocked(r)
+}
+
+func (s *Server) authedLocked(r *http.Request) bool {
 	if token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.adminToken)) == 1 {
 		return true
 	}
@@ -778,9 +800,7 @@ func (s *Server) authed(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	s.mu.RLock()
 	expiry, ok := s.sessions[c.Value]
-	s.mu.RUnlock()
 	return ok && time.Now().Before(expiry)
 }
 

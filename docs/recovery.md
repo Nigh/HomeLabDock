@@ -12,7 +12,7 @@ Run these commands from the directory containing the active `docker-compose.yml`
 ./scripts/backup.sh /secure-backups/homelabdock-$(date +%Y%m%d).tar.gz
 ```
 
-The archive is created with mode `0600`; existing archives are never overwritten. Keep it outside the live data directory. It contains credentials and the age decryption identity, so encrypt it with an independent recovery key before moving it off the NAS. The administrator token and Cloudflare Tunnel token come from the deployment environment and must be backed up separately. Keep an independent protected copy of the age identity as well. To export it without copying files as root, mount a separate protected host directory at `/recovery` in the Server container, writable only by the Server UID, then run:
+The archive is created with mode `0600`; existing archives are never overwritten. Keep it outside the live data directory. It contains credentials and the age decryption identity, so encrypt it with an independent recovery key before moving it off the NAS. The active administrator token is included in `/data/config/admin-token.json` and should be recovered from the protected Server data backup; the Cloudflare Tunnel token still comes from the deployment environment and must be backed up separately. Keep an independent protected copy of the age identity as well. To export it without copying files as root, mount a separate protected host directory at `/recovery` in the Server container, writable only by the Server UID, then run:
 
 ```sh
 docker compose exec server labctl secrets export --output /recovery/age-identity.txt
@@ -42,6 +42,6 @@ If the Server is down, existing services continue running, but HomeLabDock rever
 
 A fresh Server can import the declared workspace from its private Git remote: install its repository Deploy Key and verified GitHub host key under `/data/credentials`, set `HOMELABDOCK_GIT_REMOTE`, start the Server, then use **Git → Sync now** or `labctl sync run`. See [Git setup](git-sync.md). Same-path local content that differs from the remote stops import and remains on disk for manual reconciliation.
 
-Git restores inventory, committed deployment files, `AGENTS.md`, operations notes, access metadata, and encrypted files already committed there. It does not restore SQLite users or node credentials, metric history, historical logs, uncommitted workspace content, or other Server data. Restore those from the full `/data` backup above. Keep the administrator token and Cloudflare Tunnel token separately. Automatic recovery endpoint activation is not implemented.
+Git restores inventory, committed deployment files, `AGENTS.md`, operations notes, access metadata, and encrypted files already committed there. It does not restore SQLite node credentials, metric history, historical logs, uncommitted workspace content, or other Server data. Restore those from the full `/data` backup above, including `config/admin-token.json`. Automatic recovery endpoint activation is not implemented.
 
 If the old Server returns after offline edits, fetch and resolve any divergence manually before resuming synchronization. There is no automatic failover or split-brain controller. Existing managed services continue independently while HomeLabDock is unavailable.
