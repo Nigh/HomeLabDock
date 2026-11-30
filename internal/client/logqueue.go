@@ -18,16 +18,15 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/logs"
 )
 
-const logQueueLimit = 8 << 20
-
 type logQueue struct {
-	dir string
-	mu  sync.Mutex
+	dir   string
+	limit int
+	mu    sync.Mutex
 }
 
-func newLogQueue(dir string) *logQueue  { return &logQueue{dir: dir} }
-func (q *logQueue) path() string        { return filepath.Join(q.dir, "logs.queue.jsonl") }
-func (q *logQueue) droppedPath() string { return filepath.Join(q.dir, "logs.queue.dropped") }
+func newLogQueue(dir string, limit int) *logQueue { return &logQueue{dir: dir, limit: limit} }
+func (q *logQueue) path() string                  { return filepath.Join(q.dir, "logs.queue.jsonl") }
+func (q *logQueue) droppedPath() string           { return filepath.Join(q.dir, "logs.queue.dropped") }
 
 func (q *logQueue) Enqueue(records []logs.Record) error {
 	if len(records) == 0 {
@@ -65,11 +64,11 @@ func (q *logQueue) Enqueue(records []logs.Record) error {
 
 func (q *logQueue) trim() error {
 	data, err := os.ReadFile(q.path())
-	if err != nil || len(data) <= logQueueLimit {
+	if err != nil || len(data) <= q.limit {
 		return err
 	}
 	dropped := 0
-	for len(data) > logQueueLimit {
+	for len(data) > q.limit {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			data = nil

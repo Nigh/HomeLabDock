@@ -88,6 +88,27 @@ func TestNewValidatesHeartbeatInterval(t *testing.T) {
 	}
 }
 
+func TestNewConfiguresBoundedOfflineQueues(t *testing.T) {
+	for _, value := range []int{0, 1, 32, 64} {
+		c, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", OfflineQueueMB: value}, nil)
+		if err != nil {
+			t.Fatalf("queue size %d rejected: %v", value, err)
+		}
+		want := value << 20
+		if value == 0 {
+			want = defaultOfflineQueueLimit
+		}
+		if c.queue.limit != want || c.logQueue.limit != want {
+			t.Fatalf("queue size %d gave limits metrics=%d logs=%d, want %d", value, c.queue.limit, c.logQueue.limit, want)
+		}
+	}
+	for _, value := range []int{-1, 65} {
+		if _, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", OfflineQueueMB: value}, nil); err == nil {
+			t.Fatalf("out-of-range queue size %d accepted", value)
+		}
+	}
+}
+
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,

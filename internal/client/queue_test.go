@@ -12,7 +12,7 @@ import (
 )
 
 func TestMetricQueuePersistsRetriesAndReportsDroppedRows(t *testing.T) {
-	q := newMetricQueue(t.TempDir())
+	q := newMetricQueue(t.TempDir(), defaultOfflineQueueLimit)
 	if err := q.Enqueue(metrics.Snapshot{CollectedAt: time.Now().UTC(), MemoryTotalBytes: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +49,9 @@ func TestMetricQueuePersistsRetriesAndReportsDroppedRows(t *testing.T) {
 }
 
 func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
-	q := newMetricQueue(t.TempDir())
-	first := append(bytes.Repeat([]byte("a"), metricsQueueLimit/2), '\n')
-	second := append(bytes.Repeat([]byte("b"), metricsQueueLimit/2), '\n')
+	q := newMetricQueue(t.TempDir(), 32)
+	first := append(bytes.Repeat([]byte("a"), 16), '\n')
+	second := append(bytes.Repeat([]byte("b"), 16), '\n')
 	if err := os.WriteFile(q.path(), append(first, second...), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) > metricsQueueLimit || len(data) == 0 || data[0] != 'b' {
+	if len(data) > q.limit || len(data) == 0 || data[0] != 'b' {
 		t.Fatalf("queue did not retain the newest bounded data: len=%d first=%q", len(data), data[0])
 	}
 	dropped, err := q.DrainDropped()

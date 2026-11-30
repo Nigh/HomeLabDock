@@ -47,6 +47,7 @@ type Config struct {
 	MaxStreams                                                                   int
 	ReconnectMin, ReconnectMax                                                   time.Duration
 	HeartbeatInterval                                                            time.Duration
+	OfflineQueueMB                                                               int
 }
 type identity struct {
 	NodeName string `json:"node_name"`
@@ -117,10 +118,17 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.HeartbeatInterval < 5*time.Second || cfg.HeartbeatInterval > 2*time.Minute {
 		return nil, errors.New("heartbeat interval must be between 5s and 2m")
 	}
+	if cfg.OfflineQueueMB == 0 {
+		cfg.OfflineQueueMB = defaultOfflineQueueLimit >> 20
+	}
+	if cfg.OfflineQueueMB < 1 || cfg.OfflineQueueMB > 64 {
+		return nil, errors.New("offline queue size must be between 1 and 64 MiB per queue")
+	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	queueLimit := cfg.OfflineQueueMB << 20
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Nigh/HomeLabDock/internal/logs"
@@ -36,7 +37,7 @@ func TestFileCollectorIncrementalAndLogQueueReplay(t *testing.T) {
 	if records[0].Severity != "ERROR" || records[0].Message != "ERROR first" || records[1].Message != "INFO second" {
 		t.Fatalf("unexpected parsed records: %#v", records)
 	}
-	q := newLogQueue(filepath.Join(dir, "state"))
+	q := newLogQueue(filepath.Join(dir, "state"), defaultOfflineQueueLimit)
 	if err = q.Enqueue(records); err != nil {
 		t.Fatal(err)
 	}
@@ -70,5 +71,27 @@ func TestFileCollectorIncrementalAndLogQueueReplay(t *testing.T) {
 	var retried int
 	if err = q.Flush(context.Background(), func(_ context.Context, batch []logs.Record) error { retried += len(batch); return nil }); err != nil || retried != 1 {
 		t.Fatalf("retry did not preserve queued batch: count=%d err=%v", retried, err)
+	}
+}
+
+func TestLogQueueDropsOldestAtConfiguredLimit(t *testing.T) {
+	q := newLogQueue(t.TempDir(), 64)
+	data := strings.Repeat("a", 30) + "\n" + strings.Repeat("b", 30) + "\n" + strings.Repeat("c", 30) + "\n"
+	if err := os.WriteFile(q.path(), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.trim(); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := os.ReadFile(q.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) > q.limit || !strings.HasPrefix(string(remaining), strings.Repeat("b", 30)) {
+		t.Fatalf("log queue did not preserve newest bounded records: %q", remaining)
+	}
+	dropped, err := q.DrainDropped()
+	if err != nil || dropped != 1 {
+		t.Fatalf("dropped count=%d err=%v", dropped, err)
 	}
 }

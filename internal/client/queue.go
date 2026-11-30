@@ -17,16 +17,17 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
 
-const metricsQueueLimit = 8 << 20
+const defaultOfflineQueueLimit = 8 << 20
 
 type metricQueue struct {
-	dir string
-	mu  sync.Mutex
+	dir   string
+	limit int
+	mu    sync.Mutex
 }
 
-func newMetricQueue(dir string) *metricQueue { return &metricQueue{dir: dir} }
-func (q *metricQueue) path() string          { return filepath.Join(q.dir, "metrics.queue.jsonl") }
-func (q *metricQueue) droppedPath() string   { return filepath.Join(q.dir, "metrics.queue.dropped") }
+func newMetricQueue(dir string, limit int) *metricQueue { return &metricQueue{dir: dir, limit: limit} }
+func (q *metricQueue) path() string                     { return filepath.Join(q.dir, "metrics.queue.jsonl") }
+func (q *metricQueue) droppedPath() string              { return filepath.Join(q.dir, "metrics.queue.dropped") }
 
 func (q *metricQueue) Enqueue(sample metrics.Snapshot) error {
 	line, err := json.Marshal(sample)
@@ -64,11 +65,11 @@ func (q *metricQueue) trim() error {
 	if err != nil {
 		return err
 	}
-	if len(data) <= metricsQueueLimit {
+	if len(data) <= q.limit {
 		return nil
 	}
 	drop := 0
-	for len(data) > metricsQueueLimit {
+	for len(data) > q.limit {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			data = nil

@@ -45,7 +45,7 @@ esac
 	if err != nil || json.Unmarshal(data, &first) != nil || first.Cursor != "cursor-1" {
 		t.Fatalf("cursor advanced before durable queue acceptance: %+v, err=%v", first, err)
 	}
-	if err = newLogQueue(filepath.Dir(c.statePath)).Enqueue(records); err != nil {
+	if err = newLogQueue(filepath.Dir(c.statePath), defaultOfflineQueueLimit).Enqueue(records); err != nil {
 		t.Fatal(err)
 	}
 	if err = c.Commit(); err != nil {
