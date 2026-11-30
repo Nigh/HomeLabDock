@@ -1,0 +1,14 @@
+# Server settings
+
+The authenticated **Settings → Storage policy** panel can stage four Server values for the next restart:
+
+- Log retention: 1–3650 days.
+- Metric retention: 1–3650 days.
+- Log storage quota: 1 MiB–1 PiB.
+- Log maintenance interval: 1 minute–24 hours.
+
+The Server stores these values in `$HOMELABDOCK_DATA_DIR/config/server-settings.json` (default data directory `/data`) with mode `0600` inside a `0700` directory. The file is local runtime configuration and is not part of the Git workspace. Invalid, unknown, linked, or non-private settings files prevent startup rather than being silently ignored.
+
+Changes are validated and atomically saved, but apply only after restarting the Server. The UI shows active values and the pending policy separately. Lowering retention requires explicit confirmation because older data will be removed after restart. Lowering the log quota does not delete existing segments; new log uploads can be rejected while usage exceeds the limit. Reset removes the saved policy so environment variables apply on the next start.
+
+Environment defaults and names are documented in the [configuration table](../README.md#environment-variables). Editing the environment and changing policy in the UI are two distinct sources: a saved policy takes precedence until reset. Keep the data directory private and include it in the Server backup if the saved policy must be restored.

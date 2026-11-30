@@ -645,10 +645,12 @@ func TestSettingsEndpointRequiresAuthenticationAndOmitsCredentials(t *testing.T)
 	t.Setenv("HOMELABDOCK_METRIC_RETENTION_DAYS", "90")
 	t.Setenv("HOMELABDOCK_LOG_MAINTENANCE_INTERVAL", "30m")
 	admin := strings.Repeat("s", 40)
-	app, err := New(t.TempDir(), admin, true, nilLogger())
+	dataDir := t.TempDir()
+	app, err := New(dataDir, admin, true, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer app.Shutdown(context.Background())
 	server := httptest.NewServer(app.Handler())
 	defer server.Close()
 	unauthorized, err := http.Get(server.URL + "/api/settings")
@@ -671,16 +673,19 @@ func TestSettingsEndpointRequiresAuthenticationAndOmitsCredentials(t *testing.T)
 		t.Fatal(err)
 	}
 	var settings struct {
-		SchemaVersion          int    `json:"schema_version"`
-		SecureCookie           bool   `json:"secure_cookie"`
-		SessionLifetimeSeconds int    `json:"session_lifetime_seconds"`
-		GitRemoteConfigured    bool   `json:"git_remote_configured"`
-		LogRetentionDays       int    `json:"log_retention_days"`
-		MetricRetentionDays    int    `json:"metric_retention_days"`
-		LogQuotaBytes          int64  `json:"log_quota_bytes"`
-		LogMaintenanceSeconds  int    `json:"log_maintenance_interval_seconds"`
-		SecretsConfigured      bool   `json:"secrets_configured"`
-		AdminToken             string `json:"admin_token"`
+		SchemaVersion          int             `json:"schema_version"`
+		SecureCookie           bool            `json:"secure_cookie"`
+		SessionLifetimeSeconds int             `json:"session_lifetime_seconds"`
+		GitRemoteConfigured    bool            `json:"git_remote_configured"`
+		LogRetentionDays       int             `json:"log_retention_days"`
+		MetricRetentionDays    int             `json:"metric_retention_days"`
+		LogQuotaBytes          int64           `json:"log_quota_bytes"`
+		LogMaintenanceSeconds  int             `json:"log_maintenance_interval_seconds"`
+		SecretsConfigured      bool            `json:"secrets_configured"`
+		AdminToken             string          `json:"admin_token"`
+		PendingRestart         bool            `json:"pending_restart"`
+		PendingSettings        runtimeSettings `json:"pending_settings"`
+		SettingsSource         string          `json:"settings_source"`
 	}
 	if err = json.Unmarshal(payload, &settings); err != nil {
 		t.Fatal(err)
@@ -694,8 +699,85 @@ func TestSettingsEndpointRequiresAuthenticationAndOmitsCredentials(t *testing.T)
 			t.Fatalf("settings response exposed credential field %q", key)
 		}
 	}
-	if response.StatusCode != http.StatusOK || settings.SchemaVersion != 1 || !settings.SecureCookie || settings.SessionLifetimeSeconds != 86400 || settings.GitRemoteConfigured || settings.LogRetentionDays != 17 || settings.MetricRetentionDays != 90 || settings.LogQuotaBytes != 2<<30 || settings.LogMaintenanceSeconds != 1800 || settings.SecretsConfigured || settings.AdminToken != "" {
+	if response.StatusCode != http.StatusOK || settings.SchemaVersion != 1 || !settings.SecureCookie || settings.SessionLifetimeSeconds != 86400 || settings.GitRemoteConfigured || settings.LogRetentionDays != 17 || settings.MetricRetentionDays != 90 || settings.LogQuotaBytes != 2<<30 || settings.LogMaintenanceSeconds != 1800 || settings.SecretsConfigured || settings.AdminToken != "" || settings.PendingRestart || settings.PendingSettings.LogRetentionDays != 17 {
 		t.Fatalf("unexpected or unsafe settings response: status=%d settings=%+v", response.StatusCode, settings)
+	}
+
+	update := func(body string) int {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodPut, server.URL+"/api/settings", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+admin)
+		request.Header.Set("Content-Type", "application/json")
+		result, requestErr := http.DefaultClient.Do(request)
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		defer result.Body.Close()
+		return result.StatusCode
+	}
+	shorter := `{"schema_version":1,"log_retention_days":5,"metric_retention_days":30,"log_quota_bytes":3221225472,"log_maintenance_interval_seconds":600}`
+	unauthorizedUpdate, _ := http.NewRequest(http.MethodPut, server.URL+"/api/settings", strings.NewReader(shorter))
+	unauthorizedResponse, err := http.DefaultClient.Do(unauthorizedUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorizedResponse.Body.Close()
+	if unauthorizedResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated settings update status = %d", unauthorizedResponse.StatusCode)
+	}
+	if status := update(shorter); status != http.StatusConflict {
+		t.Fatalf("unconfirmed retention decrease status = %d", status)
+	}
+	shorter = strings.TrimSuffix(shorter, "}") + `,"confirm_retention_decrease":true}`
+	if status := update(shorter); status != http.StatusNoContent {
+		t.Fatalf("confirmed settings update status = %d", status)
+	}
+	if err = app.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	app, err = New(dataDir, admin, true, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	server = httptest.NewServer(app.Handler())
+	defer server.Close()
+	request, _ = http.NewRequest(http.MethodGet, server.URL+"/api/settings", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if err = json.NewDecoder(response.Body).Decode(&settings); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || settings.LogRetentionDays != 5 || settings.MetricRetentionDays != 30 || settings.LogQuotaBytes != 3<<30 || settings.LogMaintenanceSeconds != 600 || settings.PendingRestart || settings.PendingSettings.LogRetentionDays != 5 || settings.SettingsSource != "saved configuration" {
+		t.Fatalf("saved settings were not applied after restart: status=%d settings=%+v", response.StatusCode, settings)
+	}
+	reset, _ := http.NewRequest(http.MethodDelete, server.URL+"/api/settings?confirm_retention_decrease=true", nil)
+	reset.Header.Set("Authorization", "Bearer "+admin)
+	resetResponse, err := http.DefaultClient.Do(reset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetResponse.Body.Close()
+	if resetResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("settings reset status = %d", resetResponse.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodGet, server.URL+"/api/settings", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if err = json.NewDecoder(response.Body).Decode(&settings); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.PendingRestart || settings.PendingSettings.LogRetentionDays != 17 || settings.PendingSettings.MetricRetentionDays != 90 || settings.SettingsSource != "environment on next start" {
+		t.Fatalf("environment settings were not staged after reset: %+v", settings)
 	}
 }
 

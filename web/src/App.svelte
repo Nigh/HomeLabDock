@@ -17,7 +17,8 @@
   type ObservedService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
   type ObservedConnection = { id: string; protocol: 'tcp' | 'udp'; local_address: string; local_port: number; remote_address?: string; remote_port?: number; state: string; count: number };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
-  type SettingsStatus = { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_branch: string; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number; secrets_configured: boolean; secrets_status_unavailable?: boolean };
+  type RuntimeSettings = { schema_version: number; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number };
+  type SettingsStatus = RuntimeSettings & { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_branch: string; secrets_configured: boolean; secrets_status_unavailable?: boolean; pending_restart: boolean; pending_settings: RuntimeSettings; settings_source: string };
   type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
@@ -64,7 +65,10 @@
   let gitMessage = $state('');
   let settingsStatus = $state<SettingsStatus | null>(null);
   let settingsLoading = $state(false);
+  let settingsSaving = $state(false);
   let settingsError = $state('');
+  let settingsMessage = $state('');
+  let settingsDraft = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
   let observedServices = $state<ObservedService[]>([]);
   let observedConnections = $state<ObservedConnection[]>([]);
   let networkTruncated = $state(false);
@@ -134,12 +138,46 @@
     settingsError = '';
     try {
       const response = await fetch('/api/settings');
+      if (response.status === 401) { authenticated = false; return; }
       if (!response.ok) throw new Error('Server settings are unavailable.');
       settingsStatus = await response.json();
+      const pending = settingsStatus?.pending_settings;
+      if (pending) settingsDraft = { logRetentionDays: pending.log_retention_days, metricRetentionDays: pending.metric_retention_days, logQuotaMiB: Math.round(pending.log_quota_bytes / 1024 ** 2), logMaintenanceMinutes: Math.round(pending.log_maintenance_interval_seconds / 60) };
     } catch (cause) {
       settingsError = cause instanceof Error ? cause.message : 'Server settings are unavailable.';
       settingsStatus = null;
     } finally { settingsLoading = false; }
+  }
+
+  async function saveSettings(event: SubmitEvent) {
+    event.preventDefault();
+    if (!settingsStatus) return;
+    const decreasesRetention = settingsDraft.logRetentionDays < settingsStatus.log_retention_days || settingsDraft.metricRetentionDays < settingsStatus.metric_retention_days;
+    if (decreasesRetention && !window.confirm('Shorter retention deletes older stored data after restart. Save this change?')) return;
+    settingsSaving = true;
+    settingsError = '';
+    settingsMessage = '';
+    try {
+      const response = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema_version: 1, log_retention_days: settingsDraft.logRetentionDays, metric_retention_days: settingsDraft.metricRetentionDays, log_quota_bytes: Math.round(settingsDraft.logQuotaMiB * 1024 ** 2), log_maintenance_interval_seconds: settingsDraft.logMaintenanceMinutes * 60, confirm_retention_decrease: decreasesRetention }) });
+      if (!response.ok) throw new Error(await response.text() || 'Settings could not be saved.');
+      settingsMessage = 'Saved for the next Server start.';
+      await loadSettings();
+    } catch (cause) { settingsError = cause instanceof Error ? cause.message : 'Settings could not be saved.'; }
+    finally { settingsSaving = false; }
+  }
+
+  async function resetSettings() {
+    if (!window.confirm('Remove the saved Server policy? Environment values will apply after restart and may shorten retention.')) return;
+    settingsSaving = true;
+    settingsError = '';
+    settingsMessage = '';
+    try {
+      const response = await fetch('/api/settings?confirm_retention_decrease=true', { method: 'DELETE' });
+      if (!response.ok) throw new Error(await response.text() || 'Saved settings could not be removed.');
+      settingsMessage = 'Saved values cleared; environment values will apply after restart.';
+      await loadSettings();
+    } catch (cause) { settingsError = cause instanceof Error ? cause.message : 'Saved settings could not be removed.'; }
+    finally { settingsSaving = false; }
   }
 
   async function loadHealthChecks() {
@@ -699,8 +737,17 @@
               </section>
 
               <section class="settings-group" aria-labelledby="settings-storage">
-                <header><div><h2 id="settings-storage">Storage policy</h2><p>Effective limits for this Server process. Values are configured through its environment and take effect on restart.</p></div></header>
+                <header><div><h2 id="settings-storage">Storage policy</h2><p>Current values apply to this process. Saved changes take effect after restarting the Server.</p></div><span class:settings-state={!settingsStatus.pending_restart} class:settings-warning={settingsStatus.pending_restart}>{settingsStatus.pending_restart ? 'Restart required' : 'Effective'}</span></header>
                 <dl><div><dt>Log retention</dt><dd>{settingsStatus.log_retention_days} days</dd></div><div><dt>Metric retention</dt><dd>{settingsStatus.metric_retention_days} days</dd></div><div><dt>Log disk quota</dt><dd>{(settingsStatus.log_quota_bytes / 1024 ** 3).toFixed(1)} GiB</dd></div><div><dt>Log maintenance</dt><dd>{settingsStatus.log_maintenance_interval_seconds >= 3600 ? `${settingsStatus.log_maintenance_interval_seconds / 3600} ${settingsStatus.log_maintenance_interval_seconds === 3600 ? 'hour' : 'hours'}` : `${Math.round(settingsStatus.log_maintenance_interval_seconds / 60)} minutes`}</dd></div></dl>
+                <form class="settings-form" onsubmit={saveSettings}>
+                  <label>Log retention, days<input type="number" min="1" max="3650" step="1" bind:value={settingsDraft.logRetentionDays} required /></label>
+                  <label>Metric retention, days<input type="number" min="1" max="3650" step="1" bind:value={settingsDraft.metricRetentionDays} required /></label>
+                  <label>Log quota, MiB<input type="number" min="1" max="1073741824" step="1" bind:value={settingsDraft.logQuotaMiB} required /></label>
+                  <label>Maintenance interval, minutes<input type="number" min="1" max="1440" step="1" bind:value={settingsDraft.logMaintenanceMinutes} required /></label>
+                  <p class="settings-form-note">Lowering retention removes older data after restart. Lowering quota never deletes existing logs, but may pause new uploads until usage falls below the new limit.</p>
+                  <div class="settings-actions"><button class="primary-button" type="submit" disabled={settingsSaving || settingsLoading}>{settingsSaving ? 'Saving…' : 'Save for next restart'}</button>{#if settingsStatus.settings_source !== 'environment'}<button class="text-button" type="button" onclick={() => void resetSettings()} disabled={settingsSaving}>Use environment values</button>{/if}</div>
+                  {#if settingsMessage}<p class="settings-feedback" role="status">{settingsMessage}</p>{/if}{#if settingsError}<p class="settings-feedback settings-feedback-error" role="alert">{settingsError}</p>{/if}
+                </form>
                 <div class="settings-actions"><button class="text-button" onclick={() => view = 'logs'}>Review collected logs</button><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Configure health checks in inventory</button></div>
               </section>
 

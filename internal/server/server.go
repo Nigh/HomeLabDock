@@ -44,6 +44,12 @@ type Server struct {
 	logQuotaBytes        int64
 	logRetention         time.Duration
 	metricRetention      time.Duration
+	settingsPath         string
+	settingsMu           sync.RWMutex
+	environmentSettings  runtimeSettings
+	activeSettings       runtimeSettings
+	pendingSettings      runtimeSettings
+	settingsSource       string
 	hub                  *hub.Hub
 	workspace            *inventory.Workspace
 	workspacePath        string
@@ -75,6 +81,9 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "config"), 0700); err != nil {
+		return nil, err
+	}
 	dbPath := filepath.Join(dataDir, "HomeLabDock.db")
 	logQuota := int64(10 << 30)
 	if configured := os.Getenv("HOMELABDOCK_LOG_QUOTA_BYTES"); configured != "" {
@@ -96,6 +105,23 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	environmentSettings := runtimeSettings{SchemaVersion: 1, LogRetentionDays: int(logRetention.Hours() / 24), MetricRetentionDays: int(metricRetention.Hours() / 24), LogQuotaBytes: logQuota, LogMaintenanceSecs: int(logMaintenanceEvery.Seconds())}
+	if err = environmentSettings.validate(); err != nil {
+		return nil, fmt.Errorf("invalid effective server settings: %w", err)
+	}
+	activeSettings := environmentSettings
+	settingsPath := settingsFilePath(dataDir)
+	settingsSource := "environment"
+	if saved, exists, loadErr := loadRuntimeSettings(settingsPath); loadErr != nil {
+		return nil, fmt.Errorf("load saved server settings: %w", loadErr)
+	} else if exists {
+		activeSettings = saved
+		logRetention = time.Duration(saved.LogRetentionDays) * 24 * time.Hour
+		metricRetention = time.Duration(saved.MetricRetentionDays) * 24 * time.Hour
+		logQuota = saved.LogQuotaBytes
+		logMaintenanceEvery = settingsMaintenanceDuration(saved.LogMaintenanceSecs)
+		settingsSource = "saved configuration"
+	}
 	store, err := storage.OpenWithRetention(dbPath, logQuota, logRetention, metricRetention)
 	if err != nil {
 		return nil, err
@@ -114,7 +140,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
+	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -171,6 +197,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("GET /api/settings", s.settings)
+	mux.HandleFunc("PUT /api/settings", s.updateSettings)
+	mux.HandleFunc("DELETE /api/settings", s.resetSettings)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
@@ -212,21 +240,28 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secretStatus, secretErr := secrets.Inspect(s.dataDir, s.workspacePath)
+	s.settingsMu.RLock()
+	pending := s.pendingSettings
+	source := s.settingsSource
+	s.settingsMu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		SchemaVersion            int    `json:"schema_version"`
-		SecureCookie             bool   `json:"secure_cookie"`
-		SessionLifetimeSeconds   int    `json:"session_lifetime_seconds"`
-		WorkspacePath            string `json:"workspace_path"`
-		GitRemoteConfigured      bool   `json:"git_remote_configured"`
-		GitBranch                string `json:"git_branch"`
-		LogRetentionDays         int    `json:"log_retention_days"`
-		MetricRetentionDays      int    `json:"metric_retention_days"`
-		LogQuotaBytes            int64  `json:"log_quota_bytes"`
-		LogMaintenanceSeconds    int    `json:"log_maintenance_interval_seconds"`
-		SecretsConfigured        bool   `json:"secrets_configured"`
-		SecretsStatusUnavailable bool   `json:"secrets_status_unavailable,omitempty"`
-	}{SchemaVersion: 1, SecureCookie: s.secureCookie, SessionLifetimeSeconds: 86400, WorkspacePath: s.workspacePath, GitRemoteConfigured: gitStatus.Remote != "", GitBranch: gitStatus.Branch, LogRetentionDays: int(s.logRetention.Hours() / 24), MetricRetentionDays: int(s.metricRetention.Hours() / 24), LogQuotaBytes: s.logQuotaBytes, LogMaintenanceSeconds: int(s.logMaintenanceEvery.Seconds()), SecretsConfigured: secretErr == nil && secretStatus.Configured, SecretsStatusUnavailable: secretErr != nil})
+		SchemaVersion            int             `json:"schema_version"`
+		SecureCookie             bool            `json:"secure_cookie"`
+		SessionLifetimeSeconds   int             `json:"session_lifetime_seconds"`
+		WorkspacePath            string          `json:"workspace_path"`
+		GitRemoteConfigured      bool            `json:"git_remote_configured"`
+		GitBranch                string          `json:"git_branch"`
+		LogRetentionDays         int             `json:"log_retention_days"`
+		MetricRetentionDays      int             `json:"metric_retention_days"`
+		LogQuotaBytes            int64           `json:"log_quota_bytes"`
+		LogMaintenanceSeconds    int             `json:"log_maintenance_interval_seconds"`
+		SecretsConfigured        bool            `json:"secrets_configured"`
+		SecretsStatusUnavailable bool            `json:"secrets_status_unavailable,omitempty"`
+		PendingRestart           bool            `json:"pending_restart"`
+		PendingSettings          runtimeSettings `json:"pending_settings"`
+		SettingsSource           string          `json:"settings_source"`
+	}{SchemaVersion: 1, SecureCookie: s.secureCookie, SessionLifetimeSeconds: 86400, WorkspacePath: s.workspacePath, GitRemoteConfigured: gitStatus.Remote != "", GitBranch: gitStatus.Branch, LogRetentionDays: int(s.logRetention.Hours() / 24), MetricRetentionDays: int(s.metricRetention.Hours() / 24), LogQuotaBytes: s.logQuotaBytes, LogMaintenanceSeconds: int(s.logMaintenanceEvery.Seconds()), SecretsConfigured: secretErr == nil && secretStatus.Configured, SecretsStatusUnavailable: secretErr != nil, PendingRestart: !pending.same(s.activeSettings), PendingSettings: pending, SettingsSource: source})
 }
 
 func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
