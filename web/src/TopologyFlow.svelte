@@ -4,6 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
+  import { dependencyLayers } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
@@ -99,6 +100,7 @@
       if (model.client) hostNodes.set(model.client.id, model.key);
     }
     const serviceNodes = new Map(services.map((service) => [service.id, `service:${service.id}`]));
+    const visibleExternal = showDeclared ? services.filter((service) => service.external && matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`)) : [];
     const graphNodes: GraphNode[] = [];
     const graphEdges: Edge[] = [];
     let candidateCount = 0;
@@ -131,15 +133,69 @@
       rowY[i] = y;
       y += rowHeights[i] + 38;
     }
-    for (const [index, model] of hostModels.entries()) {
-      const row = Math.floor(index / columns);
+    const layoutNodeIDs = [...hostModels.map((model) => model.key), ...visibleExternal.map((service) => `service:${service.id}`)];
+    const layoutRefs = new Map(hostNodes);
+    for (const service of services) {
+      if (service.external && visibleExternal.some((item) => item.id === service.id)) layoutRefs.set(service.id, `service:${service.id}`);
+      else if (service.host_id && hostNodes.has(service.host_id)) layoutRefs.set(service.id, hostNodes.get(service.host_id)!);
+    }
+    const layoutLinks: Array<[string, string]> = [];
+    if (showDeclared) {
+      for (const connection of connections) {
+        const source = layoutRefs.get(connection.source), target = layoutRefs.get(connection.destination);
+        if (source && target && source !== target) layoutLinks.push([source, target]);
+      }
+      for (const service of services) {
+        const dependent = layoutRefs.get(service.id);
+        if (!dependent) continue;
+        for (const dependency of service.depends_on ?? []) {
+          const upstream = layoutRefs.get(dependency);
+          if (upstream && upstream !== dependent) layoutLinks.push([upstream, dependent]);
+        }
+      }
+    }
+    const ranks = dependencyLayers(layoutNodeIDs, layoutLinks);
+    const layered = layoutLinks.length > 0;
+    const hostPositions = new Map<string, { x: number; y: number }>();
+    const externalPositions = new Map<string, { x: number; y: number }>();
+    if (layered) {
+      const byLayer = new Map<number, string[]>();
+      for (const id of layoutNodeIDs) {
+        const rank = ranks.get(id) ?? 0;
+        byLayer.set(rank, [...(byLayer.get(rank) ?? []), id]);
+      }
+      for (const [rank, ids] of byLayer) {
+        let y = 28;
+        for (const id of ids) {
+          const model = hostModels.find((item) => item.key === id);
+          const external = visibleExternal.find((service) => `service:${service.id}` === id);
+          const position = { x: 340 + rank * 360, y };
+          if (model) {
+            hostPositions.set(id, position);
+            const collapsed = collapsedHosts.includes(id);
+            const itemCount = collapsed ? 0 : childServices.get(id)?.length ?? 0;
+            y += (collapsed ? 58 : Math.max(82, 80 + itemCount * 54)) + 38;
+          } else if (external) {
+            externalPositions.set(external.id, position);
+            y += 54 + 38;
+          }
+        }
+      }
+    } else {
+      for (const [index, model] of hostModels.entries()) {
+        const row = Math.floor(index / columns);
+        hostPositions.set(model.key, { x: 340 + (index % columns) * 340, y: rowY[row] });
+      }
+      for (const [index, service] of visibleExternal.entries()) externalPositions.set(service.id, { x: 1400, y: 28 + index * 88 });
+    }
+    for (const model of hostModels) {
       const items = childServices.get(model.key) ?? [];
       const collapsed = collapsedHosts.includes(model.key);
       const visibleItems = collapsed ? [] : items;
       const connected = model.client?.connected ?? false;
       const seen = model.client?.last_seen ? Date.now() - new Date(model.client.last_seen).getTime() : Infinity;
       const hostStatus = connected ? 'online' : seen > 90_000 ? 'stale' : 'unknown';
-      graphNodes.push({ id: model.key, type: 'infra', position: { x: 340 + (index % columns) * 340, y: rowY[row] }, width: 292, height: collapsed ? 58 : Math.max(82, 80 + visibleItems.length * 54), zIndex: 0, data: { kind: 'host', refID: model.host?.id ?? model.client?.id ?? model.key, name: model.name, subtitle: `${model.host?.location || model.host?.hostname || (model.host ? 'Declared host' : 'Discovered Client')}`, status: hostStatus, count: items.length, collapsed, toggle: () => toggleHost(model.key) } });
+      graphNodes.push({ id: model.key, type: 'infra', position: hostPositions.get(model.key) ?? { x: 340, y: 28 }, width: 292, height: collapsed ? 58 : Math.max(82, 80 + visibleItems.length * 54), zIndex: 0, data: { kind: 'host', refID: model.host?.id ?? model.client?.id ?? model.key, name: model.name, subtitle: `${model.host?.location || model.host?.hostname || (model.host ? 'Declared host' : 'Discovered Client')}`, status: hostStatus, count: items.length, collapsed, toggle: () => toggleHost(model.key) } });
       for (const [serviceIndex, item] of visibleItems.entries()) {
         if (item.service) {
           const service = item.service;
@@ -151,11 +207,10 @@
         }
       }
     }
-    const visibleExternal = showDeclared ? services.filter((service) => service.external && matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`)) : [];
-    for (const [index, service] of visibleExternal.entries()) {
-      graphNodes.push({ id: `service:${service.id}`, type: 'infra', position: { x: 1400, y: 28 + index * 88 }, width: 270, height: 54, data: { kind: 'external', refID: service.id, name: service.name, subtitle: `External · ${service.type}`, status: serviceHealth(service, health) } });
+    for (const service of visibleExternal) {
+      graphNodes.push({ id: `service:${service.id}`, type: 'infra', position: externalPositions.get(service.id) ?? { x: 1400, y: 28 }, width: 270, height: 54, data: { kind: 'external', refID: service.id, name: service.name, subtitle: `External · ${service.type}`, status: serviceHealth(service, health) } });
     }
-    graphNodes.unshift({ id: 'server:homelabdock', type: 'infra', position: { x: 26, y: rowY[0] ?? 28 }, width: 260, height: 58, data: { kind: 'server', refID: 'homelabdock-server', name: 'HomeLabDock Server', subtitle: 'Control plane', status: 'online' } });
+    graphNodes.unshift({ id: 'server:homelabdock', type: 'infra', position: { x: 26, y: 28 }, width: 260, height: 58, data: { kind: 'server', refID: 'homelabdock-server', name: 'HomeLabDock Server', subtitle: 'Control plane', status: 'online' } });
     const refNode = (id: string) => hostNodes.get(id) ?? serviceNodes.get(id);
     if (showDeclared) {
       const edgeKeys = new Set<string>();
