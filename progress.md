@@ -14,7 +14,7 @@
 - Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
 - Configured log-file collection from the Client: starts at EOF, tracks durable byte cursors, batches logs over authenticated HTTPS, caps the local offline queue at 8 MiB, deduplicates by stable source offset/content, and reports dropped records.
 - Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, configurable 1–3650 day retention (30 by default) and configurable 10 GiB default disk quota. Closed segments are compacted into Zstandard frames with per-record random-access offsets; hourly maintenance expires unreferenced segment files. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
-- The Logs view exports the currently filtered page as JSONL; records retain the same structured fields returned by the authenticated query.
+- The authenticated Logs view and `/api/logs/export` stream all matching JSONL records for a selected host, service, text query, and time range using bounded batches. Download does not build the full result in browser memory.
 - Declared inventory editor and separate declared service/connection inventory display.
 - Optional Docker Engine API discovery for running/exited containers and Compose project membership, with stable candidate IDs, image/state/health/port observations, authenticated upload, SQLite latest-snapshot storage, and host detail UI. It never mutates declared inventory.
 - Optional declared HTTP, HTTPS, and TCP service health checks run from the service's managed host Client, with bounded timeout/count, authenticated result ingestion, SQLite latest state, stale-aware status, and UI labels. These probe results do not imply the host or its management tunnel is down.
@@ -27,7 +27,7 @@
 
 - Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
 - Historical metric downsampling, PM2/systemd/FRP discovery, host metadata and full service/connection topology.
-- Docker stdout, PM2, systemd journal collectors; streaming log live tail, arbitrary-range export; configurable log maintenance cadence (currently hourly).
+- Docker stdout, PM2, systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
 - Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 

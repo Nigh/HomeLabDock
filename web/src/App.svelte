@@ -38,6 +38,8 @@
   let logsLoading = $state(false);
   let logQuery = $state('');
   let logHost = $state('');
+  let logService = $state('');
+  let logRange = $state<'1h' | '24h' | '7d' | '30d'>('1h');
   let logOffset = $state(0);
   let inventoryFiles = $state<InventoryFiles>({ 'hosts.yaml': '', 'services.yaml': '', 'connections.yaml': '' });
   let inventoryHosts = $state<DeclaredHost[]>([]);
@@ -205,8 +207,10 @@
   async function loadLogs(offset = logOffset) {
     logsLoading = true;
     try {
-      const params = new URLSearchParams({ limit: '100', offset: String(offset), since: new Date(Date.now() - 60 * 60 * 1000).toISOString() });
+      const until = new Date();
+      const params = new URLSearchParams({ limit: '100', offset: String(offset), since: new Date(until.getTime() - logRangeMs()).toISOString(), until: until.toISOString() });
       if (logHost) params.set('host', logHost);
+      if (logService.trim()) params.set('service', logService.trim());
       if (logQuery.trim()) params.set('q', logQuery.trim());
       const response = await fetch(`/api/logs?${params}`);
       if (!response.ok) throw new Error('Could not load logs.');
@@ -220,15 +224,20 @@
     }
   }
 
-  function exportLogPage() {
-    if (!logs.length) return;
-    const content = logs.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
-    const url = URL.createObjectURL(new Blob([content], { type: 'application/x-ndjson' }));
+  function logRangeMs() {
+    return ({ '1h': 60 * 60_000, '24h': 24 * 60 * 60_000, '7d': 7 * 24 * 60 * 60_000, '30d': 30 * 24 * 60 * 60_000 })[logRange];
+  }
+
+  function exportLogs() {
+    const until = new Date();
+    const params = new URLSearchParams({ since: new Date(until.getTime() - logRangeMs()).toISOString(), until: until.toISOString() });
+    if (logHost) params.set('host', logHost);
+    if (logService.trim()) params.set('service', logService.trim());
+    if (logQuery.trim()) params.set('q', logQuery.trim());
     const link = document.createElement('a');
-    link.href = url;
+    link.href = `/api/logs/export?${params}`;
     link.download = `homelabdock-logs-${new Date().toISOString().replaceAll(':', '-')}.jsonl`;
     link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   async function loadGitStatus() {
@@ -514,7 +523,7 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Filter collected records and export matching history.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
           <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : view === 'operations' ? void loadOperations(false) : void refresh()} disabled={loading || logsLoading || gitLoading || operationsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
@@ -535,10 +544,12 @@
         {#if view === 'logs'}
           <form class="logs-toolbar" onsubmit={(event) => { event.preventDefault(); logOffset = 0; void loadLogs(0); }}>
             <label><span>Host</span><select bind:value={logHost}><option value="">All hosts</option>{#each nodes as node}<option value={node.name}>{node.name}</option>{/each}</select></label>
+            <label><span>Service</span><input bind:value={logService} placeholder="All services" /></label>
             <label class="logs-search"><span>Text search</span><input bind:value={logQuery} placeholder="Search message or source" /></label>
+            <label><span>Range</span><select bind:value={logRange} onchange={() => { logOffset = 0; void loadLogs(0); }}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></label>
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
-            <button class="refresh-button" type="button" onclick={exportLogPage} disabled={!logs.length}>Export page</button>
-            <span class="logs-range">Last hour · up to 100 records</span>
+            <button class="refresh-button" type="button" onclick={exportLogs}>Export matching logs</button>
+            <span class="logs-range">{logRange === '1h' ? 'Last hour' : `Last ${logRange}`} · 100 per page</span>
           </form>
         {:else if view !== 'inventory' && view !== 'operations' && view !== 'git'}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">

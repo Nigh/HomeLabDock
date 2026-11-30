@@ -105,6 +105,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 			return nil, err
 		}
 	}
+	if err = normalizeLogTimestampKeys(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("normalize log timestamps: %w", err)
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -129,6 +133,68 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		return nil, err
 	}
 	return &Store{db: db, logDir: logDir, logQuota: logQuota, logRetention: logRetention, metricRetention: metricRetention}, nil
+}
+
+func normalizeLogTimestampKeys(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=7`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	var cursor int64
+	for {
+		rows, err := db.Query(`SELECT rowid,collected_at FROM log_records WHERE rowid>? ORDER BY rowid LIMIT 500`, cursor)
+		if err != nil {
+			return err
+		}
+		type timestampRow struct {
+			rowid int64
+			value string
+		}
+		batch := make([]timestampRow, 0, 500)
+		for rows.Next() {
+			var record timestampRow
+			if err = rows.Scan(&record.rowid, &record.value); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, record)
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err = rows.Close(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		for _, record := range batch {
+			parsed, parseErr := time.Parse(time.RFC3339Nano, record.value)
+			if parseErr != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("invalid indexed timestamp at row %d: %w", record.rowid, parseErr)
+			}
+			if _, err = tx.Exec(`UPDATE log_records SET collected_at=? WHERE rowid=?`, logTimeKey(parsed), record.rowid); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			cursor = record.rowid
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES(7)`)
+	return err
+}
+
+func logTimeKey(at time.Time) string {
+	return at.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -398,7 +464,7 @@ func (s *Store) AddLogs(node Node, records []logs.Record) error {
 			if _, err = f.Write(line); err != nil {
 				break
 			}
-			if _, err = tx.Exec(`INSERT INTO log_records(node_id,record_id,collected_at,service,source,severity,segment,offset,length) VALUES(?,?,?,?,?,?,?,?,?)`, node.ID, entry.ID, entry.Timestamp.UTC().Format(time.RFC3339Nano), entry.Service, entry.Source, entry.Severity, day+".jsonl", position, len(line)); err != nil {
+			if _, err = tx.Exec(`INSERT INTO log_records(node_id,record_id,collected_at,service,source,severity,segment,offset,length) VALUES(?,?,?,?,?,?,?,?,?)`, node.ID, entry.ID, logTimeKey(entry.Timestamp), entry.Service, entry.Source, entry.Severity, day+".jsonl", position, len(line)); err != nil {
 				break
 			}
 			position += int64(len(line))
@@ -440,6 +506,10 @@ func dirSize(dir string) (int64, error) {
 }
 
 func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limit, offset int) ([]logs.Entry, error) {
+	return s.QueryLogsBetween(nodeName, service, query, since, time.Time{}, limit, offset)
+}
+
+func (s *Store) QueryLogsBetween(nodeName, service, query string, since, until time.Time, limit, offset int) ([]logs.Entry, error) {
 	s.logsMu.RLock()
 	defer s.logsMu.RUnlock()
 	if limit < 1 || limit > 500 {
@@ -448,7 +518,14 @@ func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limi
 	if offset < 0 || offset > 100000 {
 		return nil, errors.New("invalid log offset")
 	}
-	rows, err := s.db.Query(`SELECT l.segment,l.offset,l.length FROM log_records l JOIN nodes n ON n.id=l.node_id WHERE (?='' OR n.name=?) AND (?='' OR l.service=?) AND (?='' OR l.collected_at>=?) ORDER BY l.collected_at DESC`, nodeName, nodeName, service, service, since.UTC().Format(time.RFC3339Nano), since.UTC().Format(time.RFC3339Nano))
+	sinceAt, untilAt := "", ""
+	if !since.IsZero() {
+		sinceAt = logTimeKey(since)
+	}
+	if !until.IsZero() {
+		untilAt = logTimeKey(until)
+	}
+	rows, err := s.db.Query(`SELECT l.segment,l.offset,l.length FROM log_records l JOIN nodes n ON n.id=l.node_id WHERE (?='' OR n.name=?) AND (?='' OR l.service=?) AND (?='' OR l.collected_at>=?) AND (?='' OR l.collected_at<=?) ORDER BY l.collected_at DESC,l.node_id,l.record_id`, nodeName, nodeName, service, service, sinceAt, sinceAt, untilAt, untilAt)
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +561,93 @@ func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limi
 	return out, rows.Err()
 }
 
+func (s *Store) StreamLogs(nodeName, service, query string, since, until time.Time, write func(logs.Entry) error) error {
+	if write == nil {
+		return errors.New("log export writer is required")
+	}
+	sinceAt, untilAt := "", ""
+	if !since.IsZero() {
+		sinceAt = logTimeKey(since)
+	}
+	if !until.IsZero() {
+		untilAt = logTimeKey(until)
+	}
+	needle := strings.ToLower(query)
+	var cursor logCursor
+	for {
+		entries, next, count, err := s.streamLogBatch(nodeName, service, needle, sinceAt, untilAt, cursor)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err = write(entry); err != nil {
+				return err
+			}
+		}
+		if count < 500 {
+			return nil
+		}
+		cursor = next
+	}
+}
+
+type logCursor struct {
+	collectedAt string
+	nodeID      string
+	recordID    string
+}
+
+func (s *Store) streamLogBatch(nodeName, service, query, since, until string, cursor logCursor) ([]logs.Entry, logCursor, int, error) {
+	s.logsMu.RLock()
+	defer s.logsMu.RUnlock()
+	rows, err := s.db.Query(`SELECT l.node_id,l.record_id,l.collected_at,l.segment,l.offset,l.length FROM log_records l JOIN nodes n ON n.id=l.node_id WHERE (?='' OR n.name=?) AND (?='' OR l.service=?) AND (?='' OR l.collected_at>=?) AND (?='' OR l.collected_at<=?) AND (?='' OR l.collected_at<? OR (l.collected_at=? AND (l.node_id>? OR (l.node_id=? AND l.record_id>?)))) ORDER BY l.collected_at DESC,l.node_id,l.record_id LIMIT 500`, nodeName, nodeName, service, service, since, since, until, until, cursor.collectedAt, cursor.collectedAt, cursor.collectedAt, cursor.nodeID, cursor.nodeID, cursor.recordID)
+	if err != nil {
+		return nil, cursor, 0, err
+	}
+	type row struct {
+		nodeID, recordID, collectedAt, segment string
+		offset, length                         int64
+	}
+	var records []row
+	for rows.Next() {
+		var record row
+		if err = rows.Scan(&record.nodeID, &record.recordID, &record.collectedAt, &record.segment, &record.offset, &record.length); err != nil {
+			rows.Close()
+			return nil, cursor, 0, err
+		}
+		records = append(records, record)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, cursor, 0, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, cursor, 0, err
+	}
+	if len(records) == 0 {
+		return nil, cursor, 0, nil
+	}
+	next := cursor
+	for _, record := range records {
+		next = logCursor{collectedAt: record.collectedAt, nodeID: record.nodeID, recordID: record.recordID}
+	}
+	entries := make([]logs.Entry, 0, len(records))
+	for _, record := range records {
+		line, readErr := s.readLogLine(record.segment, record.offset, record.length)
+		if readErr != nil {
+			return nil, cursor, 0, readErr
+		}
+		var entry logs.Entry
+		if err = json.Unmarshal(line, &entry); err != nil {
+			return nil, cursor, 0, err
+		}
+		if query == "" || strings.Contains(strings.ToLower(entry.Message), query) || strings.Contains(strings.ToLower(entry.Source), query) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, next, len(records), nil
+}
+
 func (s *Store) readLogLine(segment string, position, length int64) ([]byte, error) {
 	if length < 1 || length > 2<<20 || position < 0 {
 		return nil, errors.New("invalid log segment index")
@@ -516,7 +680,7 @@ func (s *Store) readLogLine(segment string, position, length int64) ([]byte, err
 }
 
 func (s *Store) expireLogs(before time.Time) error {
-	if _, err := s.db.Exec(`DELETE FROM log_records WHERE collected_at < ?`, before.UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM log_records WHERE collected_at < ?`, logTimeKey(before)); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(s.logDir)

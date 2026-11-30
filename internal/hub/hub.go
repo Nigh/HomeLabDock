@@ -194,6 +194,14 @@ func (h *Hub) QueryLogs(nodeName, service, query string, since time.Time, limit,
 	return h.store.QueryLogs(nodeName, service, query, since, limit, offset)
 }
 
+func (h *Hub) QueryLogsBetween(nodeName, service, query string, since, until time.Time, limit, offset int) ([]logs.Entry, error) {
+	return h.store.QueryLogsBetween(nodeName, service, query, since, until, limit, offset)
+}
+
+func (h *Hub) StreamLogs(nodeName, service, query string, since, until time.Time, write func(logs.Entry) error) error {
+	return h.store.StreamLogs(nodeName, service, query, since, until, write)
+}
+
 func (h *Hub) MaintainLogs() error { return h.store.MaintainLogs() }
 
 func (h *Hub) CreateEnrollment(name string) (string, error) { return h.store.CreateEnrollment(name) }

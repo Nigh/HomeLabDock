@@ -229,7 +229,7 @@ func TestLogRetentionRemovesExpiredCompressedSegments(t *testing.T) {
 	if err = s.db.QueryRow(`SELECT segment FROM log_records WHERE record_id='expire-me'`).Scan(&segment); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.db.Exec(`UPDATE log_records SET collected_at=? WHERE record_id='expire-me'`, time.Now().UTC().Add(-31*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+	if _, err = s.db.Exec(`UPDATE log_records SET collected_at=? WHERE record_id='expire-me'`, logTimeKey(time.Now().UTC().Add(-31*24*time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.MaintainLogs(); err != nil {
@@ -334,5 +334,95 @@ func TestConfiguredMetricAndLogRetention(t *testing.T) {
 	var count int
 	if err = s.db.QueryRow(`SELECT count(*) FROM metrics WHERE node_id=?`, node.ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("metric older than configured retention was kept: count=%d err=%v", count, err)
+	}
+}
+
+func TestStreamLogsPagesAndAppliesTimeServiceAndTextFilters(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("stream-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "stream-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Add(-25 * time.Hour).Truncate(time.Millisecond)
+	for batch := 0; batch < 5; batch++ {
+		records := make([]logs.Record, 0, 128)
+		for i := batch * 128; i < (batch+1)*128 && i < 520; i++ {
+			message := "skip"
+			if i%2 == 0 {
+				message = "find this"
+			}
+			records = append(records, logs.Record{ID: fmt.Sprintf("stream-%04d", i), Timestamp: start.Add(time.Duration(i) * time.Millisecond), Service: "api", Message: message})
+		}
+		if err = s.AddLogs(node, records); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.MaintainLogs(); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	err = s.StreamLogs(node.Name, "api", "find", start, start.Add(time.Second), func(entry logs.Entry) error {
+		ids = append(ids, entry.ID)
+		return nil
+	})
+	if err != nil || len(ids) != 260 {
+		t.Fatalf("streamed matching logs = %d, err=%v", len(ids), err)
+	}
+	if ids[0] != "stream-0518" || ids[len(ids)-1] != "stream-0000" {
+		t.Fatalf("stream order/cursor = first %q last %q", ids[0], ids[len(ids)-1])
+	}
+}
+
+func TestLogTimestampKeyMigrationNormalizesLegacyPrecision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.CreateEnrollment("timestamp-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "timestamp-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Truncate(time.Second)
+	records := []logs.Record{{ID: "whole-second", Timestamp: base, Message: "first"}, {ID: "fraction", Timestamp: base.Add(100 * time.Millisecond), Message: "second"}}
+	if err = s.AddLogs(node, records); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE log_records SET collected_at=? WHERE record_id='whole-second'`, base.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE log_records SET collected_at=? WHERE record_id='fraction'`, base.Add(100*time.Millisecond).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`DELETE FROM schema_migrations WHERE version=7`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	entries, err := s.QueryLogsBetween(node.Name, "", "", base, base.Add(time.Second), 10, 0)
+	if err != nil || len(entries) != 2 || entries[0].ID != "fraction" || entries[1].ID != "whole-second" {
+		t.Fatalf("legacy timestamps were not normalized for range ordering: %+v err=%v", entries, err)
+	}
+	var key string
+	if err = s.db.QueryRow(`SELECT collected_at FROM log_records WHERE record_id='whole-second'`).Scan(&key); err != nil || key != logTimeKey(base) {
+		t.Fatalf("normalized timestamp key = %q err=%v", key, err)
 	}
 }

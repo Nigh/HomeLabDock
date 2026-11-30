@@ -163,6 +163,34 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	if err = json.Unmarshal(identityBytes, &identity); err != nil {
 		t.Fatal(err)
 	}
+	logAt := time.Now().UTC()
+	logBatch, _ := json.Marshal(map[string]any{"records": []map[string]any{{"id": "integration-log", "timestamp": logAt, "service": "relay", "source": "test.log", "severity": "INFO", "message": "streamed export works"}}})
+	logUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/logs", strings.NewReader(string(logBatch)))
+	logUpload.Header.Set("Authorization", "Bearer "+identity.Token)
+	logUpload.Header.Set("Content-Type", "application/json")
+	logUploadResponse, err := http.DefaultClient.Do(logUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logUploadResponse.Body.Close()
+	if logUploadResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("log upload returned %d", logUploadResponse.StatusCode)
+	}
+	logExport, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/export?host=test-node&service=relay&since="+url.QueryEscape(logAt.Add(-time.Minute).Format(time.RFC3339))+"&until="+url.QueryEscape(logAt.Add(time.Minute).Format(time.RFC3339)), nil)
+	logExport.Header.Set("Authorization", "Bearer "+admin)
+	logExportResponse, err := http.DefaultClient.Do(logExport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exportedLog struct {
+		ID      string `json:"id"`
+		Message string `json:"message"`
+	}
+	if logExportResponse.StatusCode != http.StatusOK || !strings.Contains(logExportResponse.Header.Get("Content-Type"), "application/x-ndjson") || json.NewDecoder(logExportResponse.Body).Decode(&exportedLog) != nil || exportedLog.ID != "integration-log" || exportedLog.Message != "streamed export works" {
+		logExportResponse.Body.Close()
+		t.Fatalf("unexpected streaming log export: status=%d log=%+v", logExportResponse.StatusCode, exportedLog)
+	}
+	logExportResponse.Body.Close()
 	observedAt := time.Now().UTC()
 	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}}}})
 	upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(snapshot)))

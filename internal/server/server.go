@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
+	mux.HandleFunc("GET /api/logs/export", s.exportLogs)
 	mux.HandleFunc("GET /api/git/status", s.gitStatus)
 	mux.HandleFunc("POST /api/git/sync", s.triggerGitSync)
 	mux.HandleFunc("GET /api/inventory", s.getInventory)
@@ -740,16 +741,12 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var since time.Time
-	if value := r.URL.Query().Get("since"); value != "" {
-		parsed, err := time.Parse(time.RFC3339, value)
-		if err != nil {
-			http.Error(w, "invalid since timestamp", http.StatusBadRequest)
-			return
-		}
-		since = parsed
+	since, until, err := parseLogRange(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
-	entries, err := s.hub.QueryLogs(r.URL.Query().Get("host"), r.URL.Query().Get("service"), r.URL.Query().Get("q"), since, limit, offset)
+	entries, err := s.hub.QueryLogsBetween(r.URL.Query().Get("host"), r.URL.Query().Get("service"), r.URL.Query().Get("q"), since, until, limit, offset)
 	if err != nil {
 		http.Error(w, "logs unavailable", http.StatusInternalServerError)
 		return
@@ -759,6 +756,81 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 		Schema int          `json:"schema_version"`
 		Logs   []logs.Entry `json:"logs"`
 	}{1, entries})
+}
+
+func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	filters := r.URL.Query()
+	if len(filters.Get("host")) > 128 || len(filters.Get("service")) > 256 || len(filters.Get("q")) > 512 {
+		http.Error(w, "log filter is too long", http.StatusBadRequest)
+		return
+	}
+	since, until, err := parseLogRange(filters)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if until.IsZero() {
+		until = time.Now().UTC()
+	}
+	if !since.IsZero() && since.After(until) {
+		http.Error(w, "since must not be after until", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="homelabdock-logs.jsonl"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
+	}
+	written := 0
+	err = s.hub.StreamLogs(filters.Get("host"), filters.Get("service"), filters.Get("q"), since, until, func(entry logs.Entry) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		line, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		line = append(line, '\n')
+		if _, err = w.Write(line); err != nil {
+			return err
+		}
+		written++
+		if canFlush && written%100 == 0 {
+			flusher.Flush()
+		}
+		return nil
+	})
+	if err != nil && r.Context().Err() == nil {
+		s.log.Warn("log export stopped", "error", err)
+	}
+}
+
+func parseLogRange(values url.Values) (time.Time, time.Time, error) {
+	var since, until time.Time
+	for _, item := range []struct {
+		name   string
+		target *time.Time
+	}{{"since", &since}, {"until", &until}} {
+		if value := values.Get(item.name); value != "" {
+			parsed, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				return since, until, fmt.Errorf("invalid %s timestamp", item.name)
+			}
+			*item.target = parsed
+		}
+	}
+	if !since.IsZero() && !until.IsZero() && since.After(until) {
+		return since, until, errors.New("since must not be after until")
+	}
+	return since, until, nil
 }
 
 func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
