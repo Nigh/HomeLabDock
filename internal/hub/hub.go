@@ -208,6 +208,12 @@ func (h *Hub) QueryLogsBetween(nodeName, service, query string, since, until tim
 	return h.store.QueryLogsBetween(nodeName, service, query, since, until, limit, offset)
 }
 
+func (h *Hub) LatestLogCursor() (int64, error) { return h.store.LatestLogCursor() }
+
+func (h *Hub) TailLogs(after int64, host, service, query string) ([]storage.TailLog, int64, int, error) {
+	return h.store.TailLogs(after, host, service, query)
+}
+
 func (h *Hub) StreamLogs(nodeName, service, query string, since, until time.Time, write func(logs.Entry) error) error {
 	return h.store.StreamLogs(nodeName, service, query, since, until, write)
 }

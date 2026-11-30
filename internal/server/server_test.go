@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -71,6 +73,31 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	defer app.Shutdown(context.Background())
 	origin := httptest.NewServer(app.Handler())
 	defer origin.Close()
+
+	jar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: jar}
+	loginResponse, err := adminClient.Post(origin.URL+"/api/login", "application/json", strings.NewReader(`{"token":"`+admin+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResponse.Body.Close()
+	if loginResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("admin login returned %d", loginResponse.StatusCode)
+	}
+	tailResponse, err := adminClient.Get(origin.URL + "/api/logs/tail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tailResponse.StatusCode != http.StatusOK || tailResponse.Header.Get("Content-Type") != "text/event-stream" {
+		tailResponse.Body.Close()
+		t.Fatalf("log tail response: status=%d content-type=%q", tailResponse.StatusCode, tailResponse.Header.Get("Content-Type"))
+	}
+	tailReader := bufio.NewReader(tailResponse.Body)
+	defer tailResponse.Body.Close()
+	connected, err := tailReader.ReadString('\n')
+	if err != nil || connected != ": connected\n" {
+		t.Fatalf("log tail stream did not open: %q err=%v", connected, err)
+	}
 
 	resp, err := http.Get(origin.URL + "/api/nodes")
 	if err != nil {
@@ -221,6 +248,33 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	logUploadResponse.Body.Close()
 	if logUploadResponse.StatusCode != http.StatusAccepted {
 		t.Fatalf("log upload returned %d", logUploadResponse.StatusCode)
+	}
+	tailed := make(chan bool, 1)
+	go func() {
+		for {
+			line, readErr := tailReader.ReadString('\n')
+			if readErr != nil {
+				tailed <- false
+				return
+			}
+			if strings.HasPrefix(line, "data: ") {
+				var entry struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &entry) == nil && entry.ID == "integration-log" {
+					tailed <- true
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case ok := <-tailed:
+		if !ok {
+			t.Fatal("log tail closed before delivering the new record")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("live log stream did not deliver the uploaded record")
 	}
 	logExport, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/export?host=test-node&service=relay&since="+url.QueryEscape(logAt.Add(-time.Minute).Format(time.RFC3339))+"&until="+url.QueryEscape(logAt.Add(time.Minute).Format(time.RFC3339)), nil)
 	logExport.Header.Set("Authorization", "Bearer "+admin)

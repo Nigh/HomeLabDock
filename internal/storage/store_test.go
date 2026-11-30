@@ -207,6 +207,41 @@ func TestLogsAreIndexedDurableAndDeduplicated(t *testing.T) {
 	}
 }
 
+func TestTailLogsUsesDurableAppendCursorAndFilters(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "tail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("tail-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "tail-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	if err = s.AddLogs(node, []logs.Record{{ID: "before", Timestamp: at, Service: "api", Message: "existing"}}); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := s.LatestLogCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.AddLogs(node, []logs.Record{{ID: "after-1", Timestamp: at, Service: "api", Message: "new request"}, {ID: "after-2", Timestamp: at, Service: "worker", Message: "other request"}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, next, scanned, err := s.TailLogs(cursor, "tail-node", "api", "request")
+	if err != nil || scanned != 1 || len(entries) != 1 || entries[0].Entry.ID != "after-1" || next <= cursor {
+		t.Fatalf("tail query: entries=%+v cursor=%d scanned=%d err=%v", entries, next, scanned, err)
+	}
+	entries, replayCursor, scanned, err := s.TailLogs(next, "", "", "")
+	if err != nil || scanned != 1 || len(entries) != 1 || entries[0].Entry.ID != "after-2" || replayCursor <= next {
+		t.Fatalf("next tail batch: entries=%+v cursor=%d scanned=%d err=%v", entries, replayCursor, scanned, err)
+	}
+}
+
 func TestHealthStateKeepsNewestProbe(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

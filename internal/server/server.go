@@ -179,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
+	mux.HandleFunc("GET /api/logs/tail", s.tailLogs)
 	mux.HandleFunc("GET /api/logs/export", s.exportLogs)
 	mux.HandleFunc("GET /api/git/status", s.gitStatus)
 	mux.HandleFunc("POST /api/git/sync", s.triggerGitSync)
@@ -912,6 +913,89 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 		Schema int          `json:"schema_version"`
 		Logs   []logs.Entry `json:"logs"`
 	}{1, entries})
+}
+
+func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	filters := r.URL.Query()
+	host, service, query := filters.Get("host"), filters.Get("service"), filters.Get("q")
+	if len(host) > 128 || len(service) > 256 || len(query) > 512 {
+		http.Error(w, "log filter is too long", http.StatusBadRequest)
+		return
+	}
+	if _, ok := w.(http.Flusher); !ok {
+		http.Error(w, "streaming is unavailable", http.StatusInternalServerError)
+		return
+	}
+	cursor := int64(0)
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		parsed, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || parsed < 0 {
+			http.Error(w, "invalid log stream cursor", http.StatusBadRequest)
+			return
+		}
+		cursor = parsed
+	} else {
+		latest, err := s.hub.LatestLogCursor()
+		if err != nil {
+			http.Error(w, "logs unavailable", http.StatusInternalServerError)
+			return
+		}
+		cursor = latest
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher := w.(http.Flusher)
+	_, _ = io.WriteString(w, ": connected\n\n")
+	flusher.Flush()
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-poll.C:
+			for {
+				entries, next, scanned, err := s.hub.TailLogs(cursor, host, service, query)
+				if err != nil {
+					s.log.Warn("live log query failed", "error", err)
+					return
+				}
+				for _, item := range entries {
+					data, marshalErr := json.Marshal(item.Entry)
+					if marshalErr != nil {
+						return
+					}
+					if _, err = fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", item.Cursor, data); err != nil {
+						return
+					}
+				}
+				cursor = next
+				if len(entries) > 0 {
+					flusher.Flush()
+				}
+				if scanned < 500 {
+					break
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				default:
+				}
+			}
+		}
+	}
 }
 
 func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {

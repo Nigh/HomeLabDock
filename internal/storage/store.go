@@ -720,6 +720,59 @@ func (s *Store) QueryLogsBetween(nodeName, service, query string, since, until t
 	return out, rows.Err()
 }
 
+type TailLog struct {
+	Cursor int64
+	Entry  logs.Entry
+}
+
+func (s *Store) LatestLogCursor() (int64, error) {
+	s.logsMu.RLock()
+	defer s.logsMu.RUnlock()
+	var cursor int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM log_records`).Scan(&cursor)
+	return cursor, err
+}
+
+func (s *Store) TailLogs(after int64, host, service, query string) ([]TailLog, int64, int, error) {
+	s.logsMu.RLock()
+	defer s.logsMu.RUnlock()
+	var latest int64
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM log_records`).Scan(&latest); err != nil {
+		return nil, after, 0, err
+	}
+	if after > latest {
+		after = latest
+	}
+	rows, err := s.db.Query(`SELECT l.rowid,l.segment,l.offset,l.length FROM log_records l JOIN nodes n ON n.id=l.node_id WHERE l.rowid>? AND (?='' OR n.name=?) AND (?='' OR l.service=?) ORDER BY l.rowid LIMIT 500`, after, host, host, service, service)
+	if err != nil {
+		return nil, after, 0, err
+	}
+	defer rows.Close()
+	needle := strings.ToLower(query)
+	var out []TailLog
+	cursor, scanned := after, 0
+	for rows.Next() {
+		var item TailLog
+		var segment string
+		var position, length int64
+		if err = rows.Scan(&item.Cursor, &segment, &position, &length); err != nil {
+			return nil, cursor, scanned, err
+		}
+		line, readErr := s.readLogLine(segment, position, length)
+		if readErr != nil {
+			return nil, cursor, scanned, readErr
+		}
+		if err = json.Unmarshal(line, &item.Entry); err != nil {
+			return nil, cursor, scanned, err
+		}
+		cursor, scanned = item.Cursor, scanned+1
+		if needle == "" || strings.Contains(strings.ToLower(item.Entry.Message), needle) || strings.Contains(strings.ToLower(item.Entry.Source), needle) {
+			out = append(out, item)
+		}
+	}
+	return out, cursor, scanned, rows.Err()
+}
+
 func (s *Store) StreamLogs(nodeName, service, query string, since, until time.Time, write func(logs.Entry) error) error {
 	if write == nil {
 		return errors.New("log export writer is required")

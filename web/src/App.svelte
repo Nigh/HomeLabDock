@@ -41,6 +41,9 @@
   let loading = $state(true);
   let logs = $state<LogEntry[]>([]);
   let logsLoading = $state(false);
+  let logsLive = $state(false);
+  let logsLiveMessage = $state('');
+  let logSource: EventSource | null = null;
   let logQuery = $state('');
   let logHost = $state('');
   let logService = $state('');
@@ -261,6 +264,28 @@
     link.href = `/api/logs/export?${params}`;
     link.download = `homelabdock-logs-${new Date().toISOString().replaceAll(':', '-')}.jsonl`;
     link.click();
+  }
+
+  function startLogTail() {
+    logSource?.close();
+    logSource = null;
+    if (!logsLive) return;
+    const params = new URLSearchParams();
+    if (logHost) params.set('host', logHost);
+    if (logService.trim()) params.set('service', logService.trim());
+    if (logQuery.trim()) params.set('q', logQuery.trim());
+    const source = new EventSource(`/api/logs/tail?${params}`);
+    logSource = source;
+    logsLiveMessage = 'Connecting…';
+    source.onopen = () => { logsLiveMessage = 'Live · new records'; };
+    source.onerror = () => { logsLiveMessage = 'Reconnecting…'; };
+    source.addEventListener('log', (event) => {
+      const entry = JSON.parse((event as MessageEvent<string>).data) as LogEntry;
+      const key = `${entry.host}:${entry.id}`;
+      if (logs.some((item) => `${item.host}:${item.id}` === key)) return;
+      logs = [...logs, entry].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 500);
+      logOffset = 0;
+    });
   }
 
   async function loadGitStatus() {
@@ -501,7 +526,16 @@
     const timer = window.setInterval(() => void refresh(), 15_000);
     const visible = () => { if (!document.hidden) void refresh(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); logSource?.close(); };
+  });
+
+  $effect(() => {
+    if (view !== 'logs' && logSource) {
+      logSource.close();
+      logSource = null;
+      logsLive = false;
+      logsLiveMessage = '';
+    }
   });
 </script>
 
@@ -602,13 +636,15 @@
         </section>{/if}
 
         {#if view === 'logs'}
-          <form class="logs-toolbar" onsubmit={(event) => { event.preventDefault(); logOffset = 0; void loadLogs(0); }}>
+          <form class="logs-toolbar" onsubmit={(event) => { event.preventDefault(); logOffset = 0; void loadLogs(0).then(() => { if (logsLive) startLogTail(); }); }}>
             <label><span>Host</span><select bind:value={logHost}><option value="">All hosts</option>{#each nodes as node}<option value={node.name}>{node.name}</option>{/each}</select></label>
             <label><span>Service</span><input bind:value={logService} placeholder="All services" /></label>
             <label class="logs-search"><span>Text search</span><input bind:value={logQuery} placeholder="Search message or source" /></label>
             <label><span>Range</span><select bind:value={logRange} onchange={() => { logOffset = 0; void loadLogs(0); }}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></label>
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
             <button class="refresh-button" type="button" onclick={exportLogs}>Export matching logs</button>
+            <button class="refresh-button" type="button" aria-pressed={logsLive} onclick={() => { logsLive = !logsLive; startLogTail(); }}>{logsLive ? 'Stop live tail' : 'Live tail'}</button>
+            {#if logsLiveMessage}<span class="logs-live-state" aria-live="polite">{logsLiveMessage}</span>{/if}
             <span class="logs-range">{logRange === '1h' ? 'Last hour' : `Last ${logRange}`} · 100 per page</span>
           </form>
         {:else if view !== 'inventory' && view !== 'operations' && view !== 'git'}<div class="map-toolbar">
