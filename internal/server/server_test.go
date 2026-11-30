@@ -315,10 +315,11 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	logExportResponse.Body.Close()
 	observedAt := time.Now().UTC()
+	cpuValue := 25.0
 	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{
 		map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}},
 		map[string]any{"id": "frp-test", "name": "nas-web", "runtime": "frp", "runtime_id": "nas-web", "state": "configured", "observed_at": observedAt, "ports": []int{8080}, "frp": map[string]any{"role": "client", "proxy_type": "tcp", "server_address": "relay.example.net", "server_port": 7000, "local_address": "127.0.0.1", "local_port": 8080, "remote_port": 18080}},
-	}, "connections": []any{map[string]any{"id": "net-test", "protocol": "tcp", "local_address": "127.0.0.1", "local_port": 22, "remote_address": "192.0.2.8", "remote_port": 50432, "state": "established", "count": 1}}})
+	}, "service_metrics": []any{map[string]any{"service_id": "docker-test", "collected_at": observedAt, "cpu_percent": cpuValue, "memory_used_bytes": 3145728, "memory_limit_bytes": 10485760}}, "connections": []any{map[string]any{"id": "net-test", "protocol": "tcp", "local_address": "127.0.0.1", "local_port": 22, "remote_address": "192.0.2.8", "remote_port": 50432, "state": "established", "count": 1}}})
 	upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(snapshot)))
 	upload.Header.Set("Authorization", "Bearer "+identity.Token)
 	upload.Header.Set("Content-Type", "application/json")
@@ -349,7 +350,8 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 					RemotePort int    `json:"remote_port"`
 				} `json:"frp"`
 			} `json:"services"`
-			Connections []struct {
+			ServiceMetrics []discovery.ServiceMetric `json:"service_metrics"`
+			Connections    []struct {
 				Protocol      string `json:"protocol"`
 				LocalPort     int    `json:"local_port"`
 				RemoteAddress string `json:"remote_address"`
@@ -359,8 +361,23 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	decodeErr := json.NewDecoder(queryResponse.Body).Decode(&discovered)
 	queryResponse.Body.Close()
-	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 || len(discovered.Discoveries[0].Connections) != 1 || discovered.Discoveries[0].Connections[0].Protocol != "tcp" || discovered.Discoveries[0].Connections[0].RemoteAddress != "192.0.2.8" {
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 || len(discovered.Discoveries[0].Connections) != 1 || discovered.Discoveries[0].Connections[0].Protocol != "tcp" || discovered.Discoveries[0].Connections[0].RemoteAddress != "192.0.2.8" || len(discovered.Discoveries[0].ServiceMetrics) != 1 || discovered.Discoveries[0].ServiceMetrics[0].CPUPercent == nil || *discovered.Discoveries[0].ServiceMetrics[0].CPUPercent != 25 {
 		t.Fatalf("discovery query: %+v err=%v status=%d", discovered, decodeErr, queryResponse.StatusCode)
+	}
+	serviceMetricURL := origin.URL + "/api/service-metrics?node_id=" + url.QueryEscape(nodeID) + "&service_id=docker-test&from=" + url.QueryEscape(observedAt.Add(-time.Hour).Format(time.RFC3339Nano)) + "&max_points=120"
+	serviceMetricRequest, _ := http.NewRequest(http.MethodGet, serviceMetricURL, nil)
+	serviceMetricRequest.Header.Set("Authorization", "Bearer "+admin)
+	serviceMetricResponse, err := http.DefaultClient.Do(serviceMetricRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serviceMetricResult struct {
+		Points []discovery.ServiceMetric `json:"points"`
+	}
+	serviceMetricDecodeErr := json.NewDecoder(serviceMetricResponse.Body).Decode(&serviceMetricResult)
+	serviceMetricResponse.Body.Close()
+	if serviceMetricDecodeErr != nil || serviceMetricResponse.StatusCode != http.StatusOK || len(serviceMetricResult.Points) != 1 || serviceMetricResult.Points[0].MemoryUsedBytes != 3145728 {
+		t.Fatalf("service metric history: status=%d points=%+v err=%v", serviceMetricResponse.StatusCode, serviceMetricResult.Points, serviceMetricDecodeErr)
 	}
 	serviceHistoryRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries/history?node_id="+url.QueryEscape(nodeID)+"&limit=10", nil)
 	serviceHistoryRequest.Header.Set("Authorization", "Bearer "+admin)
@@ -1154,6 +1171,37 @@ func TestDiscoveryServiceHistoryQueryIsAuthenticatedAndBounded(t *testing.T) {
 	}
 	if err = json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK || body.Schema != 1 || len(body.Observations) != 0 {
 		t.Fatalf("empty discovery history response: status=%d body=%+v err=%v", response.StatusCode, body, err)
+	}
+}
+
+func TestServiceMetricHistoryQueryIsAuthenticatedAndBounded(t *testing.T) {
+	admin := strings.Repeat("m", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	from := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	base := origin.URL + "/api/service-metrics?node_id=node-1&service_id=docker-web&from=" + url.QueryEscape(from)
+	response, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated service metric status = %d", response.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodGet, base+"&max_points=1001", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unbounded service metric query status = %d", response.StatusCode)
 	}
 }
 

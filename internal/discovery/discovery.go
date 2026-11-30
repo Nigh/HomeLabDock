@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"regexp"
 	"strings"
@@ -34,8 +35,18 @@ type Snapshot struct {
 	CollectorStatus  string              `json:"collector_status,omitempty"`
 	CollectorError   string              `json:"collector_error,omitempty"`
 	Services         []Service           `json:"services"`
+	ServiceMetrics   []ServiceMetric     `json:"service_metrics,omitempty"`
+	MetricsTruncated bool                `json:"service_metrics_truncated,omitempty"`
 	Connections      []NetworkConnection `json:"connections,omitempty"`
 	NetworkTruncated bool                `json:"network_truncated,omitempty"`
+}
+
+type ServiceMetric struct {
+	ServiceID        string    `json:"service_id"`
+	CollectedAt      time.Time `json:"collected_at"`
+	CPUPercent       *float64  `json:"cpu_percent,omitempty"`
+	MemoryUsedBytes  uint64    `json:"memory_used_bytes"`
+	MemoryLimitBytes uint64    `json:"memory_limit_bytes"`
 }
 
 var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
@@ -62,6 +73,9 @@ func (s Snapshot) Validate(now time.Time) error {
 	}
 	if len(s.Services) > 2048 {
 		return errors.New("discovery snapshot exceeds 2048 services")
+	}
+	if len(s.ServiceMetrics) > 128 {
+		return errors.New("discovery snapshot exceeds 128 service metric samples")
 	}
 	if s.CollectorStatus == "disabled" && (len(s.Services) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
 		return errors.New("disabled discovery snapshots cannot contain observations")
@@ -128,6 +142,23 @@ func (s Snapshot) Validate(now time.Time) error {
 			if port < 1 || port > 65535 {
 				return fmt.Errorf("invalid port for discovered service %q", service.ID)
 			}
+		}
+	}
+	serviceIDs := make(map[string]bool, len(s.Services))
+	for _, service := range s.Services {
+		serviceIDs[service.ID] = true
+	}
+	seenMetrics := make(map[string]bool, len(s.ServiceMetrics))
+	for i, sample := range s.ServiceMetrics {
+		if !safeIdentity.MatchString(sample.ServiceID) || strings.Contains(sample.ServiceID, "..") || !serviceIDs[sample.ServiceID] || seenMetrics[sample.ServiceID] || !sample.CollectedAt.Equal(s.CollectedAt) {
+			return fmt.Errorf("invalid service metric at index %d", i)
+		}
+		seenMetrics[sample.ServiceID] = true
+		if sample.CPUPercent != nil && (math.IsNaN(*sample.CPUPercent) || math.IsInf(*sample.CPUPercent, 0) || *sample.CPUPercent < 0 || *sample.CPUPercent > 10000) {
+			return fmt.Errorf("invalid CPU value for service metric at index %d", i)
+		}
+		if sample.MemoryUsedBytes > 1<<63-1 || sample.MemoryLimitBytes > 1<<63-1 || sample.MemoryLimitBytes > 0 && sample.MemoryUsedBytes > sample.MemoryLimitBytes {
+			return fmt.Errorf("invalid memory values for service metric at index %d", i)
 		}
 	}
 	return nil

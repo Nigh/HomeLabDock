@@ -128,6 +128,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		db.Close()
 		return nil, err
 	}
+	if err = ensureServiceMetricsSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -195,6 +199,28 @@ func ensureDiscoveryServiceHistorySchema(db *sql.DB) error {
 		if _, err = tx.Exec(q); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("discovery service history migration: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func ensureServiceMetricsSchema(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=10`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`CREATE TABLE service_metrics (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, service_id TEXT NOT NULL, collected_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,service_id,collected_at))`,
+		`CREATE INDEX service_metrics_history ON service_metrics(node_id,service_id,collected_at)`,
+		`INSERT INTO schema_migrations(version) VALUES(10)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("service metrics migration: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -456,8 +482,16 @@ func (s *Store) RecordMetrics(nodeID string, sample metrics.Snapshot) error {
 	if _, err = s.db.Exec(`INSERT OR IGNORE INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, nodeID, bucket, string(payload)); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM metrics WHERE collected_at < ?`, time.Now().UTC().Add(-s.metricRetention).Format(time.RFC3339))
-	return err
+	cutoff := time.Now().UTC().Add(-s.metricRetention)
+	for _, table := range []struct {
+		name, timestamp string
+		cutoff          string
+	}{{"metrics", "collected_at", cutoff.Format(time.RFC3339)}, {"service_metrics", "collected_at", logTimeKey(cutoff)}, {"discovery_service_history", "observed_at", logTimeKey(cutoff)}, {"discovery_service_current", "observed_at", logTimeKey(cutoff)}} {
+		if _, err = s.db.Exec(`DELETE FROM `+table.name+` WHERE `+table.timestamp+` < ?`, table.cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
@@ -1124,6 +1158,8 @@ type ObservedDiscovery struct {
 	CollectorStatus  string                        `json:"collector_status"`
 	CollectorError   string                        `json:"collector_error,omitempty"`
 	Services         []discovery.Service           `json:"services"`
+	ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
+	MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
 	Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
 	NetworkTruncated bool                          `json:"network_truncated,omitempty"`
 }
@@ -1181,9 +1217,11 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 	payload, err := json.Marshal(struct {
 		CollectedAt      time.Time                     `json:"collected_at"`
 		Services         []discovery.Service           `json:"services"`
+		ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
+		MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
 		Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
 		NetworkTruncated bool                          `json:"network_truncated,omitempty"`
-	}{snapshot.CollectedAt, snapshot.Services, snapshot.Connections, snapshot.NetworkTruncated})
+	}{snapshot.CollectedAt, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
 	if err != nil {
 		return err
 	}
@@ -1248,10 +1286,24 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 			return err
 		}
 	}
+	for _, sample := range snapshot.ServiceMetrics {
+		sample.CollectedAt = sample.CollectedAt.UTC().Truncate(time.Minute)
+		metricPayload, marshalErr := json.Marshal(sample)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		bucket := logTimeKey(sample.CollectedAt)
+		if _, err = tx.Exec(`INSERT INTO service_metrics(node_id,service_id,collected_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id,collected_at) DO UPDATE SET payload=excluded.payload`, nodeID, sample.ServiceID, bucket, string(metricPayload)); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error,payload=excluded.payload`, nodeID, now, now, status, snapshot.CollectorError, string(payload)); err != nil {
 		return err
 	}
 	cutoff := logTimeKey(time.Now().UTC().Add(-s.metricRetention))
+	if _, err = tx.Exec(`DELETE FROM service_metrics WHERE collected_at < ?`, cutoff); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(`DELETE FROM discovery_service_history WHERE observed_at < ?`, cutoff); err != nil {
 		return err
 	}
@@ -1300,6 +1352,52 @@ func (s *Store) DiscoveryServiceHistory(nodeID string, limit int) ([]DiscoverySe
 	return observations, rows.Err()
 }
 
+func (s *Store) ServiceMetricHistory(nodeID, serviceID string, since, until time.Time, maxPoints int) ([]discovery.ServiceMetric, error) {
+	if nodeID == "" || serviceID == "" || !safeStorageID(serviceID) || maxPoints < 1 || maxPoints > 1000 || !since.Before(until) {
+		return nil, errors.New("invalid service metric query")
+	}
+	interval := int64(math.Ceil(until.Sub(since).Seconds() / float64(maxPoints)))
+	if interval < 60 {
+		interval = 60
+	}
+	rows, err := s.db.Query(`SELECT ((CAST(strftime('%s',collected_at) AS INTEGER)-?)/?)*?+?,
+		AVG(json_extract(payload,'$.cpu_percent')),
+		AVG(json_extract(payload,'$.memory_used_bytes')),
+		MAX(json_extract(payload,'$.memory_limit_bytes'))
+		FROM service_metrics WHERE node_id=? AND service_id=? AND CAST(strftime('%s',collected_at) AS INTEGER)>=? AND CAST(strftime('%s',collected_at) AS INTEGER)<=?
+		GROUP BY ((CAST(strftime('%s',collected_at) AS INTEGER)-?)/?)*?+? ORDER BY 1 ASC LIMIT ?`,
+		since.Unix(), interval, interval, since.Unix(), nodeID, serviceID, since.Unix(), until.Unix(), since.Unix(), interval, interval, since.Unix(), maxPoints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]discovery.ServiceMetric, 0, maxPoints)
+	for rows.Next() {
+		var bucket int64
+		var cpu sql.NullFloat64
+		var used, limit sql.NullFloat64
+		if err = rows.Scan(&bucket, &cpu, &used, &limit); err != nil {
+			return nil, err
+		}
+		sample := discovery.ServiceMetric{ServiceID: serviceID, CollectedAt: time.Unix(bucket, 0).UTC()}
+		if cpu.Valid {
+			sample.CPUPercent = &cpu.Float64
+		}
+		if used.Valid && used.Float64 > 0 {
+			sample.MemoryUsedBytes = uint64(used.Float64)
+		}
+		if limit.Valid && limit.Float64 > 0 {
+			sample.MemoryLimitBytes = uint64(limit.Float64)
+		}
+		out = append(out, sample)
+	}
+	return out, rows.Err()
+}
+
+func safeStorageID(value string) bool {
+	return len(value) <= 256 && !strings.ContainsAny(value, "\x00\r\n")
+}
+
 func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 	query := `SELECT d.node_id,n.name,d.collected_at,d.last_attempt_at,d.collector_status,d.collector_error,d.payload FROM docker_discoveries d JOIN nodes n ON n.id=d.node_id`
 	args := []any{}
@@ -1326,6 +1424,8 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 		item.LastAttemptAt, _ = time.Parse(time.RFC3339Nano, attempted)
 		var snapshot struct {
 			Services         []discovery.Service           `json:"services"`
+			ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics"`
+			MetricsTruncated bool                          `json:"service_metrics_truncated"`
 			Connections      []discovery.NetworkConnection `json:"connections"`
 			NetworkTruncated bool                          `json:"network_truncated"`
 		}
@@ -1333,6 +1433,8 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 			return nil, err
 		}
 		item.Services = snapshot.Services
+		item.ServiceMetrics = snapshot.ServiceMetrics
+		item.MetricsTruncated = snapshot.MetricsTruncated
 		item.Connections = snapshot.Connections
 		item.NetworkTruncated = snapshot.NetworkTruncated
 		out = append(out, item)

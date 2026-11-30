@@ -424,9 +424,31 @@ func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery
 			service.ObservedAt = at
 			snapshot.Services = append(snapshot.Services, service)
 		}
+		for _, sample := range result.snapshot.ServiceMetrics {
+			if len(snapshot.ServiceMetrics) == 128 {
+				snapshot.MetricsTruncated = true
+				break
+			}
+			sample.CollectedAt = at
+			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, sample)
+		}
+		snapshot.MetricsTruncated = snapshot.MetricsTruncated || result.snapshot.MetricsTruncated
 		snapshot.Connections = append(snapshot.Connections, result.snapshot.Connections...)
 		snapshot.NetworkTruncated = snapshot.NetworkTruncated || result.snapshot.NetworkTruncated
 	}
+	serviceIDs := make(map[string]bool, len(snapshot.Services))
+	for _, service := range snapshot.Services {
+		serviceIDs[service.ID] = true
+	}
+	filteredMetrics := snapshot.ServiceMetrics[:0]
+	for _, sample := range snapshot.ServiceMetrics {
+		if serviceIDs[sample.ServiceID] {
+			filteredMetrics = append(filteredMetrics, sample)
+		} else {
+			snapshot.MetricsTruncated = true
+		}
+	}
+	snapshot.ServiceMetrics = filteredMetrics
 	if servicesTruncated {
 		failures = append(failures, "combined runtime discovery capped at 2048 services")
 	}

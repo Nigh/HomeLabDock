@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -193,18 +195,29 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	}
 }
 
-func TestDockerCollectorReadsOnlyContainerMetadataFromUnixSocket(t *testing.T) {
+func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "docker.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1.41/containers/json" || r.URL.Query().Get("all") != "1" {
-			http.Error(w, "bad request", 400)
-			return
+		switch r.URL.Path {
+		case "/v1.41/containers/json":
+			if r.URL.Query().Get("all") != "1" {
+				http.Error(w, "bad request", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]containerSummary{{ID: "abc123", Names: []string{"/web-1"}, Image: "nginx:1.27", State: "running", Status: "Up 3 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "site", "com.docker.compose.service": "web", "com.docker.compose.container-number": "1"}}})
+		case "/v1.41/containers/abc123/stats":
+			if r.URL.Query().Get("stream") != "false" {
+				http.Error(w, "bad request", 400)
+				return
+			}
+			_, _ = io.WriteString(w, `{"cpu_stats":{"cpu_usage":{"total_usage":300,"percpu_usage":[1,1]},"system_cpu_usage":1000,"online_cpus":2},"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":900},"memory_stats":{"usage":1000,"limit":2000,"stats":{"total_inactive_file":200}}}`)
+		default:
+			http.NotFound(w, r)
 		}
-		_ = json.NewEncoder(w).Encode([]containerSummary{{ID: "abc123", Names: []string{"/web-1"}, Image: "nginx:1.27", State: "running", Status: "Up 3 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "site", "com.docker.compose.service": "web", "com.docker.compose.container-number": "1"}}})
 	})}
 	go func() { _ = server.Serve(listener) }()
 	defer server.Shutdown(context.Background())
@@ -215,7 +228,50 @@ func TestDockerCollectorReadsOnlyContainerMetadataFromUnixSocket(t *testing.T) {
 	if snapshot.CollectorStatus != "ok" || len(snapshot.Services) != 1 || snapshot.Services[0].ComposeService != "web" || snapshot.Services[0].State != "running" {
 		t.Fatalf("Docker observation: %+v", snapshot)
 	}
+	if len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].MemoryUsedBytes != 800 || snapshot.ServiceMetrics[0].MemoryLimitBytes != 2000 || snapshot.ServiceMetrics[0].CPUPercent == nil || *snapshot.ServiceMetrics[0].CPUPercent != 400 {
+		t.Fatalf("Docker resource metrics: %+v", snapshot.ServiceMetrics)
+	}
+	if err = snapshot.Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("valid resource metrics were rejected: %v", err)
+	}
 	if _, err = os.Stat(socket); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDockerMetricSampleBatchRotatesPastTheCap(t *testing.T) {
+	containers := make([]containerSummary, maxDockerMetricSamples+1)
+	for i := range containers {
+		containers[i].ID = fmt.Sprintf("container-%03d", i)
+	}
+	collector := NewDocker("unused")
+	first, truncated := collector.nextStatsBatch(containers)
+	if !truncated || len(first) != maxDockerMetricSamples || first[0].ID != "container-000" || first[len(first)-1].ID != "container-127" {
+		t.Fatalf("first Docker stats batch has %d containers (truncated=%v): %+v", len(first), truncated, first[:min(len(first), 2)])
+	}
+	second, truncated := collector.nextStatsBatch(containers)
+	if !truncated || len(second) != maxDockerMetricSamples || second[0].ID != "container-128" {
+		t.Fatalf("second Docker stats batch did not rotate: count=%d truncated=%v first=%+v", len(second), truncated, second[:min(len(second), 2)])
+	}
+}
+
+func TestSnapshotRejectsUnboundOrInvalidServiceMetrics(t *testing.T) {
+	at := time.Now().UTC()
+	service := Service{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", ObservedAt: at}
+	base := Snapshot{CollectedAt: at, Services: []Service{service}}
+	unknown := base
+	unknown.ServiceMetrics = []ServiceMetric{{ServiceID: "docker-other", CollectedAt: at}}
+	if unknown.Validate(at) == nil {
+		t.Fatal("metric for an unreported service was accepted")
+	}
+	invalidMemory := base
+	invalidMemory.ServiceMetrics = []ServiceMetric{{ServiceID: service.ID, CollectedAt: at, MemoryUsedBytes: 2, MemoryLimitBytes: 1}}
+	if invalidMemory.Validate(at) == nil {
+		t.Fatal("memory usage above the reported limit was accepted")
+	}
+	tooMany := base
+	tooMany.ServiceMetrics = make([]ServiceMetric, maxDockerMetricSamples+1)
+	if tooMany.Validate(at) == nil {
+		t.Fatal("unbounded service metric batch was accepted")
 	}
 }

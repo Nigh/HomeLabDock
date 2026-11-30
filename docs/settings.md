@@ -11,6 +11,6 @@ The Server stores these values in `$HOMELABDOCK_DATA_DIR/config/server-settings.
 
 Changes are validated and atomically saved, but apply only after restarting the Server. The UI shows active values and the pending policy separately. Lowering retention requires explicit confirmation because older data will be removed after restart. Lowering the log quota does not delete existing segments; new log uploads can be rejected while usage exceeds the limit. Reset removes the saved policy so environment variables apply on the next start.
 
-Metric retention applies to host metric samples and observed service state/configuration history. Service history records first sightings and changes instead of storing identical collection samples.
+Metric retention applies to host and Docker service resource samples, plus observed service state/configuration history. Service history records first sightings and changes instead of storing identical collection samples; Docker CPU and memory are stored as per-minute service samples.
 
 Environment defaults and names are documented in the [configuration table](../README.md#environment-variables). Editing the environment and changing policy in the UI are two distinct sources: a saved policy takes precedence until reset. Keep the data directory private and include it in the Server backup if the saved policy must be restored.

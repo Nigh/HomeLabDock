@@ -214,6 +214,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/operations/{category}/{name}", s.writeOperation)
 	mux.HandleFunc("DELETE /api/operations/{category}/{name}", s.deleteOperation)
 	mux.HandleFunc("GET /api/metrics", s.metrics)
+	mux.HandleFunc("GET /api/service-metrics", s.serviceMetrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
 	mux.HandleFunc("GET /api/logs/tail", s.tailLogs)
@@ -945,6 +946,54 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		Points []metrics.Snapshot `json:"points"`
 		Latest *metrics.Snapshot  `json:"latest,omitempty"`
 	}{1, points, firstMetric(points)})
+}
+
+func (s *Server) serviceMetrics(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	query := r.URL.Query()
+	nodeID, serviceID := query.Get("node_id"), query.Get("service_id")
+	if nodeID == "" || len(nodeID) > 128 || serviceID == "" || len(serviceID) > 256 || strings.ContainsAny(serviceID, "\x00\r\n") {
+		http.Error(w, "node_id and service_id are required", http.StatusBadRequest)
+		return
+	}
+	since, err := time.Parse(time.RFC3339Nano, query.Get("from"))
+	if err != nil {
+		http.Error(w, "invalid metric history start", http.StatusBadRequest)
+		return
+	}
+	until := time.Now().UTC()
+	if value := query.Get("until"); value != "" {
+		until, err = time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			http.Error(w, "invalid metric history end", http.StatusBadRequest)
+			return
+		}
+	}
+	maxPoints := 500
+	if value := query.Get("max_points"); value != "" {
+		maxPoints, err = strconv.Atoi(value)
+		if err != nil || maxPoints < 1 || maxPoints > 1000 {
+			http.Error(w, "max_points must be between 1 and 1000", http.StatusBadRequest)
+			return
+		}
+	}
+	if !since.Before(until) || until.Sub(since) > 3650*24*time.Hour {
+		http.Error(w, "metric history range must be positive and at most ten years", http.StatusBadRequest)
+		return
+	}
+	points, err := s.hub.ServiceMetricHistory(nodeID, serviceID, since.UTC(), until.UTC(), maxPoints)
+	if err != nil {
+		http.Error(w, "service metrics unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int                       `json:"schema_version"`
+		Points []discovery.ServiceMetric `json:"points"`
+	}{1, points})
 }
 
 func firstMetric(points []metrics.Snapshot) *metrics.Snapshot {

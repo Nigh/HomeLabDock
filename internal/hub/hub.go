@@ -185,6 +185,10 @@ func (h *Hub) DiscoveryServiceHistory(nodeID string, limit int) ([]storage.Disco
 	return h.store.DiscoveryServiceHistory(nodeID, limit)
 }
 
+func (h *Hub) ServiceMetricHistory(nodeID, serviceID string, since, until time.Time, maxPoints int) ([]discovery.ServiceMetric, error) {
+	return h.store.ServiceMetricHistory(nodeID, serviceID, since, until, maxPoints)
+}
+
 func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return h.store.Metrics(nodeID, limit)
 }

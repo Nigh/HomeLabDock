@@ -61,6 +61,75 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	}
 }
 
+func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("service-metric-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-metric-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	service := discovery.Service{ID: "docker-compose/site/web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running"}
+	for i, minute := range []int{2, 12, 32, 42} {
+		at := start.Add(time.Duration(minute) * time.Minute)
+		cpu := float64((i + 1) * 10)
+		service.ObservedAt = at
+		sample := discovery.ServiceMetric{ServiceID: service.ID, CollectedAt: at, CPUPercent: &cpu, MemoryUsedBytes: uint64((i + 1) * 100), MemoryLimitBytes: 1000}
+		if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: []discovery.Service{service}, ServiceMetrics: []discovery.ServiceMetric{sample}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	points, err := s.ServiceMetricHistory(node.ID, service.ID, start, start.Add(time.Hour), 2)
+	if err != nil || len(points) != 2 || points[0].CPUPercent == nil || *points[0].CPUPercent != 15 || points[0].MemoryUsedBytes != 150 || points[1].CPUPercent == nil || *points[1].CPUPercent != 35 || points[1].MemoryUsedBytes != 350 {
+		t.Fatalf("downsampled service metrics = %+v, err=%v", points, err)
+	}
+	latest, err := s.Discoveries(node.ID)
+	if err != nil || len(latest) != 1 || len(latest[0].ServiceMetrics) != 1 || latest[0].ServiceMetrics[0].MemoryUsedBytes != 400 {
+		t.Fatalf("latest discovery omitted current service metrics: %+v, err=%v", latest, err)
+	}
+	if _, err = s.ServiceMetricHistory(node.ID, service.ID, start, start, 2); err == nil {
+		t.Fatal("empty service metric range was accepted")
+	}
+}
+
+func TestHostMetricUploadPrunesExpiredServiceMetricAndObservationRows(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-retention.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.metricRetention = time.Hour
+	token, err := s.CreateEnrollment("service-prune-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-prune-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	service := discovery.Service{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", ObservedAt: old}
+	if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: old, CollectorStatus: "ok", Services: []discovery.Service{service}, ServiceMetrics: []discovery.ServiceMetric{{ServiceID: service.ID, CollectedAt: old, MemoryUsedBytes: 10, MemoryLimitBytes: 100}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordMetrics(node.ID, metrics.Snapshot{CollectedAt: time.Now().UTC(), MemoryTotalBytes: 100, MemoryAvailableBytes: 50, MemoryUsedPercent: 50}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"service_metrics", "discovery_service_history", "discovery_service_current"} {
+		var count int
+		if err = s.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("expired rows remain in %s: count=%d err=%v", table, count, err)
+		}
+	}
+}
+
 func TestDiscoveryServiceHistoryRecordsChangesAndIgnoresPartialAbsence(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "service-history.db"))
 	if err != nil {

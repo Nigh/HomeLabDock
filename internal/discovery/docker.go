@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,12 +12,20 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
-const dockerAPIVersion = "v1.41"
+const (
+	dockerAPIVersion       = "v1.41"
+	maxDockerMetricSamples = 128
+	dockerMetricWorkers    = 8
+)
 
-type Docker struct{ socket string }
+type Docker struct {
+	socket     string
+	statsStart int
+}
 
 func NewDocker(socket string) *Docker { return &Docker{socket: socket} }
 
@@ -76,7 +85,164 @@ func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 	if len(containers) > 2048 {
 		return Snapshot{}, fmt.Errorf("Docker host has more than 2048 containers")
 	}
-	return Normalize(containers, time.Now().UTC()), nil
+	snapshot := Normalize(containers, time.Now().UTC())
+	statsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	metrics, truncated, metricErr := d.collectServiceMetrics(statsCtx, client, containers, snapshot.Services, snapshot.CollectedAt)
+	cancel()
+	snapshot.ServiceMetrics = metrics
+	snapshot.MetricsTruncated = truncated
+	return snapshot, metricErr
+}
+
+type dockerStats struct {
+	CPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64   `json:"total_usage"`
+			PerCPU     []uint64 `json:"percpu_usage"`
+		} `json:"cpu_usage"`
+		SystemUsage uint64 `json:"system_cpu_usage"`
+		OnlineCPUs  uint32 `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	PreCPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemUsage uint64 `json:"system_cpu_usage"`
+	} `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64            `json:"usage"`
+		Limit uint64            `json:"limit"`
+		Stats map[string]uint64 `json:"stats"`
+	} `json:"memory_stats"`
+}
+
+func (d *Docker) collectServiceMetrics(ctx context.Context, client *http.Client, containers []containerSummary, services []Service, at time.Time) ([]ServiceMetric, bool, error) {
+	byContainer := make(map[string]string, len(services))
+	for _, service := range services {
+		if service.State == "running" {
+			byContainer[service.RuntimeID] = service.ID
+		}
+	}
+	running := make([]containerSummary, 0, len(byContainer))
+	for _, container := range containers {
+		if byContainer[container.ID] != "" {
+			running = append(running, container)
+		}
+	}
+	sort.Slice(running, func(i, j int) bool { return running[i].ID < running[j].ID })
+	if len(running) == 0 {
+		return nil, false, nil
+	}
+	selected, truncated := d.nextStatsBatch(running)
+	type result struct {
+		metric ServiceMetric
+		err    error
+	}
+	jobs := make(chan containerSummary)
+	results := make(chan result, len(selected))
+	workers := min(dockerMetricWorkers, len(selected))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for container := range jobs {
+				metric, err := readDockerServiceMetric(ctx, client, container.ID, byContainer[container.ID], at)
+				results <- result{metric, err}
+			}
+		}()
+	}
+	for _, container := range selected {
+		select {
+		case jobs <- container:
+		case <-ctx.Done():
+			break
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+	metrics := make([]ServiceMetric, 0, len(selected))
+	failed := 0
+	for result := range results {
+		if result.err != nil {
+			failed++
+			continue
+		}
+		metrics = append(metrics, result.metric)
+	}
+	if ctx.Err() != nil {
+		return metrics, truncated, ctx.Err()
+	}
+	if failed > 0 {
+		return metrics, truncated, fmt.Errorf("Docker stats unavailable for %d containers", failed)
+	}
+	return metrics, truncated, nil
+}
+
+func (d *Docker) nextStatsBatch(running []containerSummary) ([]containerSummary, bool) {
+	if len(running) == 0 {
+		return nil, false
+	}
+	start := d.statsStart % len(running)
+	count := min(len(running), maxDockerMetricSamples)
+	d.statsStart = (start + count) % len(running)
+	selected := make([]containerSummary, count)
+	for i := range selected {
+		selected[i] = running[(start+i)%len(running)]
+	}
+	return selected, len(running) > maxDockerMetricSamples
+}
+
+func readDockerServiceMetric(ctx context.Context, client *http.Client, containerID, serviceID string, at time.Time) (ServiceMetric, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/" + url.PathEscape(containerID) + "/stats"}
+	u.RawQuery = "stream=false"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return ServiceMetric{}, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return ServiceMetric{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return ServiceMetric{}, fmt.Errorf("Docker stats returned %s", response.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return ServiceMetric{}, errors.New("Docker stats response exceeds 1 MiB")
+	}
+	var stats dockerStats
+	if err = json.Unmarshal(data, &stats); err != nil {
+		return ServiceMetric{}, fmt.Errorf("decode Docker stats: %w", err)
+	}
+	metric := ServiceMetric{ServiceID: serviceID, CollectedAt: at, MemoryUsedBytes: stats.MemoryStats.Usage, MemoryLimitBytes: stats.MemoryStats.Limit}
+	cache := stats.MemoryStats.Stats["total_inactive_file"]
+	if cache == 0 {
+		cache = stats.MemoryStats.Stats["inactive_file"]
+	}
+	if cache < metric.MemoryUsedBytes {
+		metric.MemoryUsedBytes -= cache
+	} else if cache > 0 {
+		metric.MemoryUsedBytes = 0
+	}
+	previous := stats.PreCPUStats.CPUUsage.TotalUsage
+	previousSystem := stats.PreCPUStats.SystemUsage
+	current := stats.CPUStats.CPUUsage.TotalUsage
+	currentSystem := stats.CPUStats.SystemUsage
+	if current > previous && currentSystem > previousSystem {
+		cpus := stats.CPUStats.OnlineCPUs
+		if cpus == 0 {
+			cpus = uint32(len(stats.CPUStats.CPUUsage.PerCPU))
+		}
+		if cpus > 0 {
+			percent := float64(current-previous) / float64(currentSystem-previousSystem) * float64(cpus) * 100
+			metric.CPUPercent = &percent
+		}
+	}
+	return metric, nil
 }
 
 func Normalize(containers []containerSummary, at time.Time) Snapshot {
