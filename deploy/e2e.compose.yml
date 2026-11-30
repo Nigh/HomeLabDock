@@ -1,0 +1,103 @@
+services:
+  git-remote-init:
+    image: alpine:3.22
+    command:
+      - sh
+      - -ec
+      - apk add --no-cache git; test -d /data/e2e-git-remote.git || git init --bare --initial-branch=main /data/e2e-git-remote.git; chown -R 10001:10001 /data
+    volumes:
+      - e2e-data:/data
+
+  server:
+    image: homelabdock/server:e2e
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: server
+    restart: unless-stopped
+    environment:
+      HOMELABDOCK_ADDR: ":8080"
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_ADMIN_TOKEN: ${HOMELABDOCK_ADMIN_TOKEN:?Set a long local test admin token}
+      HOMELABDOCK_COOKIE_SECURE: "false"
+      HOMELABDOCK_GIT_REMOTE: file:///data/e2e-git-remote.git
+      HOMELABDOCK_GIT_BRANCH: main
+      HOMELABDOCK_LOG_MAINTENANCE_INTERVAL: 1m
+    volumes:
+      - e2e-data:/data
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      git-remote-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  ssh-test-a:
+    build:
+      context: ./tests/e2e/sshd
+    environment:
+      AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
+    expose:
+      - "22"
+
+  ssh-test-b:
+    build:
+      context: ./tests/e2e/sshd
+    environment:
+      AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
+    expose:
+      - "22"
+
+  sample-web:
+    image: nginx:alpine
+    expose:
+      - "80"
+
+  client-cn:
+    image: homelabdock/client:e2e
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: client
+    restart: unless-stopped
+    environment:
+      HOMELABDOCK_SERVER: http://server:8080
+      HOMELABDOCK_NODE_NAME: e2e-cn
+      HOMELABDOCK_NODE_TOKEN: ${HOMELABDOCK_E2E_CN_TOKEN:-}
+      HOMELABDOCK_SSH_TARGET: ssh-test-a:22
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_PROC_ROOT: /proc
+    volumes:
+      - e2e-cn-data:/data
+    depends_on:
+      server:
+        condition: service_healthy
+
+  client-us:
+    image: homelabdock/client:e2e
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: client
+    restart: unless-stopped
+    environment:
+      HOMELABDOCK_SERVER: http://server:8080
+      HOMELABDOCK_NODE_NAME: e2e-us
+      HOMELABDOCK_NODE_TOKEN: ${HOMELABDOCK_E2E_US_TOKEN:-}
+      HOMELABDOCK_SSH_TARGET: ssh-test-b:22
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_PROC_ROOT: /proc
+    volumes:
+      - e2e-us-data:/data
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  e2e-data:
+  e2e-cn-data:
+  e2e-us-data:

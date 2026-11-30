@@ -45,6 +45,8 @@ The tunnel forwards encrypted SSH bytes. HomeLabDock does not receive the SSH pr
 
 Requirements: Go 1.25+, Node.js 24+, npm, and an OpenSSH server reachable from the Client.
 
+For a local two-Client Docker environment with isolated SSH endpoints, a sample HTTP service, and a local Git remote, see [the Docker acceptance guide](docs/e2e.md).
+
 ```sh
 # Build the UI first; the static bundle is embedded in the Server binary.
 cd web && npm ci && npm run build && cd ..

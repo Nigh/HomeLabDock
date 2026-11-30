@@ -29,7 +29,7 @@
 
 ## Remaining against the supplied specification
 
-- Complete Docker Compose multi-node test environment with Git remote and monitored sample services. Locally, the Server has passed tests with two independent Clients, each SSH alias, SCP/SFTP transfers, and rsync in both directions.
+- Docker Compose local acceptance stack includes a Server, two Clients, two isolated SSH endpoints, sample HTTP service, and local bare Git remote. The stack was run end-to-end locally: both Clients connected, strict-host-key SSH and SCP round-trip passed through the reverse streams, and an inventory change pushed to the local bare remote. Declared sample-service vantage health was not exercised in that run. The separate integration suite also verifies both node aliases, browser terminal interaction/resize, and rsync in both directions when available.
 - FRP discovery, socket observations, automatic topology layout, and observed service-level network edges. systemd discovery currently covers system service state only; user-level units and unit-file details remain unsupported. PM2 discovery requires `pm2` on PATH and explicit access to each configured daemon socket.
 - High-rate live tail load/fault benchmarking and visual inspection of the browser UI.
 - Full historical service snapshot export. SOPS encryption/decryption is performed with the standard external CLI; there is no in-app secret editor or automated age identity backup.
