@@ -505,7 +505,7 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 		return fmt.Errorf("connect configured SSH endpoint: %w", err)
 	}
 	defer dst.Close()
-	return bridge(ctx, stream, dst)
+	return bridge(ctx, tunnel.NewFramedConn(stream), dst)
 }
 
 func bridge(ctx context.Context, a, b net.Conn) error {

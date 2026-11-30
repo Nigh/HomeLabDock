@@ -269,7 +269,7 @@ func (h *Hub) Dial(ctx context.Context, nodeName string, port uint16, local net.
 		return err
 	}
 	_ = stream.SetDeadline(time.Time{})
-	return bridge(ctx, local, stream)
+	return bridge(ctx, local, tunnel.NewFramedConn(stream))
 }
 
 func bridge(ctx context.Context, a, b net.Conn) error {

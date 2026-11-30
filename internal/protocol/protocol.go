@@ -2,7 +2,7 @@ package protocol
 
 import "time"
 
-const Version = 1
+const Version = 2
 
 type Hello struct {
 	Type     string `json:"type"`

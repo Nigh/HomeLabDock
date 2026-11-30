@@ -8,7 +8,7 @@
 - Secure initial admin secret supplied by environment; HTTP-only browser session.
 - One-time per-host token, 30-minute expiry, hashed verifiers, persistent Client credential, revoke operation.
 - Outbound WSS Client, protocol negotiation, yamux streams, bounded stream counts, reconnect backoff.
-- End-to-end SSH byte transport semantics (including half-close) over `labctl dial`, fixed Client SSH target and port.
+- End-to-end SSH byte transport semantics (including bounded framed half-close over yamux) over `labctl dial`, fixed Client SSH target and port. Docker/OpenSSH integration exercises a verified host key, public-key SSH command, and SCP upload/download.
 - Authenticated host inventory, topology/list views, search/filter, stale/unknown display, theme switch, enrollment and revocation UI.
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained for configurable 1–3650 days (30 by default) and latest sample shown in host detail. Client has a persistent 8 MiB queue with oldest-drop accounting.
 - Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
@@ -25,7 +25,7 @@
 
 ## Remaining against the supplied specification
 
-- Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
+- Docker-based multi-node end-to-end environment and rsync-specific acceptance coverage (OpenSSH commands and SCP’s default SFTP-based upload/download pass locally).
 - Historical metric downsampling, PM2/systemd/FRP discovery, host metadata and full service/connection topology.
 - Docker stdout, PM2, systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
 - Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.

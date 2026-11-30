@@ -25,35 +25,38 @@ func (c *MessageConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for c.reader == nil {
+	for {
 		if c.readClosed {
 			return 0, io.EOF
 		}
-		t, b, err := c.conn.ReadMessage()
-		if err != nil {
-			return 0, err
+		if c.reader == nil {
+			t, b, err := c.conn.ReadMessage()
+			if err != nil {
+				return 0, err
+			}
+			if t != websocket.BinaryMessage || len(b) == 0 {
+				return 0, errors.New("invalid stream message")
+			}
+			switch b[0] {
+			case 0:
+				c.reader = bytes.NewReader(b[1:])
+			case 1:
+				c.readClosed = true
+				return 0, io.EOF
+			default:
+				return 0, errors.New("invalid stream message type")
+			}
 		}
-		if t != websocket.BinaryMessage || len(b) == 0 {
-			return 0, errors.New("invalid stream message")
+		n, err := c.reader.Read(p)
+		if err == io.EOF {
+			c.reader = nil
+			if n > 0 {
+				return n, nil
+			}
+			continue
 		}
-		switch b[0] {
-		case 0:
-			c.reader = bytes.NewReader(b[1:])
-		case 1:
-			c.readClosed = true
-			return 0, io.EOF
-		default:
-			return 0, errors.New("invalid stream message type")
-		}
+		return n, err
 	}
-	n, err := c.reader.Read(p)
-	if err == io.EOF {
-		c.reader = nil
-		if n > 0 {
-			return n, nil
-		}
-	}
-	return n, err
 }
 
 func (c *MessageConn) Write(p []byte) (int, error) {

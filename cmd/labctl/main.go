@@ -110,16 +110,35 @@ func dial(args []string) {
 		os.Exit(1)
 	}
 	stream := tunnel.NewMessageConn(conn)
-	done := make(chan error, 2)
+	type copyResult struct {
+		input bool
+		err   error
+	}
+	done := make(chan copyResult, 2)
 	go func() {
 		_, e := io.Copy(stream, os.Stdin)
-		_ = stream.CloseWrite()
-		done <- e
+		if closeErr := stream.CloseWrite(); e == nil {
+			e = closeErr
+		}
+		done <- copyResult{input: true, err: e}
 	}()
-	go func() { _, e := io.Copy(os.Stdout, stream); done <- e }()
-	<-done
+	go func() {
+		_, e := io.Copy(os.Stdout, stream)
+		done <- copyResult{err: e}
+	}()
+	for range 2 {
+		result := <-done
+		if !result.input {
+			_ = os.Stdout.Close()
+		}
+		if result.err != nil {
+			_ = stream.Close()
+			_ = os.Stdout.Close()
+			fmt.Fprintln(os.Stderr, "dial stream ended:", result.err)
+			os.Exit(1)
+		}
+	}
 	_ = stream.Close()
-	<-done
 }
 func hosts(args []string) {
 	fs := flag.NewFlagSet("hosts", flag.ExitOnError)

@@ -164,7 +164,7 @@ docker build --target server -t homelabdock/server:dev .
 docker build --target client -t homelabdock/client:dev .
 ```
 
-The integration test starts a real Server and Client and forwards bytes to a local TCP echo endpoint. It verifies authenticated registration, inventory authorization, SSH stream half-close behavior, restricted-port handling, and session logout. It does not replace an OpenSSH/SCP test, real cross-border network testing, or Cloudflare Tunnel acceptance testing.
+The Go integration suite verifies authenticated registration, inventory authorization, half-close behavior, and restricted-port handling. When Docker and OpenSSH client tools are available, it also builds a temporary OpenSSH server, pins its host key, and verifies a real SSH command plus SCP upload/download through `labctl dial`. That test skips when Docker is unavailable. Neither test replaces real cross-border network or Cloudflare Tunnel acceptance testing.
 
 ## Known limitations
 

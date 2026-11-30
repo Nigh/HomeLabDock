@@ -20,7 +20,7 @@ sequenceDiagram
   O-->>H: SSH bytes remain encrypted end-to-end
 ```
 
-Node traffic uses a separate WebSocket from operator streams. Each SSH session is a yamux stream with independent flow control. Binary WebSocket messages carry yamux's framed stream. The operator WebSocket adapter adds data/half-close message types so SSH EOF can propagate without closing the response path.
+Node traffic uses a separate WebSocket from operator streams. Each SSH session is a yamux stream with independent flow control. After the Client reads the configured-port preamble, both ends wrap the stream in a bounded data-frame adapter that carries directional EOF markers; this preserves TCP half-close semantics even though yamux streams only expose full close. The operator WebSocket adapter has its own data/half-close framing so `labctl dial` can preserve the same semantics at the workstation boundary.
 
 ## Boundaries
 

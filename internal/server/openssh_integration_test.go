@@ -1,0 +1,171 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	hdclient "github.com/Nigh/HomeLabDock/internal/client"
+)
+
+func TestOpenSSHAndSCPThroughLabctlDial(t *testing.T) {
+	for _, binary := range []string{"docker", "ssh", "scp", "ssh-keygen", "ssh-keyscan", "go"} {
+		if _, err := exec.LookPath(binary); err != nil {
+			t.Skipf("%s is not installed", binary)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		t.Skipf("Docker daemon is unavailable: %s", strings.TrimSpace(string(output)))
+	}
+	work := t.TempDir()
+	privateKey := filepath.Join(work, "id_ed25519")
+	if output, err := exec.CommandContext(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", privateKey).CombinedOutput(); err != nil {
+		t.Fatalf("generate test SSH key: %v: %s", err, output)
+	}
+	publicKey, err := os.ReadFile(privateKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(work, "authorized_keys"), publicKey, 0600); err != nil {
+		t.Fatal(err)
+	}
+	dockerfile := `FROM alpine:3.22
+RUN apk add --no-cache openssh-server \
+ && adduser -D -s /bin/sh ops \
+ && echo 'ops:integration-test-only' | chpasswd \
+ && mkdir -p /run/sshd /home/ops/.ssh /home/ops/upload \
+ && ssh-keygen -A \
+ && printf '\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nAllowUsers ops\nLogLevel DEBUG1\n' >> /etc/ssh/sshd_config
+COPY authorized_keys /home/ops/.ssh/authorized_keys
+RUN chmod 700 /home/ops/.ssh \
+ && chmod 600 /home/ops/.ssh/authorized_keys \
+ && chown -R ops:ops /home/ops
+CMD ["/usr/sbin/sshd", "-D", "-e"]
+`
+	if err = os.WriteFile(filepath.Join(work, "Dockerfile"), []byte(dockerfile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image := fmt.Sprintf("homelabdock-sshd-test:%d", time.Now().UnixNano())
+	if output, buildErr := exec.CommandContext(ctx, "docker", "build", "-t", image, work).CombinedOutput(); buildErr != nil {
+		t.Fatalf("build SSH endpoint: %v: %s", buildErr, output)
+	}
+	defer exec.Command("docker", "image", "rm", "-f", image).Run()
+	container := fmt.Sprintf("homelabdock-sshd-test-%d", time.Now().UnixNano())
+	if output, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::22", image).CombinedOutput(); err != nil {
+		t.Fatalf("start SSH endpoint: %v: %s", err, output)
+	}
+	defer exec.Command("docker", "rm", "-f", container).Run()
+	portText := ""
+	waitFor(t, 20*time.Second, func() bool {
+		output, portErr := exec.CommandContext(ctx, "docker", "port", container, "22/tcp").Output()
+		if portErr != nil {
+			return false
+		}
+		_, portText, portErr = net.SplitHostPort(strings.TrimSpace(string(output)))
+		return portErr == nil && portText != ""
+	})
+	knownHosts := filepath.Join(work, "known_hosts")
+	waitFor(t, 20*time.Second, func() bool {
+		output, scanErr := exec.CommandContext(ctx, "ssh-keyscan", "-T", "1", "-t", "ed25519", "-p", portText, "127.0.0.1").CombinedOutput()
+		if scanErr != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(output), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && !strings.HasPrefix(fields[0], "#") {
+				if writeErr := os.WriteFile(knownHosts, []byte("ssh-node "+strings.Join(fields[1:], " ")+"\n"), 0600); writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				return true
+			}
+		}
+		return false
+	})
+
+	adminToken := strings.Repeat("s", 40)
+	app, err := New(filepath.Join(work, "server-data"), adminToken, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	enrollment, err := app.hub.CreateEnrollment("ssh-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := net.JoinHostPort("127.0.0.1", portText)
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "ssh-node", SSH: port, DataDir: filepath.Join(work, "client-data"), Token: enrollment}, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- agent.Run(clientCtx) }()
+	defer func() {
+		stopClient()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Client did not stop after cancellation")
+		}
+	}()
+	waitFor(t, 15*time.Second, func() bool {
+		nodes, nodesErr := app.hub.Nodes()
+		return nodesErr == nil && len(nodes) == 1 && nodes[0].Connected
+	})
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	labctl := filepath.Join(work, "labctl")
+	build := exec.CommandContext(ctx, "go", "build", "-o", labctl, "./cmd/labctl")
+	build.Dir = repoRoot
+	if output, buildErr := build.CombinedOutput(); buildErr != nil {
+		t.Fatalf("build labctl: %v: %s", buildErr, output)
+	}
+	sshOptions := []string{"-F", "/dev/null", "-p", portText, "-i", privateKey, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=ssh-node", "-o", "ProxyCommand=" + labctl + " dial ssh-node %p"}
+	ssh := exec.CommandContext(ctx, "ssh", append(sshOptions, "ops@ssh-node", "printf 'tunnel-ssh-ok'")...)
+	ssh.Dir = repoRoot
+	ssh.Env = append(os.Environ(), "HOMELABDOCK_SERVER="+origin.URL, "HOMELABDOCK_ADMIN_TOKEN="+adminToken)
+	output, err := ssh.CombinedOutput()
+	if err != nil || string(output) != "tunnel-ssh-ok" {
+		serverLog, _ := exec.Command("docker", "logs", container).CombinedOutput()
+		t.Fatalf("SSH through ProxyCommand: %v: %s\nsshd: %s", err, output, serverLog)
+	}
+
+	localFile := filepath.Join(work, "transfer.txt")
+	want := []byte("SCP transfer through the HomeLabDock tunnel\n")
+	if err = os.WriteFile(localFile, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	scpArgs := []string{"-F", "/dev/null", "-P", portText, "-i", privateKey, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=ssh-node", "-o", "ProxyCommand=" + labctl + " dial ssh-node %p", localFile, "ops@ssh-node:/home/ops/upload/transfer.txt"}
+	scp := exec.CommandContext(ctx, "scp", scpArgs...)
+	scp.Dir = repoRoot
+	scp.Env = ssh.Env
+	if output, err = scp.CombinedOutput(); err != nil {
+		t.Fatalf("SCP upload through ProxyCommand: %v: %s", err, output)
+	}
+	remoteCopy := filepath.Join(work, "downloaded.txt")
+	downloadArgs := []string{"-F", "/dev/null", "-P", portText, "-i", privateKey, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=ssh-node", "-o", "ProxyCommand=" + labctl + " dial ssh-node %p", "ops@ssh-node:/home/ops/upload/transfer.txt", remoteCopy}
+	download := exec.CommandContext(ctx, "scp", downloadArgs...)
+	download.Dir = repoRoot
+	download.Env = ssh.Env
+	if output, err = download.CombinedOutput(); err != nil {
+		t.Fatalf("SCP download through ProxyCommand: %v: %s", err, output)
+	}
+	got, err := os.ReadFile(remoteCopy)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("SCP round trip mismatch: got %q err=%v", got, err)
+	}
+}
