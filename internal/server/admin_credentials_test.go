@@ -35,6 +35,16 @@ func TestAdminTokenRotationPersistsAndRevokesPreviousCredentials(t *testing.T) {
 	if oldCookie == nil {
 		t.Fatal("login did not establish a session")
 	}
+	wrongToken, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/settings/admin-token", strings.NewReader(`{"current_token":"`+strings.Repeat("w", 40)+`"}`))
+	wrongToken.Header.Set("Authorization", "Bearer "+oldToken)
+	wrongResponse, err := http.DefaultClient.Do(wrongToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongResponse.Body.Close()
+	if wrongResponse.StatusCode != http.StatusUnauthorized || app.adminTokenValue() != oldToken {
+		t.Fatalf("wrong reauthentication status=%d token_changed=%t", wrongResponse.StatusCode, app.adminTokenValue() != oldToken)
+	}
 
 	request, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/settings/admin-token", bytes.NewBufferString(`{"current_token":"`+oldToken+`"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -119,6 +129,19 @@ func TestAdminTokenFileRejectsInsecureOrMalformedState(t *testing.T) {
 	}
 	if _, err := loadAdminToken(path, ""); err == nil {
 		t.Fatal("unsupported credential schema was accepted")
+	}
+	target := filepath.Join(filepath.Dir(path), "target.json")
+	if err := os.WriteFile(target, []byte(`{"schema_version":1,"token":"`+strings.Repeat("y", 40)+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAdminToken(path, ""); err == nil {
+		t.Fatal("symlinked credential file was accepted")
 	}
 }
 
