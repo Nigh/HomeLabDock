@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	c, err := client.New(client.Config{ServerURL: os.Getenv("HOMELABDOCK_SERVER"), Name: os.Getenv("HOMELABDOCK_NODE_NAME"), SSH: env("HOMELABDOCK_SSH_TARGET", "127.0.0.1:22"), DataDir: env("HOMELABDOCK_DATA_DIR", "/data"), Token: os.Getenv("HOMELABDOCK_NODE_TOKEN"), ProcRoot: env("HOMELABDOCK_PROC_ROOT", "/proc"), MetricsInterval: durationEnv("HOMELABDOCK_METRICS_INTERVAL", 30*time.Second)}, log)
+	c, err := client.New(client.Config{ServerURL: os.Getenv("HOMELABDOCK_SERVER"), Name: os.Getenv("HOMELABDOCK_NODE_NAME"), SSH: env("HOMELABDOCK_SSH_TARGET", "127.0.0.1:22"), DataDir: env("HOMELABDOCK_DATA_DIR", "/data"), Token: os.Getenv("HOMELABDOCK_NODE_TOKEN"), ProcRoot: env("HOMELABDOCK_PROC_ROOT", "/proc"), FilesystemRoot: os.Getenv("HOMELABDOCK_FILESYSTEM_ROOT"), MetricsInterval: durationEnv("HOMELABDOCK_METRICS_INTERVAL", 30*time.Second), LogFiles: pathList(os.Getenv("HOMELABDOCK_LOG_FILES"))}, log)
 	if err != nil {
 		log.Error("configuration invalid", "error", err)
 		os.Exit(2)
@@ -40,4 +41,14 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func pathList(value string) []string {
+	var paths []string
+	for _, path := range strings.Split(value, ",") {
+		if path = strings.TrimSpace(path); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }

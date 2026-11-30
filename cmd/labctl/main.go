@@ -31,6 +31,8 @@ func main() {
 		dial(os.Args[2:])
 	case "hosts":
 		hosts(os.Args[2:])
+	case "logs":
+		queryLogs(os.Args[2:])
 	case "ssh-config":
 		sshConfig(os.Args[2:])
 	case "generate-token":
@@ -44,7 +46,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl logs [options]           search indexed log records\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
 }
 func serverURL() string {
 	v := os.Getenv("HOMELABDOCK_SERVER")
@@ -162,6 +164,75 @@ func hosts(args []string) {
 		fmt.Printf("%-24s %-8s last seen %s\n", n.Name, state, n.LastSeen.Format(time.RFC3339))
 	}
 }
+func queryLogs(args []string) {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	host := fs.String("host", "", "filter by host name")
+	service := fs.String("service", "", "filter by service")
+	query := fs.String("q", "", "search message or source")
+	sinceText := fs.String("since", "1h", "time window such as 30m or 24h")
+	limit := fs.Int("limit", 100, "maximum records (1-500)")
+	offset := fs.Int("offset", 0, "pagination offset")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+	duration, err := time.ParseDuration(*sinceText)
+	if err != nil || duration <= 0 || duration > 30*24*time.Hour {
+		fmt.Fprintln(os.Stderr, "--since must be a duration up to 30 days")
+		os.Exit(2)
+	}
+	if *limit < 1 || *limit > 500 || *offset < 0 {
+		fmt.Fprintln(os.Stderr, "--limit must be 1-500 and --offset must be non-negative")
+		os.Exit(2)
+	}
+	endpoint, err := url.Parse(strings.TrimRight(serverURL(), "/") + "/api/logs")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	params := endpoint.Query()
+	params.Set("since", time.Now().Add(-duration).UTC().Format(time.RFC3339))
+	params.Set("limit", strconv.Itoa(*limit))
+	params.Set("offset", strconv.Itoa(*offset))
+	params.Set("host", *host)
+	params.Set("service", *service)
+	params.Set("q", *query)
+	endpoint.RawQuery = params.Encode()
+	req, _ := http.NewRequest(http.MethodGet, endpoint.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken())
+	accessHeaders(req.Header)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "server returned", resp.Status)
+		os.Exit(1)
+	}
+	var result struct {
+		Schema int `json:"schema_version"`
+		Logs   []struct {
+			ID        string    `json:"id"`
+			Timestamp time.Time `json:"timestamp"`
+			Host      string    `json:"host"`
+			Service   string    `json:"service"`
+			Severity  string    `json:"severity"`
+			Message   string    `json:"message"`
+		} `json:"logs"`
+	}
+	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(result)
+		return
+	}
+	for _, entry := range result.Logs {
+		fmt.Printf("%s %-18s %-20s %-8s %q\n", entry.Timestamp.Format(time.RFC3339), entry.Host, entry.Service, entry.Severity, entry.Message)
+	}
+}
+
 func sshConfig(args []string) {
 	fs := flag.NewFlagSet("ssh-config", flag.ExitOnError)
 	user := fs.String("user", "ops", "SSH user")

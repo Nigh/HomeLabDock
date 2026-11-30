@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
-  type View = 'topology' | 'hosts';
-  type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number };
+  type View = 'topology' | 'hosts' | 'logs';
+  type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
+  type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');
@@ -14,6 +15,7 @@
   let theme = $state<'xianii' | 'xianii-light'>('xianii');
   let selected = $state<string | null>(null);
   let latestMetric = $state<HostMetric | null>(null);
+  let metricHistory = $state<HostMetric[]>([]);
   let metricLoading = $state(false);
   let enrollDialog = $state<HTMLDialogElement>();
   let enrollmentName = $state('');
@@ -23,6 +25,11 @@
   let confirmingRevoke = $state(false);
   let updatedAt = $state<Date | null>(null);
   let loading = $state(true);
+  let logs = $state<LogEntry[]>([]);
+  let logsLoading = $state(false);
+  let logQuery = $state('');
+  let logHost = $state('');
+  let logOffset = $state(0);
 
   const staleAfterMs = 90_000;
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
@@ -45,8 +52,9 @@
       const body: { schema_version: number; as_of: string; nodes: Node[] } = await response.json();
       nodes = body.nodes;
       updatedAt = new Date(body.as_of);
-      if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; }
+      if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
       if (selected) await loadSelectedMetrics(selected);
+      if (view === 'logs') await loadLogs();
       confirmingRevoke = false;
       error = '';
     } catch {
@@ -56,24 +64,52 @@
     }
   }
 
+  async function loadLogs(offset = logOffset) {
+    logsLoading = true;
+    try {
+      const params = new URLSearchParams({ limit: '100', offset: String(offset), since: new Date(Date.now() - 60 * 60 * 1000).toISOString() });
+      if (logHost) params.set('host', logHost);
+      if (logQuery.trim()) params.set('q', logQuery.trim());
+      const response = await fetch(`/api/logs?${params}`);
+      if (!response.ok) throw new Error('Could not load logs.');
+      const body: { logs: LogEntry[] } = await response.json();
+      logs = body.logs;
+      logOffset = offset;
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : 'Could not load logs.';
+    } finally {
+      logsLoading = false;
+    }
+  }
+
   async function loadSelectedMetrics(nodeID: string) {
     metricLoading = true;
     try {
-      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&limit=1`);
+      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&limit=120`);
       if (!response.ok) throw new Error('Metrics are not available.');
       const body: { points: HostMetric[] } = await response.json();
       latestMetric = body.points[0] ?? null;
+      metricHistory = body.points.slice().reverse();
     } catch {
       latestMetric = null;
+      metricHistory = [];
     } finally {
       metricLoading = false;
     }
+  }
+
+  function metricPath(key: 'cpu_percent' | 'memory_used_percent') {
+    const values = metricHistory.map((sample) => sample[key]).filter((value): value is number => value != null);
+    if (values.length < 2) return '';
+    const max = Math.max(100, ...values);
+    return values.map((value, index) => `${index === 0 ? 'M' : 'L'} ${(index * 100 / (values.length - 1)).toFixed(1)} ${(30 - value * 26 / max).toFixed(1)}`).join(' ');
   }
 
   function chooseHost(nodeID: string) {
     confirmingRevoke = false;
     selected = selected === nodeID ? null : nodeID;
     latestMetric = null;
+    metricHistory = [];
     if (selected) void loadSelectedMetrics(selected);
   }
 
@@ -227,6 +263,9 @@
         <button class:active={view === 'hosts'} onclick={() => view = 'hosts'} aria-current={view === 'hosts' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="5" rx="1"/><rect x="3" y="12" width="14" height="5" rx="1"/><path d="M6 5.5h.1m-.1 9h.1"/></svg>Hosts <span class="nav-count">{nodes.length}</span>
         </button>
+        <button class:active={view === 'logs'} onclick={() => { view = 'logs'; void loadLogs(); }} aria-current={view === 'logs' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12M4 8h12M4 12h8M4 16h12"/></svg>Logs
+        </button>
       </nav>
       <div class="sidebar-bottom">
         <div class="server-chip"><span class="status-dot online"></span><div><strong>Server</strong><small>Connected locally</small></div></div>
@@ -236,7 +275,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : 'Hosts'}</strong></div>
+        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : 'Logs'}</strong></div>
         <div class="top-actions">
           <span class="live-state"><span class="status-dot online"></span>Server online</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
@@ -247,25 +286,32 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : 'Hosts'}</h1><p>See which hosts are connected to your HomeLabDock Server.</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : 'Centralized logs'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
-          <button class="refresh-button" onclick={() => void refresh()} disabled={loading} aria-label="Refresh host status"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
+          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : void refresh()} disabled={loading || logsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
           </div>
         </div>
 
         {#if error}<div class="inline-alert" role="status"><span class="alert-mark">!</span><span>{error}</span><button aria-label="Dismiss message" onclick={() => error = ''}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>{/if}
 
-        <section class="overview-strip" aria-label="Host status summary">
+        {#if view !== 'logs'}<section class="overview-strip" aria-label="Host status summary">
           <div class="overview-item"><span class="overview-label">MANAGED HOSTS</span><strong>{nodes.length.toString().padStart(2, '0')}</strong></div>
           <span class="overview-divider"></span>
           <div class="overview-item"><span class="overview-label">CONNECTED</span><strong class="metric-online"><i class="status-dot online"></i>{onlineCount.toString().padStart(2, '0')}</strong></div>
           <span class="overview-divider"></span>
           <div class="overview-item"><span class="overview-label">UNKNOWN / STALE</span><strong class="metric-muted"><i class="status-dot unknown"></i>{unknownCount.toString().padStart(2, '0')}</strong></div>
           <div class="overview-updated"><span>OBSERVED</span><strong>{updatedAt ? updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</strong></div>
-        </section>
+        </section>{/if}
 
-        <div class="map-toolbar">
+        {#if view === 'logs'}
+          <form class="logs-toolbar" onsubmit={(event) => { event.preventDefault(); logOffset = 0; void loadLogs(0); }}>
+            <label><span>Host</span><select bind:value={logHost}><option value="">All hosts</option>{#each nodes as node}<option value={node.name}>{node.name}</option>{/each}</select></label>
+            <label class="logs-search"><span>Text search</span><input bind:value={logQuery} placeholder="Search message or source" /></label>
+            <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
+            <span class="logs-range">Last hour · up to 100 records</span>
+          </form>
+        {:else}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
             <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
             <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
@@ -274,9 +320,17 @@
             <label class="search-field"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.5"/><path d="m13 13 4 4"/></svg><span class="sr-only">Search hosts</span><input bind:value={query} placeholder="Search hosts" /></label>
             <label class="filter-select"><span class="sr-only">Filter host state</span><select bind:value={filter}><option value="all">All states</option><option value="online">Online</option><option value="unknown">Unknown / stale</option></select></label>
           </div>
-        </div>
+        </div>{/if}
 
-        {#if loading && nodes.length === 0}
+        {#if view === 'logs'}
+          <section class="logs-panel" aria-label="Log records">
+            <div class="logs-panel-heading"><strong>{logs.length} records</strong><span>Newest first</span></div>
+            {#if logsLoading && logs.length === 0}<div class="logs-empty">Loading log records…</div>
+            {:else if logs.length === 0}<div class="logs-empty">No records match this time range and filter. Configure HOMELABDOCK_LOG_FILES on a Client to start collecting.</div>
+            {:else}<div class="logs-list">{#each logs as entry (`${entry.host}:${entry.id}`)}<article class="log-entry"><time datetime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString()}</time><span class="log-host">{entry.host}</span><span class="log-service">{entry.service}</span><span class="log-severity" data-severity={entry.severity.toLowerCase()}>{entry.severity || '—'}</span><code>{entry.message}</code><small>{entry.source}</small></article>{/each}</div>{/if}
+            <div class="logs-pagination"><button class="text-button" onclick={() => void loadLogs(Math.max(0, logOffset - 100))} disabled={logOffset === 0 || logsLoading}>Newer</button><span>{logOffset + 1}–{logOffset + logs.length}</span><button class="text-button" onclick={() => void loadLogs(logOffset + 100)} disabled={logs.length < 100 || logsLoading}>Older</button></div>
+          </section>
+        {:else if loading && nodes.length === 0}
           <div class="empty-surface loading-surface"><span class="loading-mark"></span><p>Loading observed host state…</p></div>
         {:else if nodes.length === 0}
           <section class="empty-surface" aria-labelledby="empty-title">
@@ -335,7 +389,8 @@
               <div class="metric-heading"><h3>Latest host sample</h3><span>{latestMetric ? timeAgo(latestMetric.collected_at) : ''}</span></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
               {:else if latestMetric}
-                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div></div>
+                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}</div>
+                <div class="metric-charts"><div><span>CPU · recent samples</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · recent samples</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div></div>
                 <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()}</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>

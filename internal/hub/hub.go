@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/Nigh/HomeLabDock/internal/storage"
@@ -146,6 +147,21 @@ func (h *Hub) Observe(token string, sample metrics.Snapshot) error {
 
 func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return h.store.Metrics(nodeID, limit)
+}
+
+func (h *Hub) IngestLogs(token string, records []logs.Record) error {
+	node, err := h.store.Authenticate(token)
+	if err != nil {
+		return err
+	}
+	if err = h.store.AddLogs(node, records); err != nil {
+		return err
+	}
+	return h.store.Touch(node.ID)
+}
+
+func (h *Hub) QueryLogs(nodeName, service, query string, since time.Time, limit, offset int) ([]logs.Entry, error) {
+	return h.store.QueryLogs(nodeName, service, query, since, limit, offset)
 }
 
 func (h *Hub) CreateEnrollment(name string) (string, error) { return h.store.CreateEnrollment(name) }

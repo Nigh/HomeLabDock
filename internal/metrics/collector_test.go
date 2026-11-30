@@ -47,4 +47,8 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 	if second.UptimeSeconds != 12345.5 || second.Load1 != 0.15 {
 		t.Fatalf("unexpected runtime sample: %+v", second)
 	}
+	disk, err := NewCollector(root, t.TempDir()).Collect()
+	if err != nil || disk.DiskTotalBytes == 0 || disk.DiskAvailableBytes == 0 || disk.DiskUsedPercent == nil {
+		t.Fatalf("optional filesystem metrics unavailable: %+v err=%v", disk, err)
+	}
 }

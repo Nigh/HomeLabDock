@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -23,15 +24,25 @@ type Snapshot struct {
 	UptimeSeconds        float64   `json:"uptime_seconds"`
 	NetworkReceivedBytes uint64    `json:"network_received_bytes"`
 	NetworkSentBytes     uint64    `json:"network_sent_bytes"`
+	DiskTotalBytes       uint64    `json:"disk_total_bytes,omitempty"`
+	DiskAvailableBytes   uint64    `json:"disk_available_bytes,omitempty"`
+	DiskUsedPercent      *float64  `json:"disk_used_percent,omitempty"`
 }
 
 type cpuCounters struct{ total, idle uint64 }
 type Collector struct {
 	procRoot string
+	diskRoot string
 	previous *cpuCounters
 }
 
-func NewCollector(procRoot string) *Collector { return &Collector{procRoot: procRoot} }
+func NewCollector(procRoot string, diskRoot ...string) *Collector {
+	c := &Collector{procRoot: procRoot}
+	if len(diskRoot) > 0 {
+		c.diskRoot = diskRoot[0]
+	}
+	return c
+}
 
 func (c *Collector) Collect() (Snapshot, error) {
 	if c.procRoot == "" {
@@ -86,6 +97,19 @@ func (c *Collector) Collect() (Snapshot, error) {
 	_ = netdev.Close()
 	if err != nil {
 		return Snapshot{}, err
+	}
+	if c.diskRoot != "" {
+		var stat syscall.Statfs_t
+		if err = syscall.Statfs(c.diskRoot, &stat); err != nil {
+			return Snapshot{}, fmt.Errorf("stat filesystem: %w", err)
+		}
+		s.DiskTotalBytes = uint64(stat.Blocks) * uint64(stat.Bsize)
+		s.DiskAvailableBytes = uint64(stat.Bavail) * uint64(stat.Bsize)
+		free := uint64(stat.Bfree) * uint64(stat.Bsize)
+		if s.DiskTotalBytes > 0 {
+			used := float64(s.DiskTotalBytes-free) * 100 / float64(s.DiskTotalBytes)
+			s.DiskUsedPercent = &used
+		}
 	}
 	return s, nil
 }

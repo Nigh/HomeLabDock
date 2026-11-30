@@ -25,7 +25,7 @@ The administrator token is a bearer credential. Protect it like a root-equivalen
 
 ## Data and limits
 
-Current persisted operational metadata consists of host IDs, names, token verifiers, and connection times. The UI treats disconnected hosts as unknown/offline observations; it does not claim their services are down. Host CPU, memory, load, uptime, and network counters are collected from the configured procfs mount and stored for 30 days. Disk capacity, service discovery, and log collection are not yet implemented. Offline metric buffering is bounded to 8 MiB and drops the oldest samples when full.
+Persisted state includes host IDs and credential verifiers, 30-day metric history, and 30-day indexed logs in JSONL segments outside SQLite. The Client only reads operator-configured log files; it starts at EOF, caps each message at 64 KiB, and keeps an 8 MiB offline queue. The Server log directory has a default 10 GiB quota configurable with `HOMELABDOCK_LOG_QUOTA_BYTES`. Collected log content and source metadata are untrusted data and are escaped by Svelte in the UI. Disk capacity metrics are optional and require an explicit read-only mount root; service discovery is not yet implemented. Offline metric and log queues both drop oldest data when full and report drops after successful reconnection.
 
 A fully compromised Server process can access its administrator token in its environment and can authorize SSH byte streams to managed configured endpoints. Tunnel encryption cannot protect against a compromised Server endpoint. The repository does not claim shell-command audit logging because SSH is end-to-end encrypted.
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -185,6 +186,73 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&p)
 		return len(p.Nodes) == 1 && !p.Nodes[0].Connected
 	})
+}
+
+func TestConfiguredLogBatchUsesNodeCredentialAndIsQueryable(t *testing.T) {
+	admin := strings.Repeat("b", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	enrollment, err := app.hub.CreateEnrollment("log-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "log-node", SSH: "127.0.0.1:22", DataDir: dataDir, Token: enrollment}, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- agent.Run(ctx) }()
+	waitFor(t, 5*time.Second, func() bool {
+		_, err := os.Stat(dataDir + "/identity.json")
+		return err == nil
+	})
+	identity, err := os.ReadFile(dataDir + "/identity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clientIdentity struct {
+		Token string `json:"token"`
+	}
+	if err = json.Unmarshal(identity, &clientIdentity); err != nil || clientIdentity.Token == "" {
+		t.Fatalf("missing persistent node credential: %v", err)
+	}
+	body := `{"records":[{"id":"log-1","timestamp":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","service":"api","source":"/var/log/api.log","stream":"file","severity":"ERROR","message":"upstream timeout"}]}`
+	request, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/logs", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+clientIdentity.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("log ingestion status: %d", response.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/logs?q=timeout", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var result struct {
+		Logs []struct {
+			Host    string `json:"host"`
+			Message string `json:"message"`
+		} `json:"logs"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || len(result.Logs) != 1 || result.Logs[0].Host != "log-node" {
+		t.Fatalf("log query: status=%d results=%+v err=%v", response.StatusCode, result.Logs, err)
+	}
+	cancel()
+	<-done
 }
 
 func TestLoginSetsHttpOnlySessionAndLogoutRevokesIt(t *testing.T) {

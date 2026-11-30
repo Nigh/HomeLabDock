@@ -8,11 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/Nigh/HomeLabDock/internal/auth"
+	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
 
@@ -23,9 +28,23 @@ type Node struct {
 	LastSeen  time.Time `json:"last_seen"`
 }
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db       *sql.DB
+	logDir   string
+	logQuota int64
+	logsMu   sync.Mutex
+}
+
+var ErrLogQuota = errors.New("log storage quota reached")
 
 func Open(path string) (*Store, error) {
+	return OpenWithLogQuota(path, 10<<30)
+}
+
+func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
+	if logQuota < 1<<20 {
+		return nil, errors.New("log quota must be at least 1 MiB")
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
@@ -41,6 +60,7 @@ func Open(path string) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, token_hash TEXT NOT NULL UNIQUE, last_seen TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS enrollment_tokens (token_hash TEXT PRIMARY KEY, node_name TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS metrics (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, collected_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,collected_at))`,
+		`CREATE TABLE IF NOT EXISTS log_records (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, record_id TEXT NOT NULL, collected_at TEXT NOT NULL, service TEXT NOT NULL, source TEXT NOT NULL, severity TEXT NOT NULL, segment TEXT NOT NULL, offset INTEGER NOT NULL, length INTEGER NOT NULL, PRIMARY KEY(node_id,record_id))`,
 	}
 	for i, migration := range migrations {
 		version := i + 1
@@ -74,7 +94,22 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db}, nil
+	logDir := filepath.Join(filepath.Dir(path), "logs")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS logs_by_time ON log_records(collected_at)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	for _, index := range []string{`CREATE INDEX IF NOT EXISTS logs_by_node_time ON log_records(node_id,collected_at DESC)`, `CREATE INDEX IF NOT EXISTS logs_by_service_time ON log_records(service,collected_at DESC)`} {
+		if _, err := db.Exec(index); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return &Store{db: db, logDir: logDir, logQuota: logQuota}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -201,6 +236,9 @@ func (s *Store) RecordMetrics(nodeID string, sample metrics.Snapshot) error {
 		return errors.New("observation timestamp is outside the accepted window")
 	}
 	values := []float64{sample.MemoryUsedPercent, sample.Load1, sample.Load5, sample.Load15, sample.UptimeSeconds}
+	if sample.DiskUsedPercent != nil {
+		values = append(values, *sample.DiskUsedPercent)
+	}
 	if sample.CPUPercent != nil {
 		values = append(values, *sample.CPUPercent)
 	}
@@ -212,7 +250,10 @@ func (s *Store) RecordMetrics(nodeID string, sample metrics.Snapshot) error {
 	if sample.CPUPercent != nil && *sample.CPUPercent > 100 {
 		return errors.New("CPU percentage exceeds 100")
 	}
-	if sample.MemoryUsedPercent > 100 || sample.MemoryAvailableBytes > sample.MemoryTotalBytes {
+	if sample.DiskUsedPercent != nil && *sample.DiskUsedPercent > 100 {
+		return errors.New("disk percentage exceeds 100")
+	}
+	if sample.MemoryUsedPercent > 100 || sample.MemoryAvailableBytes > sample.MemoryTotalBytes || sample.DiskAvailableBytes > sample.DiskTotalBytes {
 		return errors.New("memory observation is invalid")
 	}
 	payload, err := json.Marshal(sample)
@@ -252,4 +293,196 @@ func (s *Store) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 		out = append(out, sample)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) AddLogs(node Node, records []logs.Record) error {
+	if len(records) == 0 || len(records) > 128 {
+		return errors.New("log batch must contain 1 to 128 records")
+	}
+	s.logsMu.Lock()
+	defer s.logsMu.Unlock()
+	if err := s.expireLogs(time.Now().UTC().Add(-30 * 24 * time.Hour)); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	bySegment := map[string][]logs.Entry{}
+	seen := map[string]bool{}
+	for _, record := range records {
+		if record.ID == "" || len(record.ID) > 128 || len(record.Message) > 64<<10 || len(record.Service) > 256 || len(record.Source) > 256 || len(record.Severity) > 32 {
+			return errors.New("invalid log record size or identity")
+		}
+		if record.Timestamp.IsZero() || record.Timestamp.After(time.Now().Add(time.Minute)) {
+			return errors.New("log timestamp is outside the accepted retention window")
+		}
+		if record.Timestamp.Before(time.Now().Add(-30 * 24 * time.Hour)) {
+			continue
+		}
+		if seen[record.ID] {
+			continue
+		}
+		seen[record.ID] = true
+		var exists int
+		if err := tx.QueryRow(`SELECT count(*) FROM log_records WHERE node_id=? AND record_id=?`, node.ID, record.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists != 0 {
+			continue
+		}
+		day := record.Timestamp.UTC().Format("2006-01-02")
+		bySegment[day] = append(bySegment[day], logs.Entry{Record: record, Host: node.Name})
+	}
+	newBytes := int64(0)
+	for _, entries := range bySegment {
+		for _, entry := range entries {
+			line, err := json.Marshal(entry)
+			if err != nil {
+				return err
+			}
+			newBytes += int64(len(line) + 1)
+		}
+	}
+	used, err := dirSize(s.logDir)
+	if err != nil {
+		return err
+	}
+	if used+newBytes > s.logQuota {
+		return ErrLogQuota
+	}
+	for day, entries := range bySegment {
+		path := filepath.Join(s.logDir, day+".jsonl")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return err
+		}
+		if err = f.Chmod(0600); err != nil {
+			f.Close()
+			return err
+		}
+		stat, statErr := f.Stat()
+		if statErr != nil {
+			f.Close()
+			return statErr
+		}
+		position := stat.Size()
+		for _, entry := range entries {
+			line, marshalErr := json.Marshal(entry)
+			if marshalErr != nil {
+				err = marshalErr
+				break
+			}
+			line = append(line, '\n')
+			if _, err = f.Write(line); err != nil {
+				break
+			}
+			if _, err = tx.Exec(`INSERT INTO log_records(node_id,record_id,collected_at,service,source,severity,segment,offset,length) VALUES(?,?,?,?,?,?,?,?,?)`, node.ID, entry.ID, entry.Timestamp.UTC().Format(time.RFC3339Nano), entry.Service, entry.Source, entry.Severity, day+".jsonl", position, len(line)); err != nil {
+				break
+			}
+			position += int64(len(line))
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.expireLogs(time.Now().UTC().Add(-30 * 24 * time.Hour))
+}
+
+func dirSize(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	var size int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return 0, err
+		}
+		size += info.Size()
+	}
+	return size, nil
+}
+
+func (s *Store) QueryLogs(nodeName, service, query string, since time.Time, limit, offset int) ([]logs.Entry, error) {
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	if offset < 0 || offset > 100000 {
+		return nil, errors.New("invalid log offset")
+	}
+	rows, err := s.db.Query(`SELECT l.segment,l.offset,l.length FROM log_records l JOIN nodes n ON n.id=l.node_id WHERE (?='' OR n.name=?) AND (?='' OR l.service=?) AND (?='' OR l.collected_at>=?) ORDER BY l.collected_at DESC`, nodeName, nodeName, service, service, since.UTC().Format(time.RFC3339Nano), since.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []logs.Entry
+	matched := 0
+	for rows.Next() {
+		var segment string
+		var position, length int64
+		if err = rows.Scan(&segment, &position, &length); err != nil {
+			return nil, err
+		}
+		f, openErr := os.Open(filepath.Join(s.logDir, filepath.Base(segment)))
+		if openErr != nil {
+			return nil, openErr
+		}
+		line := make([]byte, length)
+		_, readErr := f.ReadAt(line, position)
+		f.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		var entry logs.Entry
+		if err = json.Unmarshal(line, &entry); err != nil {
+			return nil, err
+		}
+		if query != "" && !strings.Contains(strings.ToLower(entry.Message), strings.ToLower(query)) && !strings.Contains(strings.ToLower(entry.Source), strings.ToLower(query)) {
+			continue
+		}
+		if matched < offset {
+			matched++
+			continue
+		}
+		out = append(out, entry)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) expireLogs(before time.Time) error {
+	cutoff := before.UTC().Format("2006-01-02")
+	if _, err := s.db.Exec(`DELETE FROM log_records WHERE collected_at < ?`, before.UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(s.logDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && len(entry.Name()) == len("2006-01-02.jsonl") && entry.Name()[:10] < cutoff {
+			if err = os.Remove(filepath.Join(s.logDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }

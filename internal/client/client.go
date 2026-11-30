@@ -31,20 +31,23 @@ import (
 const maxStreams = 32
 
 type Config struct {
-	ServerURL, Name, SSH, DataDir, Token, ProcRoot string
-	MetricsInterval                                time.Duration
+	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot string
+	LogFiles                                                       []string
+	MetricsInterval                                                time.Duration
 }
 type identity struct {
 	NodeName string `json:"node_name"`
 	Token    string `json:"token"`
 }
 type Client struct {
-	cfg     Config
-	log     *slog.Logger
-	sem     chan struct{}
-	metrics *metrics.Collector
-	queue   *metricQueue
-	http    *http.Client
+	cfg      Config
+	log      *slog.Logger
+	sem      chan struct{}
+	metrics  *metrics.Collector
+	queue    *metricQueue
+	logQueue *logQueue
+	fileLogs *fileCollector
+	http     *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -76,7 +79,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot), queue: newMetricQueue(cfg.DataDir), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -177,7 +180,9 @@ func (c *Client) connect(ctx context.Context) error {
 	metricsCtx, stopMetrics := context.WithCancel(ctx)
 	metricsDone := make(chan struct{})
 	go func() { defer close(metricsDone); c.collectMetrics(metricsCtx) }()
-	defer func() { stopMetrics(); <-metricsDone }()
+	logsDone := make(chan struct{})
+	go func() { defer close(logsDone); c.collectLogs(metricsCtx) }()
+	defer func() { stopMetrics(); <-metricsDone; <-logsDone }()
 	var wg sync.WaitGroup
 	for {
 		stream, err := mux.AcceptStream()
@@ -200,6 +205,37 @@ func (c *Client) connect(ctx context.Context) error {
 				c.log.Debug("SSH stream closed", "error", err)
 			}
 		}()
+	}
+}
+
+func (c *Client) collectLogs(ctx context.Context) {
+	if len(c.cfg.LogFiles) == 0 {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		records, err := c.fileLogs.Collect()
+		if err != nil {
+			c.log.Warn("read configured logs failed", "error", err)
+		} else if err = c.logQueue.Enqueue(records); err != nil {
+			c.log.Error("persist offline logs failed", "error", err)
+		} else if err = c.fileLogs.Commit(); err != nil {
+			c.log.Error("persist log cursors failed", "error", err)
+		} else if err = c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
+			c.log.Warn("log upload failed", "error", err)
+		} else if err == nil {
+			if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
+				c.log.Warn("read dropped log count failed", "error", dropErr)
+			} else if dropped > 0 {
+				c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

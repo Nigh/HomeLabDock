@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Nigh/HomeLabDock/internal/hub"
+	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
@@ -43,7 +44,15 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "HomeLabDock.db")
-	store, err := storage.Open(dbPath)
+	logQuota := int64(10 << 30)
+	if configured := os.Getenv("HOMELABDOCK_LOG_QUOTA_BYTES"); configured != "" {
+		parsed, parseErr := strconv.ParseInt(configured, 10, 64)
+		if parseErr != nil || parsed < 1<<20 {
+			return nil, errors.New("HOMELABDOCK_LOG_QUOTA_BYTES must be an integer of at least 1048576")
+		}
+		logQuota = parsed
+	}
+	store, err := storage.OpenWithLogQuota(dbPath, logQuota)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +70,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
 	mux.HandleFunc("GET /api/metrics", s.metrics)
+	mux.HandleFunc("POST /api/logs", s.ingestLogs)
+	mux.HandleFunc("GET /api/logs", s.queryLogs)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
 	mux.HandleFunc("GET /api/dial", s.dial)
 	mux.Handle("/", webui.Handler())
@@ -207,6 +218,79 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		Schema int `json:"schema_version"`
 		Points any `json:"points"`
 	}{1, points})
+}
+
+func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	if token == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var input struct {
+		Records []logs.Record `json:"records"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || len(input.Records) == 0 || len(input.Records) > 128 {
+		http.Error(w, "invalid log batch", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.IngestLogs(token, input.Records); err != nil {
+		if errors.Is(err, storage.ErrLogQuota) {
+			http.Error(w, "log storage quota reached", http.StatusInsufficientStorage)
+			return
+		}
+		http.Error(w, "log batch rejected", http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if len(r.URL.Query().Get("host")) > 128 || len(r.URL.Query().Get("service")) > 256 || len(r.URL.Query().Get("q")) > 512 {
+		http.Error(w, "log filter is too long", http.StatusBadRequest)
+		return
+	}
+	limit, offset := 100, 0
+	var err error
+	if value := r.URL.Query().Get("limit"); value != "" {
+		limit, err = strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > 500 {
+			http.Error(w, "limit must be between 1 and 500", http.StatusBadRequest)
+			return
+		}
+	}
+	if value := r.URL.Query().Get("offset"); value != "" {
+		offset, err = strconv.Atoi(value)
+		if err != nil || offset < 0 || offset > 100000 {
+			http.Error(w, "invalid log offset", http.StatusBadRequest)
+			return
+		}
+	}
+	var since time.Time
+	if value := r.URL.Query().Get("since"); value != "" {
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			http.Error(w, "invalid since timestamp", http.StatusBadRequest)
+			return
+		}
+		since = parsed
+	}
+	entries, err := s.hub.QueryLogs(r.URL.Query().Get("host"), r.URL.Query().Get("service"), r.URL.Query().Get("q"), since, limit, offset)
+	if err != nil {
+		http.Error(w, "logs unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int          `json:"schema_version"`
+		Logs   []logs.Entry `json:"logs"`
+	}{1, entries})
 }
 
 func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {

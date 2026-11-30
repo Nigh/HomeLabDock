@@ -11,13 +11,16 @@
 - End-to-end SSH byte transport semantics (including half-close) over `labctl dial`, fixed Client SSH target and port.
 - Authenticated host inventory, topology/list views, search/filter, stale/unknown display, theme switch, enrollment and revocation UI.
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained 30 days and latest sample shown in host detail. Client has a persistent 8 MiB queue with oldest-drop accounting.
+- Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
+- Configured log-file collection from the Client: starts at EOF, tracks durable byte cursors, batches logs over authenticated HTTPS, caps the local offline queue at 8 MiB, deduplicates by stable source offset/content, and reports dropped records.
+- Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, 30-day retention and configurable 10 GiB default disk quota. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
 - Docker targets, Compose examples, CI and initial deployment/security/recovery documentation.
 
 ## Remaining against the supplied specification
 
 - Real OpenSSH server/SCP/SFTP end-to-end test and Docker-based multi-node test environment.
-- Host disk metrics, service discovery, health checks, charts and configurable history/downsampling/retention.
-- Batch log delivery; log storage/search/tail/export.
+- Historical metric downsampling/retention controls, service discovery, health checks, host metadata and service/connection charts/topology.
+- Docker stdout, PM2, systemd journal collectors; log live tail/export and compression/downsampling; configurable log retention and segment maintenance.
 - Declared inventory editor, service/connection topology, FRP/runtime collectors.
 - Git workspace, synchronization/conflict handling, snapshots and offline repository CLI.
 - SOPS/age identity setup, secret scanning, recovery workflow.
