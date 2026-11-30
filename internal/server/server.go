@@ -656,6 +656,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&input) != nil || subtle.ConstantTimeCompare([]byte(input.Token), []byte(s.adminToken)) != 1 {
+		s.recordAuditAs("anonymous", "auth.login", "admin", "rejected")
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
@@ -700,7 +701,11 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recordAudit(action, target, outcome string) {
-	if err := s.hub.RecordAudit("admin", action, target, outcome); err != nil {
+	s.recordAuditAs("admin", action, target, outcome)
+}
+
+func (s *Server) recordAuditAs(actor, action, target, outcome string) {
+	if err := s.hub.RecordAudit(actor, action, target, outcome); err != nil {
 		s.log.Warn("audit event could not be stored", "error", err)
 	}
 }

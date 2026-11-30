@@ -833,6 +833,14 @@ func TestAuditEndpointRequiresSessionAndReportsSuccessfulLogin(t *testing.T) {
 	if unauthorized.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated audit status = %d", unauthorized.StatusCode)
 	}
+	invalid, err := http.Post(s.URL+"/api/login", "application/json", strings.NewReader(`{"token":"wrong"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid.Body.Close()
+	if invalid.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("invalid login status = %d", invalid.StatusCode)
+	}
 	login, err := http.Post(s.URL+"/api/login", "application/json", strings.NewReader(fmt.Sprintf(`{"token":%q}`, admin)))
 	if err != nil {
 		t.Fatal(err)
@@ -850,11 +858,13 @@ func TestAuditEndpointRequiresSessionAndReportsSuccessfulLogin(t *testing.T) {
 	defer response.Body.Close()
 	var body struct {
 		Events []struct {
+			Actor   string `json:"actor"`
 			Action  string `json:"action"`
+			Target  string `json:"target"`
 			Outcome string `json:"outcome"`
 		} `json:"events"`
 	}
-	if err = json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK || len(body.Events) != 1 || body.Events[0].Action != "auth.login" || body.Events[0].Outcome != "success" {
+	if err = json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK || len(body.Events) != 2 || body.Events[0].Action != "auth.login" || body.Events[0].Actor != "admin" || body.Events[0].Outcome != "success" || body.Events[1].Action != "auth.login" || body.Events[1].Actor != "anonymous" || body.Events[1].Target != "admin" || body.Events[1].Outcome != "rejected" {
 		t.Fatalf("audit response status=%d events=%+v err=%v", response.StatusCode, body.Events, err)
 	}
 }
