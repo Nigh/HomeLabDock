@@ -682,6 +682,42 @@ func TestStatusExportRejectsWorkspaceSymlink(t *testing.T) {
 	}
 }
 
+func TestCurrentStatusAPIIsAuthenticatedAndIncludesDeclaredTopology(t *testing.T) {
+	admin := strings.Repeat("v", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	if err = app.workspace.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: nas\n    name: home-nas\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err = app.workspace.Update("services.yaml", []byte("schema_version: 1\nservices:\n  - id: photos\n    name: Photos\n    host_id: nas\n    type: web\n")); err != nil {
+		t.Fatal(err)
+	}
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	unauthenticated, err := http.Get(origin.URL + "/api/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthenticated.Body.Close()
+	if unauthenticated.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status response = %d", unauthenticated.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/status", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var result statusBundle
+	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.SchemaVersion != 1 || len(result.DeclaredServices) != 1 || result.DeclaredServices[0].ID != "photos" {
+		t.Fatalf("status bundle=%+v status=%d err=%v", result, response.StatusCode, err)
+	}
+}
+
 func TestNodeHealthCheckRoundTrip(t *testing.T) {
 	admin := strings.Repeat("h", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())

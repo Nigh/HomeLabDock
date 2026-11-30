@@ -62,34 +62,9 @@ func (s *Server) StartStatusExport(ctx context.Context) {
 }
 
 func (s *Server) publishStatus(forceSnapshot bool) error {
-	view, err := s.workspace.Read()
+	bundle, err := s.statusSnapshot()
 	if err != nil {
 		return err
-	}
-	nodes, err := s.hub.Nodes()
-	if err != nil {
-		return err
-	}
-	observed, err := s.hub.Discoveries("")
-	if err != nil {
-		return err
-	}
-	health, err := s.hub.HealthChecks("")
-	if err != nil {
-		return err
-	}
-	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, HealthChecks: health, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
-	for _, node := range nodes {
-		host := hostStatus{ID: node.ID, Name: node.Name, Connected: node.Connected, LastSeen: node.LastSeen}
-		if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
-			host.Metrics = &points[0]
-		}
-		bundle.Hosts = append(bundle.Hosts, host)
-		state := "unknown"
-		if node.Connected {
-			state = "connected"
-		}
-		bundle.ManagementConnections = append(bundle.ManagementConnections, map[string]any{"source": node.Name, "destination": "homelabdock-server", "type": "management", "state": state, "last_observation": node.LastSeen})
 	}
 	runtimeDir, err := ensureWorkspaceDir(s.workspacePath, "runtime", "status")
 	if err != nil {
@@ -144,6 +119,39 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 		return err
 	}
 	return writeAtomic(path, data)
+}
+
+func (s *Server) statusSnapshot() (statusBundle, error) {
+	view, err := s.workspace.Read()
+	if err != nil {
+		return statusBundle{}, err
+	}
+	nodes, err := s.hub.Nodes()
+	if err != nil {
+		return statusBundle{}, err
+	}
+	observed, err := s.hub.Discoveries("")
+	if err != nil {
+		return statusBundle{}, err
+	}
+	health, err := s.hub.HealthChecks("")
+	if err != nil {
+		return statusBundle{}, err
+	}
+	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, HealthChecks: health, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
+	for _, node := range nodes {
+		host := hostStatus{ID: node.ID, Name: node.Name, Connected: node.Connected, LastSeen: node.LastSeen}
+		if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
+			host.Metrics = &points[0]
+		}
+		bundle.Hosts = append(bundle.Hosts, host)
+		state := "unknown"
+		if node.Connected {
+			state = "connected"
+		}
+		bundle.ManagementConnections = append(bundle.ManagementConnections, map[string]any{"source": node.Name, "destination": "homelabdock-server", "type": "management", "state": state, "last_observation": node.LastSeen})
+	}
+	return bundle, nil
 }
 
 func ensureWorkspaceDir(root string, parts ...string) (string, error) {

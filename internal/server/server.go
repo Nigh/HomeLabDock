@@ -121,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
+	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
 	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
@@ -587,6 +588,20 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 		AsOf   time.Time `json:"as_of"`
 		Nodes  any       `json:"nodes"`
 	}{1, time.Now().UTC(), nodes})
+}
+
+func (s *Server) currentStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	status, err := s.statusSnapshot()
+	if err != nil {
+		http.Error(w, "status unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 func (s *Server) authed(r *http.Request) bool {
