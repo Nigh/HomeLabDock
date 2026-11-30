@@ -45,6 +45,7 @@ type Config struct {
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
 	MaxStreams                                                                   int
+	ReconnectMin, ReconnectMax                                                   time.Duration
 }
 type identity struct {
 	NodeName string `json:"node_name"`
@@ -100,6 +101,15 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.MaxStreams < 1 || cfg.MaxStreams > 256 {
 		return nil, errors.New("maximum concurrent streams must be between 1 and 256")
 	}
+	if cfg.ReconnectMin == 0 {
+		cfg.ReconnectMin = time.Second
+	}
+	if cfg.ReconnectMax == 0 {
+		cfg.ReconnectMax = 30 * time.Second
+	}
+	if cfg.ReconnectMin < time.Second || cfg.ReconnectMax < cfg.ReconnectMin || cfg.ReconnectMax > 5*time.Minute {
+		return nil, errors.New("reconnect delays must be between 1s and 5m, with maximum not below minimum")
+	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
@@ -107,7 +117,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 }
 
 func (c *Client) Run(ctx context.Context) error {
-	delay := time.Second
+	delay := c.cfg.ReconnectMin
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -127,12 +137,7 @@ func (c *Client) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-t.C:
 		}
-		if delay < 30*time.Second {
-			delay *= 2
-			if delay > 30*time.Second {
-				delay = 30 * time.Second
-			}
-		}
+		delay = min(delay*2, c.cfg.ReconnectMax)
 	}
 }
 

@@ -54,6 +54,26 @@ func TestNewAppliesBoundedStreamLimit(t *testing.T) {
 	}
 }
 
+func TestNewValidatesReconnectDelayBounds(t *testing.T) {
+	base := Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token"}
+	for _, config := range []Config{
+		{ServerURL: base.ServerURL, Name: base.Name, SSH: base.SSH, DataDir: t.TempDir(), Token: base.Token, ReconnectMin: time.Second, ReconnectMax: 5 * time.Second},
+		{ServerURL: base.ServerURL, Name: base.Name, SSH: base.SSH, DataDir: t.TempDir(), Token: base.Token},
+	} {
+		if _, err := New(config, nil); err != nil {
+			t.Fatalf("valid reconnect delays rejected: %v", err)
+		}
+	}
+	for _, bounds := range [][2]time.Duration{{time.Millisecond, time.Second}, {5 * time.Second, time.Second}, {time.Second, 6 * time.Minute}} {
+		config := base
+		config.DataDir = t.TempDir()
+		config.ReconnectMin, config.ReconnectMax = bounds[0], bounds[1]
+		if _, err := New(config, nil); err == nil {
+			t.Fatalf("invalid reconnect bounds %v accepted", bounds)
+		}
+	}
+}
+
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,
