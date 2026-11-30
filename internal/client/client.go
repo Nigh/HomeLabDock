@@ -37,6 +37,7 @@ const maxStreams = 32
 type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
 	SystemdDiscovery                                                             bool
+	PM2Homes                                                                     []string
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
 }
@@ -55,6 +56,7 @@ type Client struct {
 	dockerLogs *dockerLogCollector
 	docker     *discovery.Docker
 	systemd    *discovery.Systemd
+	pm2        *discovery.PM2
 	http       *http.Client
 }
 
@@ -81,13 +83,16 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.Token == "" {
 		return nil, errors.New("provide HOMELABDOCK_ENROLLMENT_TOKEN on first start")
 	}
+	if cfg.SystemdDiscovery && len(cfg.PM2Homes) != 0 {
+		return nil, errors.New("choose either systemd discovery or PM2 discovery")
+	}
 	if cfg.MetricsInterval <= 0 {
 		cfg.MetricsInterval = 30 * time.Second
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -316,7 +321,7 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && len(c.cfg.PM2Homes) == 0 {
 		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
 		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
 			c.log.Warn("runtime discovery status upload failed", "error", err)
@@ -328,7 +333,9 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 	for {
 		var snapshot discovery.Snapshot
 		var err error
-		if c.cfg.SystemdDiscovery {
+		if len(c.cfg.PM2Homes) != 0 {
+			snapshot, err = c.pm2.Collect(ctx)
+		} else if c.cfg.SystemdDiscovery {
 			snapshot, err = c.systemd.Collect(ctx)
 		} else {
 			snapshot, err = c.docker.Collect(ctx)

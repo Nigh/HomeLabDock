@@ -98,6 +98,36 @@ func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
 	}
 }
 
+func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PM2 collector test uses a Linux command shim")
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "pm2")
+	body := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = jlist ] && [ -n \"$PM2_HOME\" ] || exit 3\nprintf '%s\\n' '[{\"name\":\"api\",\"pm2_env\":{\"status\":\"online\",\"namespace\":\"prod\",\"env\":{\"DB_PASSWORD\":\"never-store-this\"}}}]'\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	snapshot, err := NewPM2([]string{"/home/alice/.pm2", "/home/bob/.pm2"}).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Services) != 2 || snapshot.Services[0].ID == snapshot.Services[1].ID {
+		t.Fatalf("PM2 services do not keep separate home identities: %+v", snapshot.Services)
+	}
+	if err = snapshot.Validate(snapshot.CollectedAt); err != nil {
+		t.Fatal(err)
+	}
+	serialized, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serialized), "never-store-this") {
+		t.Fatal("PM2 environment value leaked into discovery snapshot")
+	}
+}
+
 func TestDockerCollectorReadsOnlyContainerMetadataFromUnixSocket(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "docker.sock")
 	listener, err := net.Listen("unix", socket)

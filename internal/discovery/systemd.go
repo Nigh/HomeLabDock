@@ -88,7 +88,7 @@ func safeSystemdUnit(unit string) bool {
 	return true
 }
 
-func systemdID(unit string) string { return "systemd-" + StableID(unit)[len("docker-"):] }
+func systemdID(unit string) string { return stableRuntimeID("systemd", unit) }
 
 type cappedBuffer struct {
 	bytes.Buffer

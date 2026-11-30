@@ -35,8 +35,12 @@ var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
 var allowedStates = map[string]bool{"running": true, "created": true, "restarting": true, "paused": true, "exited": true, "dead": true, "removing": true}
 
 func StableID(identity string) string {
+	return stableRuntimeID("docker", identity)
+}
+
+func stableRuntimeID(runtime, identity string) string {
 	sum := sha256.Sum256([]byte(identity))
-	return "docker-" + hex.EncodeToString(sum[:12])
+	return runtime + "-" + hex.EncodeToString(sum[:12])
 }
 
 func (s Snapshot) Validate(now time.Time) error {
@@ -61,7 +65,7 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
 			return fmt.Errorf("invalid discovered service at index %d", i)
 		}
 		if !service.ObservedAt.Equal(s.CollectedAt) {
