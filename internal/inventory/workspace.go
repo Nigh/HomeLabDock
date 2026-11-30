@@ -51,9 +51,35 @@ type Service struct {
 }
 
 type HealthCheck struct {
-	Type    string `json:"type" yaml:"type"`
-	Target  string `json:"target" yaml:"target"`
-	Timeout int    `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	Type         string   `json:"type" yaml:"type"`
+	Target       string   `json:"target" yaml:"target"`
+	ProbeHostID  string   `json:"probe_host_id,omitempty" yaml:"probe_host_id,omitempty"`
+	ProbeHostIDs []string `json:"probe_host_ids,omitempty" yaml:"probe_host_ids,omitempty"`
+	Timeout      int      `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+}
+
+func (s Service) HealthProbeHostIDs() []string {
+	if s.HealthCheck != nil {
+		if len(s.HealthCheck.ProbeHostIDs) != 0 {
+			return s.HealthCheck.ProbeHostIDs
+		}
+		if s.HealthCheck.ProbeHostID != "" {
+			return []string{s.HealthCheck.ProbeHostID}
+		}
+	}
+	if s.HostID != "" {
+		return []string{s.HostID}
+	}
+	return nil
+}
+
+func (s Service) HealthCheckedFrom(hostID string) bool {
+	for _, probeHostID := range s.HealthProbeHostIDs() {
+		if probeHostID == hostID {
+			return true
+		}
+	}
+	return false
 }
 
 type Connection struct {
@@ -281,12 +307,26 @@ func validate(inv Inventory) error {
 			}
 		}
 		if check := service.HealthCheck; check != nil {
-			if service.External {
-				return fmt.Errorf("service %q health checks require a managed host", service.ID)
+			if check.ProbeHostID != "" && len(check.ProbeHostIDs) > 0 {
+				return fmt.Errorf("service %q health check cannot set both probe_host_id and probe_host_ids", service.ID)
 			}
-			checksPerHost[service.HostID]++
-			if checksPerHost[service.HostID] > 128 {
-				return fmt.Errorf("host %q has more than 128 health checks", service.HostID)
+			probeHostIDs := service.HealthProbeHostIDs()
+			if len(probeHostIDs) == 0 {
+				return fmt.Errorf("service %q health check requires a managed probe host", service.ID)
+			}
+			if len(probeHostIDs) > 20 {
+				return fmt.Errorf("service %q health check has more than 20 probe hosts", service.ID)
+			}
+			seenProbes := map[string]bool{}
+			for _, probeHostID := range probeHostIDs {
+				if !ids[probeHostID] || seenProbes[probeHostID] {
+					return fmt.Errorf("service %q health check references unknown probe host %q", service.ID, probeHostID)
+				}
+				seenProbes[probeHostID] = true
+				checksPerHost[probeHostID]++
+				if checksPerHost[probeHostID] > 128 {
+					return fmt.Errorf("host %q has more than 128 health checks", probeHostID)
+				}
 			}
 			if check.Timeout < 0 || check.Timeout > 10 {
 				return fmt.Errorf("service %q health check timeout must be zero (default) or at most 10 seconds", service.ID)

@@ -68,3 +68,27 @@ func TestInventoryRejectsUnknownFieldsAndMultipleDocuments(t *testing.T) {
 		t.Fatal("multiple YAML documents were accepted")
 	}
 }
+
+func TestHealthCheckCanProbeFromAnotherManagedHostOrExternalService(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: app\n    name: app\n  - id: probe\n    name: probe\n")); err != nil {
+		t.Fatal(err)
+	}
+	services := "schema_version: 1\nservices:\n  - id: internal-app\n    name: Internal app\n    host_id: app\n    type: web\n    health_check:\n      type: tcp\n      target: app.internal:8080\n      probe_host_ids: [probe, app]\n  - id: external-api\n    name: External API\n    external: true\n    type: web\n    health_check:\n      type: https\n      target: https://api.example.net/health\n      probe_host_id: probe\n"
+	if err = w.Update("services.yaml", []byte(services)); err != nil {
+		t.Fatal(err)
+	}
+	view, err := w.Read()
+	if err != nil || len(view.Inventory.Services) != 2 || len(view.Inventory.Services[0].HealthProbeHostIDs()) != 2 || !view.Inventory.Services[0].HealthCheckedFrom("app") || !view.Inventory.Services[0].HealthCheckedFrom("probe") || !view.Inventory.Services[1].HealthCheckedFrom("probe") {
+		t.Fatalf("cross-host health checks = %+v, err=%v", view.Inventory.Services, err)
+	}
+	if err = w.Update("services.yaml", []byte(strings.Replace(services, "probe_host_id: probe", "probe_host_id: missing", 1))); err == nil {
+		t.Fatal("health check referencing an unknown probe host was accepted")
+	}
+	if err = w.Update("services.yaml", []byte(strings.Replace(services, "probe_host_ids: [probe, app]", "probe_host_ids: [probe, probe]", 1))); err == nil {
+		t.Fatal("duplicate health probe host was accepted")
+	}
+}

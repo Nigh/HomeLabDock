@@ -170,7 +170,7 @@ func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	if hostID != "" {
 		for _, service := range view.Inventory.Services {
-			if service.HostID == hostID && service.HealthCheck != nil {
+			if service.HealthCheck != nil && service.HealthCheckedFrom(hostID) {
 				checks = append(checks, struct {
 					ServiceID string                `json:"service_id"`
 					Check     inventory.HealthCheck `json:"check"`
@@ -207,15 +207,16 @@ func (s *Server) ingestHealthChecks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inventory unavailable", http.StatusInternalServerError)
 		return
 	}
-	hostIDs := map[string]bool{}
+	var probeHostID string
 	for _, host := range view.Inventory.Hosts {
 		if host.Name == node.Name {
-			hostIDs[host.ID] = true
+			probeHostID = host.ID
+			break
 		}
 	}
 	checks := map[string]inventory.HealthCheck{}
 	for _, service := range view.Inventory.Services {
-		if hostIDs[service.HostID] && service.HealthCheck != nil {
+		if service.HealthCheck != nil && service.HealthCheckedFrom(probeHostID) {
 			checks[service.ID] = *service.HealthCheck
 		}
 	}

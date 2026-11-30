@@ -694,8 +694,8 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer probe.Close()
 	for _, item := range []struct{ name, body string }{
-		{"hosts.yaml", "schema_version: 1\nhosts:\n  - id: health-node\n    name: health-node\n"},
-		{"services.yaml", fmt.Sprintf("schema_version: 1\nservices:\n  - id: web\n    name: Web\n    host_id: health-node\n    type: web\n    health_check:\n      type: http\n      target: %s\n", probe.URL)},
+		{"hosts.yaml", "schema_version: 1\nhosts:\n  - id: service-host\n    name: service-host\n  - id: health-node\n    name: health-node\n  - id: health-node-2\n    name: health-node-2\n"},
+		{"services.yaml", fmt.Sprintf("schema_version: 1\nservices:\n  - id: web\n    name: Web\n    host_id: service-host\n    type: web\n    health_check:\n      type: http\n      target: %s\n      probe_host_ids: [health-node, health-node-2]\n", probe.URL)},
 	} {
 		name, body := item.name, item.body
 		req, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/inventory/"+name, strings.NewReader(body))
@@ -726,14 +726,47 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 		t.Fatalf("enrollment response status=%d err=%v", issued.StatusCode, decodeErr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	runDone := make(chan struct{})
-	defer func() { cancel(); <-runDone }()
+	runDone := make(chan struct{}, 2)
+	started := 0
+	defer func() {
+		cancel()
+		for range started {
+			<-runDone
+		}
+	}()
 	clientData := t.TempDir()
 	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "health-node", SSH: "127.0.0.1:22", DataDir: clientData, Token: enrollment.Token}, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { defer close(runDone); _ = agent.Run(ctx) }()
+	started++
+	go func() { _ = agent.Run(ctx); runDone <- struct{}{} }()
+	issue2, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/enrollment-tokens", strings.NewReader(`{"node_name":"health-node-2"}`))
+	issue2.Header.Set("Authorization", "Bearer "+admin)
+	issue2.Header.Set("Content-Type", "application/json")
+	issued2, err := http.DefaultClient.Do(issue2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enrollment2 struct {
+		Token string `json:"token"`
+	}
+	decodeErr = json.NewDecoder(issued2.Body).Decode(&enrollment2)
+	issued2.Body.Close()
+	if decodeErr != nil || issued2.StatusCode != http.StatusOK || enrollment2.Token == "" {
+		t.Fatalf("second enrollment response status=%d err=%v", issued2.StatusCode, decodeErr)
+	}
+	clientData2 := t.TempDir()
+	agent2, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "health-node-2", SSH: "127.0.0.1:22", DataDir: clientData2, Token: enrollment2.Token}, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started++
+	go func() { _ = agent2.Run(ctx); runDone <- struct{}{} }()
+	waitFor(t, 5*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(clientData2, "identity.json"))
+		return err == nil
+	})
 	var observed struct {
 		Checks []struct {
 			Host      string `json:"host"`
@@ -758,7 +791,14 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 				State     string `json:"state"`
 			} `json:"checks"`
 		}{}
-		return json.NewDecoder(response.Body).Decode(&observed) == nil && response.StatusCode == http.StatusOK && len(observed.Checks) == 1 && observed.Checks[0].Host == "health-node" && observed.Checks[0].ServiceID == "web" && observed.Checks[0].State == "healthy"
+		if json.NewDecoder(response.Body).Decode(&observed) != nil || response.StatusCode != http.StatusOK || len(observed.Checks) != 2 {
+			return false
+		}
+		probes := map[string]bool{}
+		for _, check := range observed.Checks {
+			probes[check.Host] = check.ServiceID == "web" && check.State == "healthy" && check.ProbeNode == check.Host
+		}
+		return probes["health-node"] && probes["health-node-2"]
 	})
 	identityBytes, err := os.ReadFile(filepath.Join(clientData, "identity.json"))
 	if err != nil {
