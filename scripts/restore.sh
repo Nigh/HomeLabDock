@@ -59,7 +59,7 @@ if ! mv "$stage/data" "$data_dir"; then
 	echo "restore failed; previous data was kept" >&2
 	exit 1
 fi
-if ! docker compose run --rm --no-deps --entrypoint chown server -R 10001:10001 /data; then
+if ! docker compose run --rm --no-deps --user 0:0 --entrypoint chown server -R 10001:10001 /data; then
 	rm -rf "$data_dir"
 	[ ! -e "$previous" ] || mv "$previous" "$data_dir"
 	echo "could not set Server data ownership; previous data was restored" >&2

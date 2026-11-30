@@ -20,7 +20,7 @@ To restore on a replacement NAS, first restore the Compose project and its `.env
 sudo ./scripts/restore.sh /secure-backups/homelabdock-YYYYMMDD.tar.gz
 ```
 
-Restore stages and validates archive paths before stopping the Server, replaces the data directory, sets ownership to the Server container UID `10001`, and retains the previous data directory as `data.before-restore-TIMESTAMP`. It restarts the Server only if it was running when restore began. Restore only archives created by this project; the scripts reject links and special files. For a custom data bind mount, set `HOMELABDOCK_BACKUP_DATA_DIR` to the host path used by the Compose file for both commands.
+Restore stages and validates archive paths before stopping the Server, replaces the data directory, runs a one-shot ownership repair as container root to set Server UID `10001`, and retains the previous data directory as `data.before-restore-TIMESTAMP`. It restarts the Server only if it was running when restore began. Restore only archives created by this project; the scripts reject links and special files. For a custom data bind mount, set `HOMELABDOCK_BACKUP_DATA_DIR` to the host path used by the Compose file for both commands.
 
 Back up each Client's `/data` volume separately if preserving its node identity and unsent telemetry is important. If a Client volume is lost, revoke/re-enroll that node. Test restoring a backup on a spare host before relying on it for disaster recovery.
 

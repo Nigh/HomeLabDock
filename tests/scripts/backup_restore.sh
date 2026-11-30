@@ -33,7 +33,7 @@ grep -Fx 'sqlite snapshot' "$project/data/HomeLabDock.db" >/dev/null
 previous=$(find "$project" -maxdepth 1 -type d -name 'data.before-restore-*' -print -quit)
 [ -n "$previous" ]
 grep -Fx 'newer state' "$previous/HomeLabDock.db" >/dev/null
-grep -F 'compose run --rm --no-deps --entrypoint chown server -R 10001:10001 /data' "$DOCKER_CALLS" >/dev/null
+grep -F 'compose run --rm --no-deps --user 0:0 --entrypoint chown server -R 10001:10001 /data' "$DOCKER_CALLS" >/dev/null
 ln -s HomeLabDock.db "$project/data/unsafe-link"
 if sh "$root/scripts/backup.sh" "$tmp/link-backup.tar.gz" >/dev/null 2>&1; then
 	echo "backup accepted a symlink" >&2
