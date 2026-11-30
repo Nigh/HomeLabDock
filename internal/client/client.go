@@ -196,7 +196,7 @@ func (c *Client) waitForHTTPAuthorization(ctx context.Context) bool {
 		return false
 	}
 	base.Path = strings.TrimRight(base.Path, "/") + "/api/node/healthchecks"
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
