@@ -311,7 +311,7 @@ func formatStatus(status statusResponse) string {
 		}
 		for _, socket := range snapshot.Connections {
 			state := socket.State
-			if snapshot.CollectorStatus != "ok" || time.Since(snapshot.CollectedAt) > 3*time.Minute {
+			if snapshot.CollectorStatus == "disabled" || time.Since(snapshot.CollectedAt) > 3*time.Minute {
 				state = "stale/" + state
 			}
 			local := net.JoinHostPort(socket.LocalAddress, strconv.Itoa(socket.LocalPort))

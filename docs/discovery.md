@@ -21,7 +21,7 @@ Compose containers get a stable candidate identity from project, service, and re
 
 ## Optional systemd discovery
 
-Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units`. It reports unit name and active state only, with a stable ID derived from the unit name. It does not inspect unit files, user-level systemd managers, or execute service actions. Docker discovery and systemd discovery are mutually exclusive modes for each Client snapshot; when the systemd flag is set, systemd is selected even if a Docker socket is configured (the socket may still be used for Docker log collection).
+Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units`. It reports unit name and active state only, with a stable ID derived from the unit name. It does not inspect unit files, user-level systemd managers, or execute service actions. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.
 
 The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for this mode. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. User-level units and generic process discovery are not implemented. Optional host socket observations are described below.
 
@@ -31,7 +31,7 @@ Docker socket collection is not available in the default Client Compose file; un
 
 Set `HOMELABDOCK_PM2_HOMES` to a comma-separated list of PM2 home directories on a Linux Client with `pm2` on `PATH`. The Client runs the fixed `pm2 jlist` query separately with each `PM2_HOME`, so multiple user daemons can be inspected when the Client can access their control sockets. It records only the application name, namespace, and state; PM2 environment variables, process arguments, and executable paths are not stored. Stable candidate IDs include the configured PM2 home path, namespace, and app name.
 
-PM2 mode is mutually exclusive with systemd mode. If `HOMELABDOCK_PM2_HOMES` is set, it is selected even when a Docker socket is mounted; that socket may still be used for Docker log collection. The default Docker Client image does not include PM2 or mount host PM2 sockets, so use a native Client where possible. A failed configured home reports a collector error and preserves the last successful snapshot. The collector only observes existing PM2 processes and never restarts, installs, or changes applications.
+PM2 collection can run alongside systemd and Docker. The default Docker Client image does not include PM2 or mount host PM2 sockets, so use a native Client where possible. A failed collector reports an error while retaining successful observations from other configured collectors. If every configured collector fails, the Server retains the last successful snapshot and marks the latest attempt as failed. The PM2 collector only observes existing processes and never restarts, installs, or changes applications.
 
 ## Optional FRP configuration candidates
 

@@ -79,6 +79,19 @@ func TestNormalizeSystemdRejectsMalformedOrUnboundedOutput(t *testing.T) {
 	}
 }
 
+func TestDiscoveryValidationAllowsPartialResultsWhenACollectorFails(t *testing.T) {
+	at := time.Now().UTC()
+	snapshot := Snapshot{
+		CollectedAt:     at,
+		CollectorStatus: "error",
+		CollectorError:  "PM2 daemon unavailable",
+		Services:        []Service{{ID: "systemd-ssh", Name: "ssh.service", Runtime: "systemd", RuntimeID: "ssh.service", State: "running", ObservedAt: at}},
+	}
+	if err := snapshot.Validate(at); err != nil {
+		t.Fatalf("partial successful observation was rejected: %v", err)
+	}
+}
+
 func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("systemctl is a Linux collector")

@@ -89,9 +89,6 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.Token == "" {
 		return nil, errors.New("provide HOMELABDOCK_ENROLLMENT_TOKEN on first start")
 	}
-	if cfg.SystemdDiscovery && len(cfg.PM2Homes) != 0 {
-		return nil, errors.New("choose either systemd discovery or PM2 discovery")
-	}
 	if cfg.MetricsInterval <= 0 {
 		cfg.MetricsInterval = 30 * time.Second
 	}
@@ -338,39 +335,34 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		collectedAt := time.Now().UTC()
-		services := make([]discovery.Service, 0)
-		connections := make([]discovery.NetworkConnection, 0)
-		networkTruncated := false
-		var failures []string
-		collect := func(snapshot discovery.Snapshot, err error) {
-			if err != nil {
-				failures = append(failures, truncateError(err.Error(), 256))
-				return
-			}
-			for _, service := range snapshot.Services {
-				service.ObservedAt = collectedAt
-				services = append(services, service)
-			}
-			connections = append(connections, snapshot.Connections...)
-			networkTruncated = networkTruncated || snapshot.NetworkTruncated
+		results := make([]discoveryResult, 0, 5)
+		if c.cfg.SystemdDiscovery {
+			snapshot, err := c.systemd.Collect(ctx)
+			results = append(results, discoveryResult{snapshot, err})
 		}
 		if len(c.cfg.PM2Homes) != 0 {
-			collect(c.pm2.Collect(ctx))
-		} else if c.cfg.SystemdDiscovery {
-			collect(c.systemd.Collect(ctx))
-		} else if c.cfg.DockerSocket != "" {
-			collect(c.docker.Collect(ctx))
+			snapshot, err := c.pm2.Collect(ctx)
+			results = append(results, discoveryResult{snapshot, err})
+		}
+		if c.cfg.DockerSocket != "" {
+			snapshot, err := c.docker.Collect(ctx)
+			results = append(results, discoveryResult{snapshot, err})
 		}
 		if len(c.cfg.FRPConfigs) != 0 {
-			collect(c.frp.Collect(ctx))
+			snapshot, err := c.frp.Collect(ctx)
+			results = append(results, discoveryResult{snapshot, err})
 		}
 		if c.cfg.NetworkDiscovery {
-			collect(c.network.Collect(ctx))
+			snapshot, err := c.network.Collect(ctx)
+			results = append(results, discoveryResult{snapshot, err})
 		}
-		snapshot := discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "ok", Services: services, Connections: connections, NetworkTruncated: networkTruncated}
-		if len(failures) != 0 {
-			snapshot = discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "error", CollectorError: truncateError(strings.Join(failures, "; "), 256)}
-			c.log.Warn("runtime discovery unavailable", "error", snapshot.CollectorError)
+		snapshot := combineDiscoveryResults(collectedAt, results...)
+		if snapshot.CollectorStatus == "error" {
+			message := "runtime discovery unavailable"
+			if len(snapshot.Services) != 0 || len(snapshot.Connections) != 0 {
+				message = "runtime discovery partially unavailable"
+			}
+			c.log.Warn(message, "error", snapshot.CollectorError)
 		}
 		if uploadErr := c.uploadDiscoveries(ctx, snapshot); uploadErr != nil && ctx.Err() == nil {
 			c.log.Warn("Docker discovery upload failed", "error", uploadErr)
@@ -381,6 +373,41 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+type discoveryResult struct {
+	snapshot discovery.Snapshot
+	err      error
+}
+
+func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery.Snapshot {
+	snapshot := discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: make([]discovery.Service, 0), Connections: make([]discovery.NetworkConnection, 0)}
+	var failures []string
+	servicesTruncated := false
+	for _, result := range results {
+		if result.err != nil {
+			failures = append(failures, truncateError(result.err.Error(), 256))
+			continue
+		}
+		for _, service := range result.snapshot.Services {
+			if len(snapshot.Services) == 2048 {
+				servicesTruncated = true
+				break
+			}
+			service.ObservedAt = at
+			snapshot.Services = append(snapshot.Services, service)
+		}
+		snapshot.Connections = append(snapshot.Connections, result.snapshot.Connections...)
+		snapshot.NetworkTruncated = snapshot.NetworkTruncated || result.snapshot.NetworkTruncated
+	}
+	if servicesTruncated {
+		failures = append(failures, "combined runtime discovery capped at 2048 services")
+	}
+	if len(failures) != 0 {
+		snapshot.CollectorStatus = "error"
+		snapshot.CollectorError = truncateError(strings.Join(failures, "; "), 256)
+	}
+	return snapshot
 }
 
 func truncateError(message string, max int) string {

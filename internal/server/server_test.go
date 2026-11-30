@@ -396,6 +396,42 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 2 || afterFailure.Discoveries[0].Services[1].Runtime != "frp" || len(afterFailure.Discoveries[0].Connections) != 1 || afterFailure.Discoveries[0].Connections[0].ID != "net-test" {
 		t.Fatalf("collector error removed last observations: %+v err=%v", afterFailure, decodeErr)
 	}
+	partialAt := time.Now().UTC()
+	partialSnapshot, _ := json.Marshal(map[string]any{"collected_at": partialAt, "collector_status": "error", "collector_error": "PM2 daemon unavailable", "services": []any{
+		map[string]any{"id": "systemd-ssh", "name": "ssh.service", "runtime": "systemd", "runtime_id": "ssh.service", "state": "running", "observed_at": partialAt},
+	}})
+	partialUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(partialSnapshot)))
+	partialUpload.Header.Set("Authorization", "Bearer "+identity.Token)
+	partialUpload.Header.Set("Content-Type", "application/json")
+	partialResponse, err := http.DefaultClient.Do(partialUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partialResponse.Body.Close()
+	if partialResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("partial discovery upload returned %d", partialResponse.StatusCode)
+	}
+	query, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries?node_id="+url.QueryEscape(nodeID), nil)
+	query.Header.Set("Authorization", "Bearer "+admin)
+	queryResponse, err = http.DefaultClient.Do(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var partialResult struct {
+		Discoveries []struct {
+			CollectorStatus string `json:"collector_status"`
+			CollectorError  string `json:"collector_error"`
+			Services        []struct {
+				Runtime string `json:"runtime"`
+				Name    string `json:"name"`
+			} `json:"services"`
+		} `json:"discoveries"`
+	}
+	decodeErr = json.NewDecoder(queryResponse.Body).Decode(&partialResult)
+	queryResponse.Body.Close()
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(partialResult.Discoveries) != 1 || partialResult.Discoveries[0].CollectorStatus != "error" || partialResult.Discoveries[0].CollectorError != "PM2 daemon unavailable" || len(partialResult.Discoveries[0].Services) != 1 || partialResult.Discoveries[0].Services[0].Runtime != "systemd" {
+		t.Fatalf("partial discovery observations were not retained: %+v err=%v", partialResult, decodeErr)
+	}
 
 	if _, resp, err := websocket.DefaultDialer.Dial(wsURL(t, origin.URL+"/api/node/connect"), authHeader(enrollment)); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatal("consumed enrollment credential was accepted again")

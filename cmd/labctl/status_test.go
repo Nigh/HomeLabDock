@@ -76,3 +76,17 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 		t.Fatalf("offline status = %+v, err=%v", got, err)
 	}
 }
+
+func TestPartialDiscoveryErrorKeepsSuccessfulSocketObservationFresh(t *testing.T) {
+	now := time.Now().UTC()
+	output := formatStatus(statusResponse{ObservedServices: []statusDiscovery{{
+		Host:            "mixed-host",
+		CollectedAt:     now,
+		CollectorStatus: "error",
+		CollectorError:  "PM2 daemon unavailable",
+		Connections:     []statusObservedSocket{{Protocol: "tcp", LocalAddress: "127.0.0.1", LocalPort: 8080, RemoteAddress: "192.0.2.2", RemotePort: 50000, State: "established", Count: 1}},
+	}}})
+	if !strings.Contains(output, "discovery error") || !strings.Contains(output, "state=established") || strings.Contains(output, "state=stale/established") {
+		t.Fatalf("partial observations were shown as unavailable:\n%s", output)
+	}
+}

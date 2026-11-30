@@ -60,8 +60,8 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.Services) > 2048 {
 		return errors.New("discovery snapshot exceeds 2048 services")
 	}
-	if (s.CollectorStatus == "error" || s.CollectorStatus == "disabled") && (len(s.Services) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
-		return errors.New("failed discovery snapshots cannot contain observations")
+	if s.CollectorStatus == "disabled" && (len(s.Services) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
+		return errors.New("disabled discovery snapshots cannot contain observations")
 	}
 	if len(s.Connections) > maxNetRecords {
 		return errors.New("discovery snapshot exceeds 512 network connection groups")

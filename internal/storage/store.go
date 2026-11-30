@@ -1155,11 +1155,11 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 		status = "ok"
 	}
 	now := snapshot.CollectedAt.UTC().Format(time.RFC3339Nano)
-	if status == "error" || status == "disabled" {
+	if status == "disabled" || status == "error" && len(snapshot.Services) == 0 && len(snapshot.Connections) == 0 && !snapshot.NetworkTruncated {
 		_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error`, nodeID, "", now, status, snapshot.CollectorError, `{"collected_at":"0001-01-01T00:00:00Z","services":[]}`)
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error='',payload=excluded.payload`, nodeID, now, now, "ok", "", string(payload))
+	_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error,payload=excluded.payload`, nodeID, now, now, status, snapshot.CollectorError, string(payload))
 	return err
 }
 
