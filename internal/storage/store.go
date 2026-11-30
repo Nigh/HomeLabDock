@@ -380,6 +380,88 @@ func (s *Store) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) MetricHistory(nodeID string, since, until time.Time, maxPoints int) ([]metrics.Snapshot, error) {
+	if maxPoints < 1 || maxPoints > 1000 || !since.Before(until) {
+		return nil, errors.New("invalid metric history range")
+	}
+	interval := int64(math.Ceil(until.Sub(since).Seconds() / float64(maxPoints)))
+	if interval < 60 {
+		interval = 60
+	}
+	rows, err := s.db.Query(`SELECT ((CAST(strftime('%s',collected_at) AS INTEGER)-?)/?)*?+?,
+		AVG(json_extract(payload,'$.cpu_percent')),
+		MAX(json_extract(payload,'$.memory_total_bytes')),
+		AVG(json_extract(payload,'$.memory_available_bytes')),
+		AVG(json_extract(payload,'$.memory_used_percent')),
+		AVG(json_extract(payload,'$.load_1')),
+		AVG(json_extract(payload,'$.load_5')),
+		AVG(json_extract(payload,'$.load_15')),
+		MAX(json_extract(payload,'$.uptime_seconds')),
+		MAX(json_extract(payload,'$.network_received_bytes')),
+		MAX(json_extract(payload,'$.network_sent_bytes')),
+		MAX(json_extract(payload,'$.disk_total_bytes')),
+		AVG(json_extract(payload,'$.disk_available_bytes')),
+		AVG(json_extract(payload,'$.disk_used_percent'))
+		FROM metrics WHERE node_id=? AND CAST(strftime('%s',collected_at) AS INTEGER)>=? AND CAST(strftime('%s',collected_at) AS INTEGER)<=?
+		GROUP BY ((CAST(strftime('%s',collected_at) AS INTEGER)-?)/?)*?+? ORDER BY 1 ASC LIMIT ?`,
+		since.Unix(), interval, interval, since.Unix(), nodeID, since.Unix(), until.Unix(), since.Unix(), interval, interval, since.Unix(), maxPoints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]metrics.Snapshot, 0, maxPoints)
+	for rows.Next() {
+		var bucket int64
+		var cpu, memoryAvailable, memoryPercent, load1, load5, load15, uptime, diskAvailable, diskPercent sql.NullFloat64
+		var memoryTotal, networkReceived, networkSent, diskTotal sql.NullInt64
+		if err = rows.Scan(&bucket, &cpu, &memoryTotal, &memoryAvailable, &memoryPercent, &load1, &load5, &load15, &uptime, &networkReceived, &networkSent, &diskTotal, &diskAvailable, &diskPercent); err != nil {
+			return nil, err
+		}
+		sample := metrics.Snapshot{CollectedAt: time.Unix(bucket, 0).UTC()}
+		if cpu.Valid {
+			sample.CPUPercent = &cpu.Float64
+		}
+		if memoryTotal.Valid {
+			sample.MemoryTotalBytes = uint64(memoryTotal.Int64)
+		}
+		if memoryAvailable.Valid {
+			sample.MemoryAvailableBytes = uint64(memoryAvailable.Float64)
+		}
+		if memoryPercent.Valid {
+			sample.MemoryUsedPercent = memoryPercent.Float64
+		}
+		if load1.Valid {
+			sample.Load1 = load1.Float64
+		}
+		if load5.Valid {
+			sample.Load5 = load5.Float64
+		}
+		if load15.Valid {
+			sample.Load15 = load15.Float64
+		}
+		if uptime.Valid {
+			sample.UptimeSeconds = uptime.Float64
+		}
+		if networkReceived.Valid {
+			sample.NetworkReceivedBytes = uint64(networkReceived.Int64)
+		}
+		if networkSent.Valid {
+			sample.NetworkSentBytes = uint64(networkSent.Int64)
+		}
+		if diskTotal.Valid {
+			sample.DiskTotalBytes = uint64(diskTotal.Int64)
+		}
+		if diskAvailable.Valid {
+			sample.DiskAvailableBytes = uint64(diskAvailable.Float64)
+		}
+		if diskPercent.Valid {
+			sample.DiskUsedPercent = &diskPercent.Float64
+		}
+		out = append(out, sample)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) AddLogs(node Node, records []logs.Record) error {
 	if len(records) == 0 || len(records) > 128 {
 		return errors.New("log batch must contain 1 to 128 records")

@@ -179,6 +179,10 @@ func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return h.store.Metrics(nodeID, limit)
 }
 
+func (h *Hub) MetricHistory(nodeID string, since, until time.Time, maxPoints int) ([]metrics.Snapshot, error) {
+	return h.store.MetricHistory(nodeID, since, until, maxPoints)
+}
+
 func (h *Hub) IngestLogs(token string, records []logs.Record) error {
 	node, err := h.store.Authenticate(token)
 	if err != nil {

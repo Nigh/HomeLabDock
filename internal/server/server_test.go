@@ -153,6 +153,32 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		}
 		return len(p.Points) > 0
 	})
+	historyURL := origin.URL + "/api/metrics?node_id=" + url.QueryEscape(nodeID) + "&from=" + url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)) + "&max_points=120"
+	historyRequest, _ := http.NewRequest(http.MethodGet, historyURL, nil)
+	historyRequest.Header.Set("Authorization", "Bearer "+admin)
+	historyResponse, err := http.DefaultClient.Do(historyRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history struct {
+		Points []json.RawMessage `json:"points"`
+		Latest json.RawMessage   `json:"latest"`
+	}
+	metricDecodeErr := json.NewDecoder(historyResponse.Body).Decode(&history)
+	historyResponse.Body.Close()
+	if metricDecodeErr != nil || historyResponse.StatusCode != http.StatusOK || len(history.Points) == 0 || len(history.Latest) == 0 {
+		t.Fatalf("metric history response: status=%d points=%d latest=%s err=%v", historyResponse.StatusCode, len(history.Points), history.Latest, metricDecodeErr)
+	}
+	invalidHistory, _ := http.NewRequest(http.MethodGet, strings.Replace(historyURL, "max_points=120", "max_points=1001", 1), nil)
+	invalidHistory.Header.Set("Authorization", "Bearer "+admin)
+	if response, requestErr := http.DefaultClient.Do(invalidHistory); requestErr != nil {
+		t.Fatal(requestErr)
+	} else {
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid metric history range returned %d", response.StatusCode)
+		}
+	}
 	identityBytes, err := os.ReadFile(filepath.Join(clientData, "identity.json"))
 	if err != nil {
 		t.Fatal(err)

@@ -676,6 +676,51 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node_id is required", 400)
 		return
 	}
+	query := r.URL.Query()
+	if from := query.Get("from"); from != "" {
+		since, err := time.Parse(time.RFC3339Nano, from)
+		if err != nil {
+			http.Error(w, "invalid metric history start", http.StatusBadRequest)
+			return
+		}
+		until := time.Now().UTC()
+		if value := query.Get("until"); value != "" {
+			until, err = time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				http.Error(w, "invalid metric history end", http.StatusBadRequest)
+				return
+			}
+		}
+		maxPoints := 500
+		if value := query.Get("max_points"); value != "" {
+			maxPoints, err = strconv.Atoi(value)
+			if err != nil || maxPoints < 1 || maxPoints > 1000 {
+				http.Error(w, "max_points must be between 1 and 1000", http.StatusBadRequest)
+				return
+			}
+		}
+		if !since.Before(until) || until.Sub(since) > 3650*24*time.Hour {
+			http.Error(w, "metric history range must be positive and at most ten years", http.StatusBadRequest)
+			return
+		}
+		points, err := s.hub.MetricHistory(nodeID, since.UTC(), until.UTC(), maxPoints)
+		if err != nil {
+			http.Error(w, "metrics unavailable", http.StatusInternalServerError)
+			return
+		}
+		latest, err := s.hub.Metrics(nodeID, 1)
+		if err != nil {
+			http.Error(w, "metrics unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Schema int                `json:"schema_version"`
+			Points []metrics.Snapshot `json:"points"`
+			Latest *metrics.Snapshot  `json:"latest,omitempty"`
+		}{1, points, firstMetric(latest)})
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	points, err := s.hub.Metrics(nodeID, limit)
 	if err != nil {
@@ -684,9 +729,17 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Schema int `json:"schema_version"`
-		Points any `json:"points"`
-	}{1, points})
+		Schema int                `json:"schema_version"`
+		Points []metrics.Snapshot `json:"points"`
+		Latest *metrics.Snapshot  `json:"latest,omitempty"`
+	}{1, points, firstMetric(points)})
+}
+
+func firstMetric(points []metrics.Snapshot) *metrics.Snapshot {
+	if len(points) == 0 {
+		return nil
+	}
+	return &points[0]
 }
 
 func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {

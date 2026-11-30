@@ -26,6 +26,7 @@
   let latestMetric = $state<HostMetric | null>(null);
   let metricHistory = $state<HostMetric[]>([]);
   let metricLoading = $state(false);
+  let metricRange = $state<'1h' | '24h' | '7d' | '30d' | '365d'>('1h');
   let enrollDialog = $state<HTMLDialogElement>();
   let enrollmentName = $state('');
   let enrollmentToken = $state('');
@@ -69,6 +70,7 @@
   let operationsMessage = $state('');
 
   const staleAfterMs = 90_000;
+  const metricRangeMs = { '1h': 3_600_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, '365d': 31_536_000_000 };
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
   const filteredNodes = $derived(nodes.filter((node) => {
     const matchesText = node.name.toLowerCase().includes(query.trim().toLowerCase());
@@ -311,11 +313,13 @@
   async function loadSelectedMetrics(nodeID: string) {
     metricLoading = true;
     try {
-      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&limit=120`);
+      const until = new Date();
+      const from = new Date(until.getTime() - metricRangeMs[metricRange]);
+      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`);
       if (!response.ok) throw new Error('Metrics are not available.');
-      const body: { points: HostMetric[] } = await response.json();
-      latestMetric = body.points[0] ?? null;
-      metricHistory = body.points.slice().reverse();
+      const body: { points: HostMetric[]; latest?: HostMetric } = await response.json();
+      latestMetric = body.latest ?? body.points.at(-1) ?? null;
+      metricHistory = body.points;
     } catch {
       latestMetric = null;
       metricHistory = [];
@@ -325,10 +329,15 @@
   }
 
   function metricPath(key: 'cpu_percent' | 'memory_used_percent') {
-    const values = metricHistory.map((sample) => sample[key]).filter((value): value is number => value != null);
-    if (values.length < 2) return '';
-    const max = Math.max(100, ...values);
-    return values.map((value, index) => `${index === 0 ? 'M' : 'L'} ${(index * 100 / (values.length - 1)).toFixed(1)} ${(30 - value * 26 / max).toFixed(1)}`).join(' ');
+    const samples = metricHistory.filter((sample) => sample[key] != null);
+    if (samples.length < 2) return '';
+    const max = Math.max(100, ...samples.map((sample) => sample[key] ?? 0));
+    const start = Date.now() - metricRangeMs[metricRange];
+    return samples.map((sample, index) => {
+      const x = Math.max(0, Math.min(100, (Date.parse(sample.collected_at) - start) * 100 / metricRangeMs[metricRange]));
+      const y = 30 - (sample[key] ?? 0) * 26 / max;
+      return `${index === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    }).join(' ');
   }
 
   function chooseHost(nodeID: string) {
@@ -675,12 +684,12 @@
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
             <button class="icon-button close-detail" aria-label="Close host details" onclick={() => { selected = null; confirmingRevoke = false; }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
             <dl><div><dt>Connection</dt><dd><i class:online={selectedNode.connected} class:unknown={!selectedNode.connected} class="status-dot"></i>{selectedNode.connected ? 'Connected' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{new Date(selectedNode.last_seen).toLocaleString()}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
-            <section class="metric-section" aria-label="Latest host metrics">
-              <div class="metric-heading"><h3>Latest host sample</h3><span>{latestMetric ? timeAgo(latestMetric.collected_at) : ''}</span></div>
+            <section class="metric-section" aria-label="Host metric history">
+              <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={() => selected && loadSelectedMetrics(selected)}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
               {:else if latestMetric}
                 <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}</div>
-                <div class="metric-charts"><div><span>CPU · recent samples</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · recent samples</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div></div>
+                <div class="metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div></div>
                 <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()}</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>

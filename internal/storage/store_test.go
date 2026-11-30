@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,49 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/klauspost/compress/zstd"
 )
+
+func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	enrollment, err := s.CreateEnrollment("history-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(enrollment, "history-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Truncate(time.Hour).Add(-24*time.Hour + 25*time.Minute)
+	for i, minute := range []int{2, 12, 32, 42} {
+		cpu := float64((i + 1) * 10)
+		at := start.Add(time.Duration(minute) * time.Minute)
+		sample := metrics.Snapshot{CollectedAt: at, CPUPercent: &cpu, MemoryTotalBytes: 1000, MemoryAvailableBytes: 500, MemoryUsedPercent: cpu, Load1: cpu / 10, UptimeSeconds: float64(i + 1), NetworkReceivedBytes: uint64(i + 10)}
+		payload, marshalErr := json.Marshal(sample)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if _, err = s.db.Exec(`INSERT INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, node.ID, at.Format(time.RFC3339), payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	points, err := s.MetricHistory(node.ID, start, start.Add(time.Hour), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 2 || points[0].CPUPercent == nil || *points[0].CPUPercent != 15 || points[0].MemoryUsedPercent != 15 || points[1].CPUPercent == nil || *points[1].CPUPercent != 35 || points[1].MemoryUsedPercent != 35 {
+		t.Fatalf("downsampled points = %+v", points)
+	}
+	if points[0].CollectedAt.Before(start) || points[1].CollectedAt.Sub(points[0].CollectedAt) != 30*time.Minute {
+		t.Fatalf("bucket timestamps = %s, %s", points[0].CollectedAt, points[1].CollectedAt)
+	}
+	if _, err = s.MetricHistory(node.ID, start, start, 2); err == nil {
+		t.Fatal("empty metric range was accepted")
+	}
+}
 
 func TestEnrollmentIsScopedSingleUseAndRevocable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
