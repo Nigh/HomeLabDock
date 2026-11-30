@@ -298,7 +298,7 @@
   <div class="flow-toolbar" aria-label="Topology filters">
     <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
     <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
-    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Discovery candidates &amp; paths <small>(up to 100)</small></label>
+    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Runtime discovery</label>
     <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option><option value="observed_network">Observed network</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
     <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
   </div>
@@ -354,16 +354,15 @@
         {/if}
       </aside>
     {/if}
-  {#if showObserved && showCandidates}<div class="candidate-limit">Unverified discovery candidates; showing at most 100.</div>{/if}
+  {#if showObserved && showCandidates}<div class="candidate-limit">Candidates are capped at 100; observed TCP paths at 256.</div>{/if}
   </div>
-  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
+  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-observed-network"></i>Unverified observed TCP path</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
 </section>
 
 <style>
   .flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; min-height: 48px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
   .flow-toolbar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9px; cursor: pointer; }
   .flow-toolbar label input { width: 13px; height: 13px; accent-color: var(--color-primary); }
-  .flow-toolbar label small { color: var(--muted); font-size: 8px; }
   .relationship-select { margin-left: auto; }
   .relationship-select select { min-height: 30px; max-width: 170px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-raised); font-size: 9px; }
   .flow-toolbar .text-button { font-size: 9px; }
@@ -389,6 +388,7 @@
   .flow-legend span { display: inline-flex; align-items: center; gap: 5px; }
   .flow-legend i { width: 16px; border-top: 2px solid var(--color-secondary); }
   .flow-legend .legend-management { border-color: var(--color-success); }
+  .flow-legend .legend-observed-network { border-top-style: dashed; border-color: var(--color-warning); }
   .flow-legend .legend-candidate { border-top-style: dashed; border-color: var(--muted); }
   .flow-legend small { margin-left: auto; font-size: 8px; }
   @media (max-width: 720px) { .flow-toolbar { gap: 7px 10px; }.relationship-select { margin-left: 0; }.flow-canvas { height: 64vh; min-height: 440px; }.flow-inspector { top: auto; bottom: 8px; left: 8px; width: min(300px,calc(100% - 16px)); max-height: 45%; }.flow-legend small { flex-basis: 100%; margin-left: 0; } }
