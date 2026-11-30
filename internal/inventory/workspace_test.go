@@ -92,3 +92,31 @@ func TestHealthCheckCanProbeFromAnotherManagedHostOrExternalService(t *testing.T
 		t.Fatal("duplicate health probe host was accepted")
 	}
 }
+
+func TestReadDirectoryInspectsAWorkspaceWithoutWritingToIt(t *testing.T) {
+	root := t.TempDir()
+	_, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(root, ".homelabdock.lock")
+	if _, err = ReadDirectory(root); err != nil {
+		t.Fatalf("read while workspace lock exists: %v", err)
+	}
+	if err = os.Remove(lock); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	view, err := ReadDirectory(root)
+	if err != nil || view.Inventory.SchemaVersion != 1 {
+		t.Fatalf("read offline inventory = %+v, err=%v", view.Inventory, err)
+	}
+	if _, err = os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("offline read created a workspace lock: %v", err)
+	}
+	if err = os.Remove(filepath.Join(root, "inventory", "connections.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadDirectory(root); err == nil {
+		t.Fatal("missing inventory file was silently initialized")
+	}
+}

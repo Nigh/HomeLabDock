@@ -1,9 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Nigh/HomeLabDock/internal/inventory"
 )
 
 func TestOperatorStatusAndTopologyKeepProbeAndDeclaredStateDistinct(t *testing.T) {
@@ -16,7 +21,7 @@ func TestOperatorStatusAndTopologyKeepProbeAndDeclaredStateDistinct(t *testing.T
 			{ID: "cn-id", Name: "cn-probe", Connected: true, LastSeen: now},
 			{ID: "us-id", Name: "us-probe", Connected: true, LastSeen: now},
 		},
-		DeclaredServices: []statusService{{ID: "web", Name: "Web", HostID: "app-id", Type: "http", HealthCheck: &statusHealthSpec{ProbeHostIDs: []string{"cn-id", "us-id"}}}},
+		DeclaredServices: []statusService{{ID: "web", Name: "Web\x1b[2J", HostID: "app-id", Type: "http", HealthCheck: &statusHealthSpec{ProbeHostIDs: []string{"cn-id", "us-id"}}}},
 		HealthChecks: []statusHealth{
 			{ServiceID: "web", ProbeNode: "cn-probe", State: "down", CheckedAt: now},
 			{ServiceID: "web", ProbeNode: "us-probe", State: "healthy", CheckedAt: now},
@@ -30,9 +35,44 @@ func TestOperatorStatusAndTopologyKeepProbeAndDeclaredStateDistinct(t *testing.T
 		}
 	}
 	topology := formatTopology(status)
-	for _, expected := range []string{"service Web (http)", "Web -> db  database (tcp) — application data"} {
+	for _, expected := range []string{`service "Web\x1b[2J" ("http")`, `"Web\x1b[2J" -> "db"  "database" ("tcp") — "application data"`} {
 		if !strings.Contains(topology, expected) {
 			t.Fatalf("topology output missing %q:\n%s", expected, topology)
 		}
+	}
+	if strings.Contains(text+topology, "\x1b") {
+		t.Fatal("terminal escape sequence was emitted without quoting")
+	}
+}
+
+func TestOfflineInventoryTextQuotesUntrustedContent(t *testing.T) {
+	output := formatInventory(inventory.Inventory{
+		SchemaVersion: 1,
+		Hosts:         []inventory.Host{{ID: "app", Name: "app", Location: "lab\x1b[2J"}},
+		Services:      []inventory.Service{{ID: "web", Name: "web\nnext", HostID: "app", Type: "web"}},
+		Connections:   []inventory.Connection{{ID: "web-db", Source: "web", Destination: "db", Type: "database", Description: "credentials\x1b[2J"}},
+	})
+	if strings.Contains(output, "\x1b") || strings.Contains(output, "web\nnext") {
+		t.Fatal("inventory text emitted control characters without quoting")
+	}
+}
+
+func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "snapshots")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := statusResponse{SchemaVersion: 1, AsOf: time.Now().UTC(), Hosts: []statusHost{{ID: "nas", Name: "home-nas", Connected: false}}}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "state-2026-11-30.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readOfflineStatus(root)
+	if err != nil || len(got.Hosts) != 1 || got.Hosts[0].Name != "home-nas" || !got.OfflineSnapshot {
+		t.Fatalf("offline status = %+v, err=%v", got, err)
 	}
 }

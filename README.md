@@ -15,7 +15,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Per-host, name-scoped, single-use enrollment token with a 30-minute expiry; persistent Client token is stored as a hash by the Server and saved with mode `0600` by the Client.
 - Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
 - Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
-- `labctl dial`, `labctl hosts`, `labctl status`, `labctl topology`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
+- `labctl dial`, `labctl hosts`, `labctl status`, `labctl topology`, `labctl inventory`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
 - Optional Docker Engine API discovery of containers, Compose project/service labels, image, state, health, and ports; observations remain separate candidates and do not rewrite declared inventory. Requires an explicitly mounted Docker socket. See [Docker discovery details](docs/discovery.md).
 - Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with configurable retention (30 days by default). The first CPU sample is correctly unknown until a second counter sample. Optional filesystem metrics use an explicitly configured mount root.
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
@@ -141,7 +141,7 @@ To collect host filesystem metrics, mount a host filesystem read-only (for examp
 
 Query logs from the terminal with `labctl logs --host cn-vps --service app --since 1h --q timeout --json`; use `--limit` and `--offset` for pagination. Text mode quotes messages so terminal control characters are not emitted raw.
 
-Use `labctl status` for current host, service, discovery, and per-probe health state; `labctl topology` prints declared dependencies and live management links. Both commands support `--json` for automation.
+Use `labctl status` for current host, service, discovery, and per-probe health state; `labctl topology` prints declared dependencies and live management links. Both commands support `--json` for automation. During an outage, run `labctl status --offline --path <repo>` or `labctl topology --offline --path <repo>` against the latest committed snapshot; `labctl inventory --path <repo>` validates and prints declared YAML without requiring a Server or writing to the repository.
 
 ## Storage and recovery
 

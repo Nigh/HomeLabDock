@@ -35,6 +35,8 @@ func main() {
 		operatorStatus(os.Args[2:], false)
 	case "topology":
 		operatorStatus(os.Args[2:], true)
+	case "inventory":
+		offlineInventory(os.Args[2:])
 	case "logs":
 		queryLogs(os.Args[2:])
 	case "sync":
@@ -52,8 +54,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl logs [options]           search indexed log records\n  labctl sync status [--json] | run inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>       bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]           list enrolled nodes\n  labctl status [--json]          show current hosts, services, and health\n  labctl topology [--json]        show declared services and connections\n  labctl logs [options]           search indexed log records\n  labctl sync status [--json] | run inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER] print OpenSSH ProxyCommand aliases\n  labctl generate-token           generate a strong administrator token\n\nSet HOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN for server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                       generate a strong administrator token\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
 }
 func serverURL() string {
 	v := os.Getenv("HOMELABDOCK_SERVER")

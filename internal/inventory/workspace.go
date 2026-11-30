@@ -180,6 +180,10 @@ func (w *Workspace) Read() (View, error) {
 		return View{}, err
 	}
 	defer unlock()
+	return w.read()
+}
+
+func (w *Workspace) read() (View, error) {
 	files := map[string]string{}
 	for name := range defaults {
 		content, err := os.ReadFile(filepath.Join(w.root, "inventory", name))
@@ -193,6 +197,45 @@ func (w *Workspace) Read() (View, error) {
 		return View{}, err
 	}
 	return View{Inventory: inv, Files: files}, nil
+}
+
+func ReadDirectory(root string) (View, error) {
+	base, err := filepath.Abs(root)
+	if err != nil {
+		return View{}, err
+	}
+	info, err := os.Lstat(base)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return View{}, errors.New("infrastructure repository path must be a real directory")
+	}
+	inventoryDir := filepath.Join(base, "inventory")
+	info, err = os.Lstat(inventoryDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return View{}, errors.New("infrastructure repository has no safe inventory directory")
+	}
+	for name := range defaults {
+		info, err = os.Lstat(filepath.Join(inventoryDir, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return View{}, fmt.Errorf("inventory file %s is missing, unsafe, or larger than 1 MiB", name)
+		}
+	}
+	lockPath := filepath.Join(base, ".homelabdock.lock")
+	if info, err = os.Lstat(lockPath); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return View{}, errors.New("infrastructure repository lock path is unsafe")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return View{}, err
+	} else if err == nil {
+		lock, openErr := os.Open(lockPath)
+		if openErr != nil {
+			return View{}, openErr
+		}
+		defer lock.Close()
+		if openErr = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); openErr != nil {
+			return View{}, openErr
+		}
+		defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	}
+	return (&Workspace{root: base}).read()
 }
 
 func (w *Workspace) Update(name string, content []byte) error {

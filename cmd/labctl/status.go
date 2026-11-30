@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,6 +19,7 @@ import (
 type statusResponse struct {
 	SchemaVersion         int                    `json:"schema_version"`
 	AsOf                  time.Time              `json:"as_of"`
+	OfflineSnapshot       bool                   `json:"offline_snapshot,omitempty"`
 	Hosts                 []statusHost           `json:"hosts"`
 	DeclaredServices      []statusService        `json:"declared_services"`
 	ObservedServices      []statusDiscovery      `json:"observed_services"`
@@ -104,12 +106,23 @@ func operatorStatus(args []string, topology bool) {
 	}
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "output JSON")
+	offline := fs.Bool("offline", false, "read the latest snapshot from an infrastructure repository")
+	path := fs.String("path", ".", "infrastructure repository path (with --offline)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected arguments")
 		os.Exit(2)
 	}
-	status, err := fetchOperatorStatus()
+	var status statusResponse
+	var err error
+	if *offline {
+		status, err = readOfflineStatus(*path)
+		status.OfflineSnapshot = err == nil
+	} else if *path != "." {
+		err = errors.New("--path requires --offline")
+	} else {
+		status, err = fetchOperatorStatus()
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -124,7 +137,58 @@ func operatorStatus(args []string, topology bool) {
 	} else {
 		output = formatStatus(status)
 	}
+	if *offline {
+		output = "OFFLINE SNAPSHOT — current live state is unavailable\n" + output
+	}
 	_, _ = io.WriteString(os.Stdout, output)
+}
+
+func readOfflineStatus(root string) (statusResponse, error) {
+	base, err := filepath.Abs(root)
+	if err != nil {
+		return statusResponse{}, err
+	}
+	info, err := os.Lstat(base)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return statusResponse{}, errors.New("offline repository path must be a real directory")
+	}
+	dir := filepath.Join(base, "snapshots")
+	info, err = os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return statusResponse{}, errors.New("offline repository has no safe snapshots directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return statusResponse{}, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "state-") && strings.HasSuffix(entry.Name(), ".json") {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	if len(names) == 0 {
+		return statusResponse{}, errors.New("offline repository has no exported status snapshot")
+	}
+	path := filepath.Join(dir, names[0])
+	info, err = os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
+		return statusResponse{}, errors.New("latest offline status snapshot is unsafe or larger than 8 MiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return statusResponse{}, err
+	}
+	var status statusResponse
+	if err = json.Unmarshal(data, &status); err != nil {
+		return statusResponse{}, fmt.Errorf("decode offline status snapshot: %w", err)
+	}
+	if status.SchemaVersion != 1 || status.AsOf.IsZero() || status.AsOf.After(time.Now().Add(time.Minute)) {
+		return statusResponse{}, errors.New("offline status snapshot has an unsupported schema or timestamp")
+	}
+	status.OfflineSnapshot = true
+	return status, nil
 }
 
 func fetchOperatorStatus() (statusResponse, error) {
@@ -152,7 +216,7 @@ func fetchOperatorStatus() (statusResponse, error) {
 		return statusResponse{}, errors.New("status response exceeds 8 MiB")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return statusResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(bytes.TrimSpace(data))))
+		return statusResponse{}, fmt.Errorf("server returned %s: %q", resp.Status, strings.TrimSpace(string(data)))
 	}
 	var status statusResponse
 	if err = json.Unmarshal(data, &status); err != nil {
@@ -200,7 +264,7 @@ func formatStatus(status statusResponse) string {
 			if service.External {
 				location = "external"
 			}
-			fmt.Fprintf(&out, "  %-24s host=%-18s type=%s", service.Name, location, service.Type)
+			fmt.Fprintf(&out, "  %-24s host=%-18s type=%s", strconv.Quote(service.Name), location, strconv.Quote(service.Type))
 			for _, result := range latestServiceHealth(status.HealthChecks, service.ID) {
 				state := result.State
 				if time.Since(result.CheckedAt) > 3*time.Minute {
@@ -216,7 +280,7 @@ func formatStatus(status statusResponse) string {
 	}
 	for _, snapshot := range status.ObservedServices {
 		if snapshot.CollectorStatus == "error" || snapshot.CollectorStatus == "disabled" {
-			fmt.Fprintf(&out, "\n%s discovery %s: %s\n", snapshot.Host, snapshot.CollectorStatus, snapshot.CollectorError)
+			fmt.Fprintf(&out, "\n%s discovery %s: %q\n", snapshot.Host, snapshot.CollectorStatus, snapshot.CollectorError)
 			continue
 		}
 		for _, service := range snapshot.Services {
@@ -224,7 +288,7 @@ func formatStatus(status statusResponse) string {
 			if time.Since(snapshot.CollectedAt) > 3*time.Minute {
 				state = "stale"
 			}
-			fmt.Fprintf(&out, "  observed %-20s host=%-18s runtime=%-12s state=%s", service.Name, snapshot.Host, service.Runtime, state)
+			fmt.Fprintf(&out, "  observed %-20s host=%-18s runtime=%-12s state=%s", strconv.Quote(service.Name), snapshot.Host, strconv.Quote(service.Runtime), state)
 			if service.Health != "" {
 				fmt.Fprintf(&out, " health=%s", service.Health)
 			}
@@ -251,24 +315,24 @@ func formatTopology(status statusResponse) string {
 		fmt.Fprintf(&out, "\n%s [%s]\n", host.Name, state)
 		for _, service := range status.DeclaredServices {
 			if service.HostID == host.ID {
-				fmt.Fprintf(&out, "  service %s (%s)\n", service.Name, service.Type)
+				fmt.Fprintf(&out, "  service %s (%s)\n", strconv.Quote(service.Name), strconv.Quote(service.Type))
 			}
 		}
 	}
 	for _, service := range status.DeclaredServices {
 		if service.External {
-			fmt.Fprintf(&out, "\n%s [external, %s]\n", service.Name, service.Type)
+			fmt.Fprintf(&out, "\n%s [external, %s]\n", strconv.Quote(service.Name), strconv.Quote(service.Type))
 		}
 	}
 	if len(status.DeclaredConnections) > 0 {
 		out.WriteString("\nDeclared connections\n")
 		for _, connection := range status.DeclaredConnections {
-			fmt.Fprintf(&out, "  %s -> %s  %s", topologyName(connection.Source, hosts, status.DeclaredServices), topologyName(connection.Destination, hosts, status.DeclaredServices), connection.Type)
+			fmt.Fprintf(&out, "  %s -> %s  %s", strconv.Quote(topologyName(connection.Source, hosts, status.DeclaredServices)), strconv.Quote(topologyName(connection.Destination, hosts, status.DeclaredServices)), strconv.Quote(connection.Type))
 			if connection.Protocol != "" {
-				fmt.Fprintf(&out, " (%s)", connection.Protocol)
+				fmt.Fprintf(&out, " (%s)", strconv.Quote(connection.Protocol))
 			}
 			if connection.Description != "" {
-				fmt.Fprintf(&out, " — %s", connection.Description)
+				fmt.Fprintf(&out, " — %s", strconv.Quote(connection.Description))
 			}
 			out.WriteByte('\n')
 		}
