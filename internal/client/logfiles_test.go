@@ -74,6 +74,31 @@ func TestFileCollectorIncrementalAndLogQueueReplay(t *testing.T) {
 	}
 }
 
+func TestFileCollectorUsesPerSourceServiceLabels(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pm2-out.log")
+	if err := os.WriteFile(path, []byte("existing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newFileCollectorWithCursor(nil, filepath.Join(dir, "state"), "pm2-cursors.json")
+	if records, err := c.CollectPaths([]string{path}, map[string]string{path: "api"}); err != nil || len(records) != 0 {
+		t.Fatalf("first PM2 scan should skip history: records=%v err=%v", records, err)
+	}
+	if err := c.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("ERROR request failed\n")
+	_ = f.Close()
+	records, err := c.CollectPaths([]string{path}, map[string]string{path: "api"})
+	if err != nil || len(records) != 1 || records[0].Service != "api" || records[0].Severity != "ERROR" {
+		t.Fatalf("PM2 log metadata = %#v, err=%v", records, err)
+	}
+}
+
 func TestLogQueueDropsOldestAtConfiguredLimit(t *testing.T) {
 	q := newLogQueue(t.TempDir(), 64)
 	data := strings.Repeat("a", 30) + "\n" + strings.Repeat("b", 30) + "\n" + strings.Repeat("c", 30) + "\n"

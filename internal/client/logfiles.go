@@ -25,29 +25,60 @@ type fileCursor struct {
 type fileCollector struct {
 	paths        []string
 	dir          string
+	cursorName   string
+	noFollow     bool
 	pendingState map[string]fileCursor
 }
 
 func newFileCollector(paths []string, dir string) *fileCollector {
-	return &fileCollector{paths: paths, dir: dir}
+	return newFileCollectorWithCursor(paths, dir, "log-cursors.json")
+}
+
+func newFileCollectorWithCursor(paths []string, dir, cursorName string) *fileCollector {
+	return &fileCollector{paths: paths, dir: dir, cursorName: cursorName}
 }
 
 func (c *fileCollector) Collect() ([]logs.Record, error) {
+	return c.CollectPaths(c.paths, nil)
+}
+
+func (c *fileCollector) CollectPaths(paths []string, serviceByPath map[string]string) ([]logs.Record, error) {
+	if len(paths) > 4096 {
+		return nil, errors.New("more than 4096 log files")
+	}
 	state := map[string]fileCursor{}
-	statePath := filepath.Join(c.dir, "log-cursors.json")
-	if data, err := os.ReadFile(statePath); err == nil {
+	statePath := filepath.Join(c.dir, c.cursorName)
+	if f, err := os.Open(statePath); err == nil {
+		data, readErr := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		closeErr := f.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if len(data) > 1<<20 {
+			return nil, errors.New("log cursor file exceeds 1 MiB")
+		}
 		if err = json.Unmarshal(data, &state); err != nil {
 			return nil, err
 		} else if state == nil {
 			state = map[string]fileCursor{}
+		}
+		if len(state) > 4096 {
+			return nil, errors.New("log cursor file contains more than 4096 sources")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var records []logs.Record
 	changed := false
-	for _, path := range c.paths {
-		f, err := os.Open(path)
+	for _, path := range paths {
+		flags := os.O_RDONLY
+		if c.noFollow {
+			flags |= syscall.O_NOFOLLOW
+		}
+		f, err := os.OpenFile(path, flags, 0)
 		if err != nil {
 			continue
 		}
@@ -100,7 +131,11 @@ func (c *fileCollector) Collect() ([]logs.Record, error) {
 			if timestamp.IsZero() {
 				timestamp = time.Now().UTC()
 			}
-			records = append(records, logs.Record{ID: hex.EncodeToString(digest[:16]), Timestamp: timestamp, Service: filepath.Base(path), Source: path, Stream: "file", Severity: severityOf(message), Message: message})
+			service := serviceByPath[path]
+			if service == "" {
+				service = filepath.Base(path)
+			}
+			records = append(records, logs.Record{ID: hex.EncodeToString(digest[:16]), Timestamp: timestamp, Service: service, Source: path, Stream: "file", Severity: severityOf(message), Message: message})
 		}
 		f.Close()
 		state[path] = cursor
@@ -116,7 +151,7 @@ func (c *fileCollector) Commit() error {
 	if c.pendingState == nil {
 		return nil
 	}
-	if err := writeJSONAtomic(filepath.Join(c.dir, "log-cursors.json"), c.pendingState); err != nil {
+	if err := writeJSONAtomic(filepath.Join(c.dir, c.cursorName), c.pendingState); err != nil {
 		return err
 	}
 	c.pendingState = nil

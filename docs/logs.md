@@ -1,6 +1,6 @@
 # Client log collection
 
-The Client can collect configured files, Docker stdout/stderr, and (optionally) the systemd journal. All sources share a bounded durable offline queue; source cursors advance only after the records have been accepted into that queue.
+The Client can collect configured files, Docker stdout/stderr, PM2 output/error logs, and (optionally) the systemd journal. All sources share a bounded durable offline queue; source cursors advance only after the records have been accepted into that queue.
 
 ## systemd journal
 
@@ -13,5 +13,9 @@ Journal messages and metadata are untrusted input. HomeLabDock escapes them in t
 ## File and Docker sources
 
 Configured files start at EOF on first observation, then collect complete lines incrementally. Docker collection requires access to the Docker Engine socket, which grants extensive control over the host daemon; it starts at first observation and does not backfill old logs. The local offline queue is bounded to 8 MiB by default and drops oldest records when full, reporting the dropped count after reconnection.
+
+## PM2 logs
+
+When `HOMELABDOCK_PM2_HOMES` is configured, the Client runs the fixed `pm2 jlist` query for those homes every collection cycle and reads each application's reported output/error paths. It accepts only existing regular files that resolve inside that home’s `logs/` directory, so a PM2 process cannot make log collection read an unrelated host file by changing its output path. The first observation starts at EOF; later passes collect complete lines incrementally. Cursor state is stored separately in `pm2-log-cursors.json`, committed only after records enter the durable queue, and bounded to 4096 sources. The service field uses the PM2 application name. `pm2` must be on PATH and the Client must be able to access each daemon socket and log directory; the default container image does not mount PM2 homes or sockets.
 
 The browser Logs view and `labctl logs` support host, service, text, and time filters. The UI can export selected results as JSONL. **Live tail** opens an authenticated Server-Sent Events stream at `/api/logs/tail`, polls durable log indexes once per second, and resumes from the last delivered database cursor after a browser reconnect. Each query scans at most 500 indexed records before yielding; a backlog drains in bounded pages. A new tail starts with records accepted after the connection opens. The Server maintains retention and compaction on the configurable `HOMELABDOCK_LOG_MAINTENANCE_INTERVAL` (default one hour, range one minute to 24 hours).

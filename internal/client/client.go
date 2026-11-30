@@ -64,6 +64,7 @@ type Client struct {
 	queue       *metricQueue
 	logQueue    *logQueue
 	fileLogs    *fileCollector
+	pm2Logs     *pm2LogCollector
 	dockerLogs  *dockerLogCollector
 	journalLogs *journalLogCollector
 	docker      *discovery.Docker
@@ -135,7 +136,8 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 		return nil, err
 	}
 	queueLimit := cfg.OfflineQueueMB << 20
-	return &Client{cfg: cfg, log: log, token: cfg.Token, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	pm2 := discovery.NewPM2(cfg.PM2Homes)
+	return &Client{cfg: cfg, log: log, token: cfg.Token, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) authToken() string {
@@ -588,14 +590,14 @@ func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snaps
 }
 
 func (c *Client) collectLogs(ctx context.Context) {
-	if len(c.cfg.LogFiles) == 0 && c.cfg.DockerSocket == "" && !c.cfg.JournalLogs {
+	if len(c.cfg.LogFiles) == 0 && len(c.cfg.PM2Homes) == 0 && c.cfg.DockerSocket == "" && !c.cfg.JournalLogs {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		var records []logs.Record
-		fileReady, dockerReady, journalReady := false, false, false
+		fileReady, pm2Ready, dockerReady, journalReady := false, false, false, false
 		if len(c.cfg.LogFiles) > 0 {
 			fileRecords, err := c.fileLogs.Collect()
 			if err != nil {
@@ -604,6 +606,14 @@ func (c *Client) collectLogs(ctx context.Context) {
 				records = append(records, fileRecords...)
 				fileReady = true
 			}
+		}
+		if len(c.cfg.PM2Homes) > 0 {
+			pm2Records, err := c.pm2Logs.Collect(ctx)
+			if err != nil {
+				c.log.Warn("read PM2 logs failed", "error", err)
+			}
+			records = append(records, pm2Records...)
+			pm2Ready = c.pm2Logs.files.pendingState != nil
 		}
 		if c.cfg.DockerSocket != "" {
 			dockerRecords, err := c.dockerLogs.Collect(ctx)
@@ -627,6 +637,11 @@ func (c *Client) collectLogs(ctx context.Context) {
 			if fileReady {
 				if err := c.fileLogs.Commit(); err != nil {
 					c.log.Error("persist file log cursors failed", "error", err)
+				}
+			}
+			if pm2Ready {
+				if err := c.pm2Logs.Commit(); err != nil {
+					c.log.Error("persist PM2 log cursors failed", "error", err)
 				}
 			}
 			if dockerReady {

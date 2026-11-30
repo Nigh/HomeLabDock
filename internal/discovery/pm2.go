@@ -16,6 +16,7 @@ import (
 const (
 	maxPM2Output        = 4 << 20
 	maxPM2MetricSamples = 32
+	maxPM2LogFiles      = 4096
 )
 
 type PM2 struct {
@@ -36,6 +37,8 @@ type pm2Entry struct {
 		Namespace    string `json:"namespace"`
 		RestartCount uint64 `json:"restart_time"`
 		StartedAtMS  int64  `json:"pm_uptime"`
+		OutLogPath   string `json:"pm_out_log_path"`
+		ErrorLogPath string `json:"pm_err_log_path"`
 	} `json:"pm2_env"`
 }
 
@@ -47,21 +50,11 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 	services := make([]Service, 0)
 	metrics := make([]ServiceMetric, 0)
 	for _, home := range p.homes {
-		if home == "" || len(home) > 4096 {
-			return Snapshot{}, errors.New("invalid PM2_HOME path")
+		entries, err := readPM2Home(ctx, home)
+		if err != nil {
+			return Snapshot{}, err
 		}
-		cmd := exec.CommandContext(ctx, "pm2", "jlist")
-		cmd.Env = append(envWithoutPM2Home(os.Environ()), "PM2_HOME="+home)
-		var stdout, stderr cappedBuffer
-		stdout.limit, stderr.limit = maxPM2Output, 4096
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return Snapshot{}, ctx.Err()
-			}
-			return Snapshot{}, fmt.Errorf("PM2 query failed for configured home: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		batch, samples, err := normalizePM2(stdout.Bytes(), home, at)
+		batch, samples, err := normalizePM2Entries(entries, home, at)
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -74,6 +67,85 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 	truncated := len(metrics) > maxPM2MetricSamples
 	metrics = p.nextMetricBatch(metrics)
 	return Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services, ServiceMetrics: metrics, MetricsTruncated: truncated}, nil
+}
+
+// LogFiles returns PM2 output/error files that resolve inside each configured PM2_HOME/logs.
+func (p *PM2) LogFiles(ctx context.Context) (map[string]string, error) {
+	files := make(map[string]string)
+	for _, home := range p.homes {
+		entries, err := readPM2Home(ctx, home)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.Name == "" || len(entry.Name) > 256 {
+				continue
+			}
+			for _, path := range []string{entry.PM2Env.OutLogPath, entry.PM2Env.ErrorLogPath} {
+				if path == "" {
+					continue
+				}
+				resolved, ok := pm2LogPath(home, path)
+				if ok {
+					files[resolved] = entry.Name
+				}
+			}
+			if len(files) > maxPM2LogFiles {
+				return nil, errors.New("PM2 has more than 4096 log files")
+			}
+		}
+	}
+	return files, nil
+}
+
+func readPM2Home(ctx context.Context, home string) ([]pm2Entry, error) {
+	if home == "" || len(home) > 4096 {
+		return nil, errors.New("invalid PM2_HOME path")
+	}
+	cmd := exec.CommandContext(ctx, "pm2", "jlist")
+	cmd.Env = append(envWithoutPM2Home(os.Environ()), "PM2_HOME="+home)
+	var stdout, stderr cappedBuffer
+	stdout.limit, stderr.limit = maxPM2Output, 4096
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("PM2 query failed for configured home: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var entries []pm2Entry
+	if err := json.Unmarshal(stdout.Bytes(), &entries); err != nil {
+		return nil, fmt.Errorf("decode PM2 process list: %w", err)
+	}
+	if len(entries) > 2048 {
+		return nil, errors.New("PM2 hosts more than 2048 applications")
+	}
+	return entries, nil
+}
+
+func pm2LogPath(home, path string) (string, bool) {
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", false
+	}
+	root, err := filepath.EvalSymlinks(filepath.Join(home, "logs"))
+	if err != nil || !isWithin(home, root) {
+		return "", false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(home, path)
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil || !isWithin(root, path) {
+		return "", false
+	}
+	info, err := os.Stat(path)
+	return path, err == nil && info.Mode().IsRegular()
+}
+
+func isWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func (p *PM2) nextMetricBatch(metrics []ServiceMetric) []ServiceMetric {
@@ -99,6 +171,10 @@ func normalizePM2(output []byte, home string, at time.Time) ([]Service, []Servic
 	if err := json.Unmarshal(output, &entries); err != nil {
 		return nil, nil, fmt.Errorf("decode PM2 process list: %w", err)
 	}
+	return normalizePM2Entries(entries, home, at)
+}
+
+func normalizePM2Entries(entries []pm2Entry, home string, at time.Time) ([]Service, []ServiceMetric, error) {
 	services := make([]Service, 0, len(entries))
 	metrics := make([]ServiceMetric, 0, len(entries))
 	for _, entry := range entries {

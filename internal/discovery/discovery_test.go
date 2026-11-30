@@ -351,6 +351,50 @@ func TestPM2ResourceSamplesRotatePastBound(t *testing.T) {
 	}
 }
 
+func TestPM2LogFilesStayInsideConfiguredHomeLogs(t *testing.T) {
+	home := t.TempDir()
+	logsDir := filepath.Join(home, "logs")
+	binDir := t.TempDir()
+	if err := os.Mkdir(logsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(logsDir, "api-out.log")
+	errPath := filepath.Join(logsDir, "api-error.log")
+	if err := os.WriteFile(outPath, []byte("out\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(errPath, []byte("err\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(home, "secret")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(logsDir, "escape.log")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := json.Marshal([]map[string]any{
+		{"name": "api", "pm2_env": map[string]string{"pm_out_log_path": outPath, "pm_err_log_path": errPath}},
+		{"name": "escape", "pm2_env": map[string]string{"pm_out_log_path": outside}},
+		{"name": "symlink", "pm2_env": map[string]string{"pm_out_log_path": filepath.Join(logsDir, "escape.log")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "mock-jlist.json"), entries, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(binDir, "pm2")
+	if err = os.WriteFile(command, []byte("#!/bin/sh\nexec /bin/cat \"$PM2_HOME/mock-jlist.json\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	files, err := NewPM2([]string{home}).LogFiles(context.Background())
+	if err != nil || len(files) != 2 || files[outPath] != "api" || files[errPath] != "api" {
+		t.Fatalf("PM2 log paths = %#v, err=%v", files, err)
+	}
+}
+
 func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "docker.sock")
 	listener, err := net.Listen("unix", socket)
