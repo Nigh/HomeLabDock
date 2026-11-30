@@ -18,8 +18,15 @@ const maxProcessSelectors = 32
 var processSelector = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,15}$`)
 
 type Process struct {
-	procRoot  string
-	selectors []string
+	procRoot       string
+	selectors      []string
+	previous       map[string]processCPU
+	previousSystem uint64
+}
+
+type processCPU struct {
+	ticks     uint64
+	startTime uint64
 }
 
 func NewProcess(procRoot string, selectors []string) *Process {
@@ -56,8 +63,15 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 	if len(entries) > 65536 {
 		return snapshot, errors.New("procfs PID scan exceeds 65536 entries")
 	}
+	systemTicks, cpuCount, err := processSystemTicks(p.procRoot)
+	if err != nil {
+		return snapshot, err
+	}
 	memory := make(map[string]uint64, len(p.selectors))
 	running := make(map[string]bool, len(p.selectors))
+	cpuTicks := make(map[string]uint64, len(p.selectors))
+	hasCPU := make(map[string]bool, len(p.selectors))
+	current := make(map[string]processCPU)
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return snapshot, err
@@ -78,6 +92,22 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 		}
 		if !containsProcessSelector(p.selectors, name) {
 			continue
+		}
+		stat, err := os.ReadFile(filepath.Join(p.procRoot, entry.Name(), "stat"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return snapshot, err
+		}
+		processTicks, startTime, err := parseProcessStat(stat)
+		if err != nil {
+			return snapshot, fmt.Errorf("invalid stat for PID %s: %w", entry.Name(), err)
+		}
+		current[entry.Name()] = processCPU{ticks: processTicks, startTime: startTime}
+		if previous, ok := p.previous[entry.Name()]; ok && previous.startTime == startTime && processTicks >= previous.ticks {
+			cpuTicks[name] += processTicks - previous.ticks
+			hasCPU[name] = true
 		}
 		statm, err := os.ReadFile(filepath.Join(p.procRoot, entry.Name(), "statm"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -106,11 +136,77 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 		if running[name] {
 			state = "running"
 			id := stableRuntimeID("process", name)
-			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, ServiceMetric{ServiceID: id, CollectedAt: at, MemoryUsedBytes: memory[name]})
+			metric := ServiceMetric{ServiceID: id, CollectedAt: at, MemoryUsedBytes: memory[name]}
+			if hasCPU[name] && systemTicks > p.previousSystem {
+				cpu := float64(cpuTicks[name]) * float64(cpuCount) * 100 / float64(systemTicks-p.previousSystem)
+				if cpu <= 10000 {
+					metric.CPUPercent = &cpu
+				}
+			}
+			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, metric)
 		}
 		snapshot.Services = append(snapshot.Services, Service{ID: stableRuntimeID("process", name), Name: name, Runtime: "process", RuntimeID: name, State: state, ObservedAt: at})
 	}
+	p.previous = current
+	p.previousSystem = systemTicks
 	return snapshot, nil
+}
+
+func processSystemTicks(procRoot string) (uint64, uint64, error) {
+	data, err := os.ReadFile(filepath.Join(procRoot, "stat"))
+	if err != nil {
+		return 0, 0, err
+	}
+	var total, cores uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[0] == "cpu" {
+			for _, field := range fields[1:min(len(fields), 9)] {
+				ticks, parseErr := strconv.ParseUint(field, 10, 64)
+				if parseErr != nil || total > math.MaxUint64-ticks {
+					return 0, 0, errors.New("invalid aggregate CPU counters in procfs")
+				}
+				total += ticks
+			}
+			continue
+		}
+		if strings.HasPrefix(fields[0], "cpu") {
+			if _, parseErr := strconv.ParseUint(strings.TrimPrefix(fields[0], "cpu"), 10, 32); parseErr == nil {
+				cores++
+			}
+		}
+	}
+	if total == 0 || cores == 0 {
+		return 0, 0, errors.New("procfs does not contain aggregate and per-core CPU counters")
+	}
+	return total, cores, nil
+}
+
+func parseProcessStat(data []byte) (uint64, uint64, error) {
+	close := strings.LastIndexByte(string(data), ')')
+	if close < 0 || close+1 >= len(data) {
+		return 0, 0, errors.New("missing command delimiter")
+	}
+	fields := strings.Fields(string(data[close+1:]))
+	if len(fields) <= 19 {
+		return 0, 0, errors.New("missing CPU or start-time fields")
+	}
+	user, err := strconv.ParseUint(fields[11], 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	system, err := strconv.ParseUint(fields[12], 10, 64)
+	if err != nil || user > math.MaxUint64-system {
+		return 0, 0, errors.New("invalid CPU counters")
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	return user + system, start, nil
 }
 
 func containsProcessSelector(selectors []string, name string) bool {

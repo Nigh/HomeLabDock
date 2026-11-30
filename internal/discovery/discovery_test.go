@@ -72,16 +72,55 @@ func TestProcessDiscoveryAggregatesRSSAndKeepsAbsentSelectors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("DO_NOT_COLLECT"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if pid != "103" {
+			if err := os.WriteFile(filepath.Join(dir, "stat"), processStatFixture(10, 5, 77), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	snapshot, err := NewProcess(root, []string{"worker", "missing"}).Collect(context.Background())
+	writeProcessSystemTicks(t, root, 100, 100)
+	collector := NewProcess(root, []string{"worker", "missing"})
+	snapshot, err := collector.Collect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Services) != 2 || snapshot.Services[0].Runtime != "process" || snapshot.Services[0].State != "running" || snapshot.Services[0].ID != stableRuntimeID("process", "worker") || snapshot.Services[1].State != "exited" || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].ServiceID != snapshot.Services[0].ID || snapshot.ServiceMetrics[0].MemoryUsedBytes != 5*uint64(os.Getpagesize()) {
+	if len(snapshot.Services) != 2 || snapshot.Services[0].Runtime != "process" || snapshot.Services[0].State != "running" || snapshot.Services[0].ID != stableRuntimeID("process", "worker") || snapshot.Services[1].State != "exited" || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].ServiceID != snapshot.Services[0].ID || snapshot.ServiceMetrics[0].MemoryUsedBytes != 5*uint64(os.Getpagesize()) || snapshot.ServiceMetrics[0].CPUPercent != nil {
 		t.Fatalf("process snapshot = %+v", snapshot)
 	}
 	if err := snapshot.Validate(snapshot.CollectedAt); err != nil {
 		t.Fatalf("valid process snapshot rejected: %v", err)
+	}
+	for _, pid := range []string{"101", "102"} {
+		if err := os.WriteFile(filepath.Join(root, pid, "stat"), processStatFixture(20, 10, 77), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProcessSystemTicks(t, root, 120, 120)
+	snapshot, err = collector.Collect(context.Background())
+	if err != nil || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].CPUPercent == nil || *snapshot.ServiceMetrics[0].CPUPercent != 150 {
+		t.Fatalf("process CPU sample = %+v, err=%v", snapshot.ServiceMetrics, err)
+	}
+	for _, pid := range []string{"101", "102"} {
+		if err := os.WriteFile(filepath.Join(root, pid, "stat"), processStatFixture(40, 20, 78), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProcessSystemTicks(t, root, 130, 130)
+	snapshot, err = collector.Collect(context.Background())
+	if err != nil || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].CPUPercent != nil {
+		t.Fatalf("PID reuse produced a false CPU delta: %+v, err=%v", snapshot.ServiceMetrics, err)
+	}
+}
+
+func processStatFixture(user, system, start uint64) []byte {
+	return []byte(fmt.Sprintf("101 (worker with ) text) S 1 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0 1 0 %d 0 0\n", user, system, start))
+}
+
+func writeProcessSystemTicks(t *testing.T, root string, user, idle uint64) {
+	t.Helper()
+	data := fmt.Sprintf("cpu %d 0 0 %d 0 0 0 0 0 0\ncpu0 %d 0 0 %d 0 0 0 0\ncpu1 %d 0 0 %d 0 0 0 0\n", user, idle, user/2, idle/2, user/2, idle/2)
+	if err := os.WriteFile(filepath.Join(root, "stat"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -91,7 +130,9 @@ func TestProcessDiscoveryRejectsUnsafeOrUnboundedSelectors(t *testing.T) {
 			t.Fatalf("invalid selectors accepted: %q", selectors)
 		}
 	}
-	if _, err := NewProcess(t.TempDir(), []string{"worker"}).Collect(context.Background()); err != nil {
+	root := t.TempDir()
+	writeProcessSystemTicks(t, root, 100, 100)
+	if _, err := NewProcess(root, []string{"worker"}).Collect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
