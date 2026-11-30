@@ -12,7 +12,7 @@
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
-  type ObservedDocker = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
+  type ObservedService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
   let authenticated = $state(false);
@@ -54,13 +54,13 @@
   let gitStatus = $state<GitStatus | null>(null);
   let gitLoading = $state(false);
   let gitMessage = $state('');
-  let observedDocker = $state<ObservedDocker[]>([]);
+  let observedServices = $state<ObservedService[]>([]);
   let discoveryAt = $state<string | null>(null);
   let discoveryStatus = $state<'unknown' | 'ok' | 'error' | 'disabled'>('unknown');
   let discoveryError = $state('');
   let discoveryLoading = $state(false);
   let healthStates = $state<HealthState[]>([]);
-  let topologyDiscoveries = $state<{ host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedDocker[] }[]>([]);
+  let topologyDiscoveries = $state<{ host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[] }[]>([]);
   let topologyCandidates = $state(false);
   let topologyDiscoveriesAt = $state(0);
   let topologyDiscoveryRequest = 0;
@@ -299,14 +299,14 @@
     discoveryLoading = true;
     try {
       const response = await fetch(`/api/discoveries?node_id=${encodeURIComponent(nodeID)}`);
-      if (!response.ok) throw new Error('Docker observations are unavailable.');
-      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedDocker[] }[] | null } = await response.json();
+      if (!response.ok) throw new Error('Runtime observations are unavailable.');
+      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedService[] }[] | null } = await response.json();
       const latest = body.discoveries?.[0];
-      observedDocker = latest?.services ?? [];
+      observedServices = latest?.services ?? [];
       discoveryAt = latest?.collected_at || null;
       discoveryStatus = latest?.collector_status ?? 'unknown';
       discoveryError = latest?.collector_error ?? '';
-    } catch { observedDocker = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
+    } catch { observedServices = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
     finally { discoveryLoading = false; }
   }
 
@@ -315,7 +315,7 @@
     try {
       const response = await fetch('/api/discoveries');
       if (!response.ok) throw new Error('Discovery observations are unavailable.');
-      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedDocker[] }[] } = await response.json();
+      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[] }[] } = await response.json();
       if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
       topologyDiscoveries = body.discoveries ?? [];
       topologyDiscoveriesAt = Date.now();
@@ -367,7 +367,7 @@
     selected = selected === nodeID ? null : nodeID;
     latestMetric = null;
     metricHistory = [];
-    observedDocker = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = '';
+    observedServices = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = '';
     if (selected) { void loadSelectedMetrics(selected); void loadSelectedDiscoveries(selected); }
   }
 
@@ -702,8 +702,8 @@
                 <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()}</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>
-            <section class="metric-section" aria-label="Observed Docker services"><div class="metric-heading"><h3>Discovered Docker candidates</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
-              {#if discoveryLoading}<p class="metric-empty">Loading Docker observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Docker discovery is disabled. Mount the Docker socket and set HOMELABDOCK_DOCKER_SOCKET to enable it.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Docker Engine API unavailable.'}{#if observedDocker.length} Last known service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedDocker.length}<div class="observed-services">{#each observedDocker as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span><small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No Docker containers were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No Docker collector status has been reported yet.</p>{/if}
+            <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
+              {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Enable Docker discovery or systemd discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Last known service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span><small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
             </section>
             <p class="detail-note">These runtime observations are candidates and never overwrite declared inventory.</p>
             <div class="revoke-actions">

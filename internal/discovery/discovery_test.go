@@ -1,12 +1,15 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,6 +47,54 @@ func TestSnapshotRejectsDuplicateAndOutOfRangeObservations(t *testing.T) {
 	snapshot.Services = []Service{service}
 	if err := snapshot.Validate(at); err == nil {
 		t.Fatal("invalid container port accepted")
+	}
+}
+
+func TestNormalizeSystemdPreservesUnitIdentityAndState(t *testing.T) {
+	at := time.Now().UTC()
+	snapshot, err := NormalizeSystemd([]byte("sshd.service loaded active running OpenSSH server\nbackup@daily.service loaded inactive dead Daily backup\nfailed.service loaded failed failed Failed service\n"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Services) != 3 {
+		t.Fatalf("services = %d", len(snapshot.Services))
+	}
+	want := []string{"running", "exited", "dead"}
+	for i, service := range snapshot.Services {
+		if service.Runtime != "systemd" || service.RuntimeID != service.Name || service.State != want[i] {
+			t.Fatalf("service %d = %+v", i, service)
+		}
+	}
+	if err = snapshot.Validate(at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNormalizeSystemdRejectsMalformedOrUnboundedOutput(t *testing.T) {
+	if _, err := NormalizeSystemd([]byte("unit.service loaded weird state description\n"), time.Now()); err == nil {
+		t.Fatal("unsupported systemd state accepted")
+	}
+	if _, err := NormalizeSystemd(bytes.Repeat([]byte{'x'}, maxSystemdOutput+1), time.Now()); err == nil {
+		t.Fatal("oversized systemd output accepted")
+	}
+}
+
+func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemctl is a Linux collector")
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "systemctl")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = list-units ] || exit 3\nprintf '%s\\n' 'ssh.service loaded active running OpenSSH'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	snapshot, err := NewSystemd().Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") {
+		t.Fatalf("systemd snapshot = %+v", snapshot)
 	}
 }
 

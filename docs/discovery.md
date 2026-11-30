@@ -1,4 +1,4 @@
-# Docker service discovery
+# Service discovery
 
 Docker discovery is an optional Client collector. It reads Docker Engine API `GET /v1.41/containers/json?all=1` through a Unix socket. It does not inspect environment variables, enter containers, or execute commands. It reports container name, image, state, health from Docker's status string, exposed private ports, and Compose project/service labels.
 
@@ -19,4 +19,10 @@ The socket provides powerful control of the Docker daemon even when mounted with
 
 Compose containers get a stable candidate identity from project, service, and replica labels. Standalone containers use a stable name identity; containers without names fall back to the Docker runtime ID. A redeploy of an unnamed standalone container can therefore appear as a new candidate. Observations are not silently converted into declared services or connections. Operators can compare them with `inventory/services.yaml` and add explicit declarations when appropriate.
 
-Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. This is especially important on Synology DSM, where the socket path and permissions vary by installation. PM2, systemd, FRP configuration, process discovery, and host network connection discovery are not implemented yet.
+## Optional systemd discovery
+
+Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units`. It reports unit name and active state only, with a stable ID derived from the unit name. It does not inspect unit files, user-level systemd managers, or execute service actions. Docker discovery and systemd discovery are mutually exclusive modes for each Client snapshot; when the systemd flag is set, systemd is selected even if a Docker socket is configured (the socket may still be used for Docker log collection).
+
+The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for this mode. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. User-level units, PM2, FRP configuration, process discovery, and host network connection discovery are not implemented.
+
+Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. This is especially important on Synology DSM, where the socket path and permissions vary by installation.

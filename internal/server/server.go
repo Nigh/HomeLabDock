@@ -650,7 +650,7 @@ func (s *Server) ingestDiscoveries(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 	var snapshot discovery.Snapshot
 	if err := decoder.Decode(&snapshot); err != nil || decoder.Decode(new(any)) != io.EOF || snapshot.Validate(time.Now()) != nil {
-		http.Error(w, "invalid Docker discovery snapshot", http.StatusBadRequest)
+		http.Error(w, "invalid runtime discovery snapshot", http.StatusBadRequest)
 		return
 	}
 	if err := s.hub.RecordDiscovery(token, snapshot); err != nil {

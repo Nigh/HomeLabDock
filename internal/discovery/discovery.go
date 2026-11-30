@@ -61,7 +61,7 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || service.Runtime != "docker" || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
 			return fmt.Errorf("invalid discovered service at index %d", i)
 		}
 		if !service.ObservedAt.Equal(s.CollectedAt) {

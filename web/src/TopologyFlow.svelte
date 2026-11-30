@@ -147,7 +147,7 @@
         } else if (item.candidate) {
           const candidate = item.candidate;
           const stale = Date.now() - new Date(discoveredByHost.get(model.name)?.collected_at ?? 0).getTime() > 180_000;
-          graphNodes.push({ id: `candidate:${model.key}:${candidate.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'candidate', refID: candidate.id, name: candidate.name, subtitle: `${candidate.compose_project ? `${candidate.compose_project}/` : ''}${candidate.compose_service || candidate.image || 'Docker'}`, status: stale ? 'stale' : candidate.health || candidate.state, candidate, observedAt: discoveredByHost.get(model.name)?.collected_at } });
+          graphNodes.push({ id: `candidate:${model.key}:${candidate.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'candidate', refID: candidate.id, name: candidate.name, subtitle: `${candidate.compose_project ? `${candidate.compose_project}/` : ''}${candidate.compose_service || candidate.image || candidate.runtime}`, status: stale ? 'stale' : candidate.health || candidate.state, candidate, observedAt: discoveredByHost.get(model.name)?.collected_at } });
         }
       }
     }
@@ -236,7 +236,7 @@
   <div class="flow-toolbar" aria-label="Topology filters">
     <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
     <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
-    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Docker candidates <small>(up to 100)</small></label>
+    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Discovery candidates <small>(up to 100)</small></label>
     <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
     <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
   </div>
@@ -285,9 +285,9 @@
         {/if}
       </aside>
     {/if}
-    {#if showObserved && showCandidates}<div class="candidate-limit">Discovery candidates are unverified; showing at most 100.</div>{/if}
+  {#if showObserved && showCandidates}<div class="candidate-limit">Unverified discovery candidates; showing at most 100.</div>{/if}
   </div>
-  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-candidate"></i>Unverified Docker candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
+  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
 </section>
 
 <style>

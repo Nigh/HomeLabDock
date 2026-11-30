@@ -36,6 +36,7 @@ const maxStreams = 32
 
 type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
+	SystemdDiscovery                                                             bool
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
 }
@@ -53,6 +54,7 @@ type Client struct {
 	fileLogs   *fileCollector
 	dockerLogs *dockerLogCollector
 	docker     *discovery.Docker
+	systemd    *discovery.Systemd
 	http       *http.Client
 }
 
@@ -85,7 +87,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -314,20 +316,26 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery {
 		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
 		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
-			c.log.Warn("Docker discovery status upload failed", "error", err)
+			c.log.Warn("runtime discovery status upload failed", "error", err)
 		}
 		return
 	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		snapshot, err := c.docker.Collect(ctx)
+		var snapshot discovery.Snapshot
+		var err error
+		if c.cfg.SystemdDiscovery {
+			snapshot, err = c.systemd.Collect(ctx)
+		} else {
+			snapshot, err = c.docker.Collect(ctx)
+		}
 		if err != nil {
 			snapshot = discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "error", CollectorError: truncateError(err.Error(), 256)}
-			c.log.Warn("Docker discovery unavailable", "error", err)
+			c.log.Warn("runtime discovery unavailable", "error", err)
 		}
 		if uploadErr := c.uploadDiscoveries(ctx, snapshot); uploadErr != nil && ctx.Err() == nil {
 			c.log.Warn("Docker discovery upload failed", "error", uploadErr)

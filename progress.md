@@ -9,7 +9,7 @@
 - One-time per-host token, 30-minute expiry, hashed verifiers, persistent Client credential, revoke operation.
 - Outbound WSS Client, protocol negotiation, yamux streams, bounded stream counts, reconnect backoff.
 - End-to-end SSH byte transport semantics (including bounded framed half-close over yamux) over `labctl dial`, fixed Client SSH target and port. Docker/OpenSSH integration exercises a verified host key, public-key SSH command, and SCP upload/download.
-- Authenticated host inventory, interactive Svelte Flow topology with host groups, declared services/dependencies, observed management links, optional bounded Docker candidates, search/state/relationship filters, collapsible groups, node/edge inspection, drag layout persisted in the browser, stale/unknown display, theme switch, enrollment and revocation UI.
+- Authenticated host inventory, interactive Svelte Flow topology with host groups, declared services/dependencies, observed management links, optional bounded Docker/systemd candidates, search/state/relationship filters, collapsible groups, node/edge inspection, drag layout persisted in the browser, stale/unknown display, theme switch, enrollment and revocation UI.
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained for configurable 1–3650 days (30 by default), latest sample shown separately, and SQL read-time downsampling serves bounded one-hour to ten-year history queries. Host detail charts expose one hour through one year with at most 500 points. Client has a persistent 8 MiB queue with oldest-drop accounting.
 - Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
 - Client log collection supports explicitly configured files and optional Docker stdout/stderr via the Engine API. File byte offsets and Docker timestamp cursors are committed only after durable queueing; Docker container lists rotate in bounded pages, frames are size-limited, replay IDs are persisted, and both sources use the 8 MiB offline queue with drop reporting.
@@ -17,6 +17,7 @@
 - The authenticated Logs view and `/api/logs/export` stream all matching JSONL records for a selected host, service, text query, and time range using bounded batches. Download does not build the full result in browser memory.
 - Declared inventory editor and separate declared service/connection inventory display.
 - Optional Docker Engine API discovery for running/exited containers and Compose project membership, with stable candidate IDs, image/state/health/port observations, authenticated upload, SQLite latest-snapshot storage, and host detail UI. It never mutates declared inventory.
+- Optional systemd service discovery using `systemctl list-units` from a native Client with host bus access. Unit IDs are stable and observations remain candidates; the Client does not execute service actions.
 - Optional declared HTTP, HTTPS, and TCP service health checks run from the service host by default or from one or more managed Client vantage points, including for external services. Results are authenticated, stored per service and probe host in SQLite, and displayed independently from host tunnel state.
 - Authenticated Operations view lists, creates, edits, and deletes allowlisted Markdown files in `operations/active`, `operations/runbooks`, and `operations/decisions`; writes are size-bounded, atomic, symlink-checked, and coordinated with Git sync.
 - Atomic, versioned `/runtime/status/{hosts,services,connections}.json` exports every 30 seconds plus a daily JSON snapshot under the Git workspace; inventory edits refresh the current day. Symlinked export directories are rejected.
@@ -26,9 +27,9 @@
 ## Remaining against the supplied specification
 
 - Complete Docker Compose multi-node test environment with Git remote and monitored sample services. Locally, the Server has passed tests with two independent Clients, each SSH alias, SCP/SFTP transfers, and rsync in both directions.
-- PM2/systemd/FRP discovery, socket observations, automatic topology layout, and observed service-level network edges.
+- PM2/FRP discovery, socket observations, automatic topology layout, and observed service-level network edges. systemd discovery currently covers system service state only; user-level units and unit-file details remain unsupported.
 - PM2 and systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
-- Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and discovery candidates beyond Docker.
+- Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/FRP discovery, and additional systemd details such as user-level units and unit-file metadata.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 
 ## Boundaries
