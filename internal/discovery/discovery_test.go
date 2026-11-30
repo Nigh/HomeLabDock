@@ -102,12 +102,42 @@ func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	snapshot, err := NewSystemd().Collect(context.Background())
+	snapshot, err := NewSystemd(true, false).Collect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") {
 		t.Fatalf("systemd snapshot = %+v", snapshot)
+	}
+}
+
+func TestSystemdCollectorIncludesUserManagerAndKeepsSystemResultsOnUserBusFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemctl is a Linux collector")
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "systemctl")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = --user ]; then\n  [ \"$2\" = list-units ] || exit 3\n  printf '%s\\n' 'app.service loaded active running User application'\nelse\n  [ \"$1\" = list-units ] || exit 3\n  printf '%s\\n' 'ssh.service loaded active running OpenSSH'\nfi\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	snapshot, err := NewSystemd(true, true).Collect(context.Background())
+	if err != nil || len(snapshot.Services) != 2 || snapshot.Services[0].Name != "ssh.service" || snapshot.Services[1].Name != "user/app.service" || snapshot.Services[0].ID == snapshot.Services[1].ID {
+		t.Fatalf("system and user systemd observations = %+v, err=%v", snapshot, err)
+	}
+	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] || exit 5\nprintf '%s\\n' 'app.service loaded active running User application'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = NewSystemd(false, true).Collect(context.Background())
+	if err != nil || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "user/app.service" {
+		t.Fatalf("user-only systemd observations = %+v, err=%v", snapshot, err)
+	}
+	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] && exit 4\nprintf '%s\\n' 'ssh.service loaded active running OpenSSH'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = NewSystemd(true, true).Collect(context.Background())
+	if err == nil || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || snapshot.CollectorStatus != "error" {
+		t.Fatalf("systemd user-bus failure lost system observations: %+v, err=%v", snapshot, err)
 	}
 }
 
