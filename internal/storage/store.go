@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Nigh/HomeLabDock/internal/auth"
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
@@ -61,6 +62,7 @@ func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS enrollment_tokens (token_hash TEXT PRIMARY KEY, node_name TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS metrics (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, collected_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(node_id,collected_at))`,
 		`CREATE TABLE IF NOT EXISTS log_records (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, record_id TEXT NOT NULL, collected_at TEXT NOT NULL, service TEXT NOT NULL, source TEXT NOT NULL, severity TEXT NOT NULL, segment TEXT NOT NULL, offset INTEGER NOT NULL, length INTEGER NOT NULL, PRIMARY KEY(node_id,record_id))`,
+		`CREATE TABLE IF NOT EXISTS docker_discoveries (node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, collected_at TEXT NOT NULL, last_attempt_at TEXT NOT NULL, collector_status TEXT NOT NULL, collector_error TEXT NOT NULL, payload TEXT NOT NULL)`,
 	}
 	for i, migration := range migrations {
 		version := i + 1
@@ -485,4 +487,71 @@ func (s *Store) expireLogs(before time.Time) error {
 		}
 	}
 	return nil
+}
+
+type ObservedDiscovery struct {
+	NodeID          string              `json:"node_id"`
+	Host            string              `json:"host"`
+	CollectedAt     time.Time           `json:"collected_at"`
+	LastAttemptAt   time.Time           `json:"last_attempt_at"`
+	CollectorStatus string              `json:"collector_status"`
+	CollectorError  string              `json:"collector_error,omitempty"`
+	Services        []discovery.Service `json:"services"`
+}
+
+func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) error {
+	payload, err := json.Marshal(struct {
+		CollectedAt time.Time           `json:"collected_at"`
+		Services    []discovery.Service `json:"services"`
+	}{snapshot.CollectedAt, snapshot.Services})
+	if err != nil {
+		return err
+	}
+	status := snapshot.CollectorStatus
+	if status == "" {
+		status = "ok"
+	}
+	now := snapshot.CollectedAt.UTC().Format(time.RFC3339Nano)
+	if status == "error" || status == "disabled" {
+		_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error`, nodeID, "", now, status, snapshot.CollectorError, `{"collected_at":"0001-01-01T00:00:00Z","services":[]}`)
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET collected_at=excluded.collected_at,last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error='',payload=excluded.payload`, nodeID, now, now, "ok", "", string(payload))
+	return err
+}
+
+func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
+	query := `SELECT d.node_id,n.name,d.collected_at,d.last_attempt_at,d.collector_status,d.collector_error,d.payload FROM docker_discoveries d JOIN nodes n ON n.id=d.node_id`
+	args := []any{}
+	if nodeID != "" {
+		query += ` WHERE d.node_id=?`
+		args = append(args, nodeID)
+	}
+	query += ` ORDER BY n.name`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ObservedDiscovery{}
+	for rows.Next() {
+		var item ObservedDiscovery
+		var collected, attempted, payload string
+		if err = rows.Scan(&item.NodeID, &item.Host, &collected, &attempted, &item.CollectorStatus, &item.CollectorError, &payload); err != nil {
+			return nil, err
+		}
+		if item.CollectedAt, _ = time.Parse(time.RFC3339Nano, collected); item.CollectedAt.IsZero() {
+			item.CollectedAt, _ = time.Parse(time.RFC3339, collected)
+		}
+		item.LastAttemptAt, _ = time.Parse(time.RFC3339Nano, attempted)
+		var snapshot struct {
+			Services []discovery.Service `json:"services"`
+		}
+		if err = json.Unmarshal([]byte(payload), &snapshot); err != nil {
+			return nil, err
+		}
+		item.Services = snapshot.Services
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, validated declared inventory, and guarded Git workspace synchronization. Runtime discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
+> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, validated declared inventory, and guarded Git workspace synchronization. PM2/systemd/FRP discovery, workspace SSH, and browser terminal remain unimplemented. See [progress](progress.md) for the current scope.
 
 ## What works today
 
@@ -16,6 +16,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
 - Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
 - `labctl dial`, `labctl hosts`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
+- Optional Docker Engine API discovery of containers, Compose project/service labels, image, state, health, and ports; observations remain separate candidates and do not rewrite declared inventory. Requires an explicitly mounted Docker socket. See [Docker discovery details](docs/discovery.md).
 - Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with 30-day retention. The first CPU sample is correctly unknown until a second counter sample. Optional filesystem metrics use an explicitly configured mount root.
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
 - Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable JSONL segments, SQLite index, 30-day retention, and searchable log view.
@@ -126,6 +127,9 @@ The Client and `labctl` can send Cloudflare Access service-token headers when bo
 | `HOMELABDOCK_METRICS_INTERVAL` | Client | no | Upload period (minimum 1s); default `30s`. History is stored once per minute for 30 days. |
 | `HOMELABDOCK_LOG_FILES` | Client | no | Comma-separated file paths visible inside the container. The first scan begins at EOF; only later appended lines are collected. |
 | `HOMELABDOCK_FILESYSTEM_ROOT` | Client | no | Mount root used for disk capacity metrics. Empty disables disk metrics; set to `/` for a native Client or to a narrow host mount path in Docker. |
+| `HOMELABDOCK_DOCKER_SOCKET` | Client | no | Optional Unix socket path for container metadata discovery; empty disables Docker discovery. Mounting the Docker socket grants powerful access to the host Docker daemon. |
+
+To enable Docker discovery, mount `/var/run/docker.sock:/var/run/docker.sock` into the Client and set `HOMELABDOCK_DOCKER_SOCKET=/var/run/docker.sock`. Docker socket access is highly privileged; a read-only filesystem mount does not make the Docker API read-only. Compose containers are matched from Compose labels and stable service/replica identity; standalone containers use a name-based candidate ID. The Client sends a fresh snapshot once per minute over authenticated HTTPS.
 
 To collect host filesystem metrics, mount a host filesystem read-only (for example `- /:/host/root:ro`) and set `HOMELABDOCK_FILESYSTEM_ROOT=/host/root`. This gives the Client read access to that mounted tree, so only enable it when appropriate. To collect a host file, mount only that path read-only into the Client container and set `HOMELABDOCK_LOG_FILES` to its container path. For example, add `- /var/log/my-app/app.log:/host/logs/app.log:ro` under Client volumes and set `HOMELABDOCK_LOG_FILES=/host/logs/app.log`. Each complete line is limited to 64 KiB. The cursor is persisted under the Client data volume and tracks file identity to detect replacement. The offline log queue is capped at 8 MiB and drops oldest complete records when full; the Client reports dropped counts after successful reconnection.
 
@@ -160,8 +164,8 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 
 ## Known limitations
 
-- The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, runtime discovery, and service health status are not implemented. Host detail charts show recent CPU and memory samples only.
-- Service discovery, health checks, and periodic snapshots are not implemented. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
+- The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, manual graph editing/filtering, non-Docker runtime discovery, and service health checks are not implemented. Host detail charts show recent CPU and memory samples only.
+- PM2/systemd/FRP discovery, health checks, and periodic snapshots are not implemented. Docker discovery is optional and requires access to the Docker socket. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
 - The Git workspace and basic synchronization/conflict status are implemented. SOPS/age encryption, automated snapshot export, full workspace restore, discovered runtime inventory, and SSH workspace daemon are not implemented. Git scanning is heuristic and cannot detect arbitrary secret formats.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
 - The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.

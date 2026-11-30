@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/gitsync"
 	"github.com/Nigh/HomeLabDock/internal/hub"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
@@ -94,6 +95,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
+	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
+	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
@@ -335,6 +338,49 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) ingestDiscoveries(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	if token == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var snapshot discovery.Snapshot
+	if err := decoder.Decode(&snapshot); err != nil || decoder.Decode(new(any)) != io.EOF || snapshot.Validate(time.Now()) != nil {
+		http.Error(w, "invalid Docker discovery snapshot", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.RecordDiscovery(token, snapshot); err != nil {
+		http.Error(w, "discovery rejected", http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) queryDiscoveries(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	nodeID := r.URL.Query().Get("node_id")
+	if len(nodeID) > 128 {
+		http.Error(w, "invalid node id", http.StatusBadRequest)
+		return
+	}
+	items, err := s.hub.Discoveries(nodeID)
+	if err != nil {
+		http.Error(w, "discoveries unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema      int                         `json:"schema_version"`
+		Discoveries []storage.ObservedDiscovery `json:"discoveries"`
+	}{1, items})
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {

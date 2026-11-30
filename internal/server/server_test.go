@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,7 +53,21 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 			if e != nil {
 				return
 			}
-			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+			go func() {
+				defer c.Close()
+				buffer := make([]byte, 1024)
+				for {
+					n, readErr := c.Read(buffer)
+					if n > 0 {
+						if _, writeErr := c.Write(buffer[:n]); writeErr != nil {
+							return
+						}
+					}
+					if readErr != nil {
+						return
+					}
+				}
+			}()
 		}
 	}()
 	_, portText, _ := net.SplitHostPort(echo.Addr().String())
@@ -78,7 +93,8 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "test-node", SSH: echo.Addr().String(), DataDir: t.TempDir(), Token: enrollment, MetricsInterval: 50 * time.Millisecond}, nilLogger())
+	clientData := t.TempDir()
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "test-node", SSH: echo.Addr().String(), DataDir: clientData, Token: enrollment, MetricsInterval: 50 * time.Millisecond}, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +141,79 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		}
 		return len(p.Points) > 0
 	})
+	identityBytes, err := os.ReadFile(filepath.Join(clientData, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity struct {
+		Token string `json:"token"`
+	}
+	if err = json.Unmarshal(identityBytes, &identity); err != nil {
+		t.Fatal(err)
+	}
+	observedAt := time.Now().UTC()
+	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}}}})
+	upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(snapshot)))
+	upload.Header.Set("Authorization", "Bearer "+identity.Token)
+	upload.Header.Set("Content-Type", "application/json")
+	uploadResponse, err := http.DefaultClient.Do(upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadResponse.Body.Close()
+	if uploadResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("discovery upload returned %d", uploadResponse.StatusCode)
+	}
+	query, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries?node_id="+url.QueryEscape(nodeID), nil)
+	query.Header.Set("Authorization", "Bearer "+admin)
+	queryResponse, err := http.DefaultClient.Do(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var discovered struct {
+		Discoveries []struct {
+			Host     string `json:"host"`
+			Services []struct {
+				Name string `json:"name"`
+			} `json:"services"`
+		} `json:"discoveries"`
+	}
+	decodeErr := json.NewDecoder(queryResponse.Body).Decode(&discovered)
+	queryResponse.Body.Close()
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 1 || discovered.Discoveries[0].Services[0].Name != "test" {
+		t.Fatalf("discovery query: %+v err=%v status=%d", discovered, decodeErr, queryResponse.StatusCode)
+	}
+	failedSnapshot, _ := json.Marshal(map[string]any{"collected_at": time.Now().UTC(), "collector_status": "error", "collector_error": "Docker socket unavailable", "services": []any{}})
+	failedUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(failedSnapshot)))
+	failedUpload.Header.Set("Authorization", "Bearer "+identity.Token)
+	failedUploadResponse, err := http.DefaultClient.Do(failedUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedUploadResponse.Body.Close()
+	if failedUploadResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("collector error update returned %d", failedUploadResponse.StatusCode)
+	}
+	query, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries?node_id="+url.QueryEscape(nodeID), nil)
+	query.Header.Set("Authorization", "Bearer "+admin)
+	queryResponse, err = http.DefaultClient.Do(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterFailure struct {
+		Discoveries []struct {
+			CollectorStatus string `json:"collector_status"`
+			Services        []struct {
+				Name string `json:"name"`
+			} `json:"services"`
+		} `json:"discoveries"`
+	}
+	decodeErr = json.NewDecoder(queryResponse.Body).Decode(&afterFailure)
+	queryResponse.Body.Close()
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 1 {
+		t.Fatalf("collector error removed last observations: %+v err=%v", afterFailure, decodeErr)
+	}
+
 	if _, resp, err := websocket.DefaultDialer.Dial(wsURL(t, origin.URL+"/api/node/connect"), authHeader(enrollment)); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatal("consumed enrollment credential was accepted again")
 	}

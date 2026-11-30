@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
@@ -143,6 +144,18 @@ func (h *Hub) Observe(token string, sample metrics.Snapshot) error {
 		return err
 	}
 	return h.store.Touch(node.ID)
+}
+
+func (h *Hub) RecordDiscovery(token string, snapshot discovery.Snapshot) error {
+	node, err := h.store.Authenticate(token)
+	if err != nil {
+		return err
+	}
+	return h.store.RecordDiscovery(node.ID, snapshot)
+}
+
+func (h *Hub) Discoveries(nodeID string) ([]storage.ObservedDiscovery, error) {
+	return h.store.Discoveries(nodeID)
 }
 
 func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {

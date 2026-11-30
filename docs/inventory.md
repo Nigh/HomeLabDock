@@ -66,6 +66,6 @@ connections:
     criticality: high
 ```
 
-Host and service IDs are stable references. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Validation rejects unknown references and duplicate IDs. Discovered runtime services and socket connections are not yet implemented.
+Host and service IDs are stable references. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Validation rejects unknown references and duplicate IDs. Docker runtime observations are stored separately as candidates and are not yet linked to declared service IDs. PM2, systemd, FRP relationships, and host network socket discovery remain unimplemented.
 
 The generated `AGENTS.md` explains the workspace layout, declared-versus-observed state, SSH recovery routes, log/status entry points, and operational knowledge conventions. The workspace is a normal Git repository and may be synchronized with a private SSH remote. Use `labctl sync` or the Git view; see [Git setup and recovery](git-sync.md). The offline repository is usable with ordinary Git and the documented access routes.

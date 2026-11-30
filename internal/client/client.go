@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
@@ -31,9 +32,9 @@ import (
 const maxStreams = 32
 
 type Config struct {
-	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot string
-	LogFiles                                                       []string
-	MetricsInterval                                                time.Duration
+	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
+	LogFiles                                                                     []string
+	MetricsInterval                                                              time.Duration
 }
 type identity struct {
 	NodeName string `json:"node_name"`
@@ -47,6 +48,7 @@ type Client struct {
 	queue    *metricQueue
 	logQueue *logQueue
 	fileLogs *fileCollector
+	docker   *discovery.Docker
 	http     *http.Client
 }
 
@@ -79,7 +81,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -182,7 +184,9 @@ func (c *Client) connect(ctx context.Context) error {
 	go func() { defer close(metricsDone); c.collectMetrics(metricsCtx) }()
 	logsDone := make(chan struct{})
 	go func() { defer close(logsDone); c.collectLogs(metricsCtx) }()
-	defer func() { stopMetrics(); <-metricsDone; <-logsDone }()
+	discoveryDone := make(chan struct{})
+	go func() { defer close(discoveryDone); c.collectDiscoveries(metricsCtx) }()
+	defer func() { stopMetrics(); <-metricsDone; <-logsDone; <-discoveryDone }()
 	var wg sync.WaitGroup
 	for {
 		stream, err := mux.AcceptStream()
@@ -206,6 +210,73 @@ func (c *Client) connect(ctx context.Context) error {
 			}
 		}()
 	}
+}
+
+func (c *Client) collectDiscoveries(ctx context.Context) {
+	if c.cfg.DockerSocket == "" {
+		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
+		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
+			c.log.Warn("Docker discovery status upload failed", "error", err)
+		}
+		return
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		snapshot, err := c.docker.Collect(ctx)
+		if err != nil {
+			snapshot = discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "error", CollectorError: truncateError(err.Error(), 256)}
+			c.log.Warn("Docker discovery unavailable", "error", err)
+		}
+		if uploadErr := c.uploadDiscoveries(ctx, snapshot); uploadErr != nil && ctx.Err() == nil {
+			c.log.Warn("Docker discovery upload failed", "error", uploadErr)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func truncateError(message string, max int) string {
+	if len(message) <= max {
+		return message
+	}
+	return message[:max]
+}
+
+func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snapshot) error {
+	u, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/discoveries"
+	body, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
+		req.Header.Set("CF-Access-Client-Id", id)
+	}
+	if secret := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_SECRET"); secret != "" {
+		req.Header.Set("CF-Access-Client-Secret", secret)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("discovery upload returned %s", resp.Status)
+	}
+	return nil
 }
 
 func (c *Client) collectLogs(ctx context.Context) {
