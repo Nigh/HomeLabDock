@@ -220,6 +220,17 @@
     }
   }
 
+  function exportLogPage() {
+    if (!logs.length) return;
+    const content = logs.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+    const url = URL.createObjectURL(new Blob([content], { type: 'application/x-ndjson' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `homelabdock-logs-${new Date().toISOString().replaceAll(':', '-')}.jsonl`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
   async function loadGitStatus() {
     gitLoading = true;
     try {
@@ -526,6 +537,7 @@
             <label><span>Host</span><select bind:value={logHost}><option value="">All hosts</option>{#each nodes as node}<option value={node.name}>{node.name}</option>{/each}</select></label>
             <label class="logs-search"><span>Text search</span><input bind:value={logQuery} placeholder="Search message or source" /></label>
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
+            <button class="refresh-button" type="button" onclick={exportLogPage} disabled={!logs.length}>Export page</button>
             <span class="logs-range">Last hour · up to 100 records</span>
           </form>
         {:else if view !== 'inventory' && view !== 'operations' && view !== 'git'}<div class="map-toolbar">
