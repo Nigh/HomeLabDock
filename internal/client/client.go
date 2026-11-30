@@ -44,6 +44,7 @@ type Config struct {
 	FRPConfigs                                                                   []string
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
+	MaxStreams                                                                   int
 }
 type identity struct {
 	NodeName string `json:"node_name"`
@@ -93,10 +94,16 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.MetricsInterval <= 0 {
 		cfg.MetricsInterval = 30 * time.Second
 	}
+	if cfg.MaxStreams == 0 {
+		cfg.MaxStreams = maxStreams
+	}
+	if cfg.MaxStreams < 1 || cfg.MaxStreams > 256 {
+		return nil, errors.New("maximum concurrent streams must be between 1 and 256")
+	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {

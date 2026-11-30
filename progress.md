@@ -8,6 +8,7 @@
 - Secure initial admin secret supplied by environment; HTTP-only browser session.
 - One-time per-host token, 30-minute expiry, hashed verifiers, persistent Client credential, revoke operation.
 - Outbound WSS Client, protocol negotiation, yamux streams, bounded stream counts, reconnect backoff.
+- Client concurrent SSH stream limit is configurable per node from 1 to 256 (32 default), with bounded admission and configuration validation.
 - End-to-end SSH byte transport semantics (including bounded framed half-close over yamux) over `labctl dial`, fixed Client SSH target and port. Docker/OpenSSH integration exercises a verified host key, public-key SSH command, SCP upload/download, browser terminal command and resize, audit lifecycle, and unknown-key rejection.
 - Authenticated host inventory, interactive Svelte Flow topology with host groups, declared services/dependencies, observed management links, optional bounded Docker/systemd/PM2/FRP configuration candidates, search/state/relationship filters, collapsible groups, node/edge inspection, drag layout persisted in the browser, stale/unknown display, theme switch, enrollment and revocation UI.
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained for configurable 1–3650 days (30 by default), latest sample shown separately, and SQL read-time downsampling serves bounded one-hour to ten-year history queries. Host detail charts expose one hour through one year with at most 500 points. Client has a persistent 8 MiB queue with oldest-drop accounting.

@@ -141,6 +141,7 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_ACCESS_CLIENT_SECRET` | Client, `labctl` | no | Cloudflare Access service-token secret. |
 | `HOMELABDOCK_PROC_ROOT` | Client | no | Procfs root to sample; default `/proc`, use `/host/proc` for the Compose host mount. |
 | `HOMELABDOCK_METRICS_INTERVAL` | Client | no | Upload period (minimum 1s); default `30s`. The Server stores one sample per minute for its configured metric retention period. |
+| `HOMELABDOCK_MAX_STREAMS` | Client | no | Maximum concurrent SSH streams per node; default `32`, allowed range `1`–`256`. |
 | `HOMELABDOCK_LOG_FILES` | Client | no | Comma-separated file paths visible inside the container. The first scan begins at EOF; only later appended lines are collected. |
 | `HOMELABDOCK_JOURNAL_LOGS` | Client | no | Set to `true` to collect incremental systemd journal entries with `journalctl`; intended for a native Linux Client with journal access. |
 | `HOMELABDOCK_FILESYSTEM_ROOT` | Client | no | Mount root used for disk capacity metrics. Empty disables disk metrics; set to `/` for a native Client or to a narrow host mount path in Docker. |

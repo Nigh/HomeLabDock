@@ -28,6 +28,30 @@ func TestNewAllowsConcurrentRuntimeCollectors(t *testing.T) {
 	if c.docker == nil || c.systemd == nil || c.pm2 == nil {
 		t.Fatal("not all configured collectors were initialized")
 	}
+	if len(c.sem) != 0 || cap(c.sem) != maxStreams {
+		t.Fatalf("default stream limit = %d, want %d", cap(c.sem), maxStreams)
+	}
+}
+
+func TestNewAppliesBoundedStreamLimit(t *testing.T) {
+	for _, limit := range []int{0, 1, 64, 256} {
+		c, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", MaxStreams: limit}, nil)
+		if err != nil {
+			t.Fatalf("limit %d rejected: %v", limit, err)
+		}
+		want := limit
+		if want == 0 {
+			want = maxStreams
+		}
+		if cap(c.sem) != want {
+			t.Fatalf("limit %d produced semaphore size %d", limit, cap(c.sem))
+		}
+	}
+	for _, limit := range []int{-1, 257} {
+		if _, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", MaxStreams: limit}, nil); err == nil {
+			t.Fatalf("out-of-range limit %d accepted", limit)
+		}
+	}
 }
 
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
