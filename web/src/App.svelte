@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import TopologyFlow from './TopologyFlow.svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git';
@@ -7,8 +8,8 @@
   type OperationFile = { path: string; updated_at: string; size: number };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
-  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string };
-  type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; purpose?: string; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
+  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
+  type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
   type ObservedDocker = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
@@ -59,6 +60,10 @@
   let discoveryError = $state('');
   let discoveryLoading = $state(false);
   let healthStates = $state<HealthState[]>([]);
+  let topologyDiscoveries = $state<{ host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedDocker[] }[]>([]);
+  let topologyCandidates = $state(false);
+  let topologyDiscoveriesAt = $state(0);
+  let topologyDiscoveryRequest = 0;
   let operationFiles = $state<OperationFile[]>([]);
   let operationCategory = $state<OperationCategory>('active');
   let operationPath = $state('');
@@ -81,17 +86,7 @@
   const onlineCount = $derived(nodes.filter((node) => node.connected).length);
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
-  const declaredName = (id: string) => inventoryServices.find((service) => service.id === id)?.name ?? inventoryHosts.find((host) => host.id === id)?.name ?? id;
-  const healthByProbe = (service: DeclaredService) => {
-    const probeIDs = service.health_check?.probe_host_ids ?? (service.health_check?.probe_host_id ? [service.health_check.probe_host_id] : service.host_id ? [service.host_id] : []);
-    return probeIDs.map((probeID) => {
-      const host = inventoryHosts.find((candidate) => candidate.id === probeID);
-      const name = host?.name ?? probeID;
-      const result = healthStates.filter((item) => item.service_id === service.id && item.probe_node === name).sort((a, b) => b.checked_at.localeCompare(a.checked_at))[0];
-      const stale = !result || Date.now() - new Date(result.checked_at).getTime() > 180_000;
-      return { name, state: stale ? result ? 'stale' : 'unknown' : result.state };
-    });
-  };
+  const managementLinks = $derived(nodes.map((node) => ({ source: node.name, destination: 'homelabdock-server', state: node.connected ? 'connected' : 'unknown', last_observation: node.last_seen })));
 
   async function refresh() {
     if (!authenticated || document.hidden) return;
@@ -100,9 +95,10 @@
       if (response.status === 401) { authenticated = false; return; }
       if (!response.ok) throw new Error('Could not load node status.');
       const body: { schema_version: number; as_of: string; nodes: Node[] } = await response.json();
-      nodes = body.nodes;
+      nodes = body.nodes ?? [];
       updatedAt = new Date(body.as_of);
       await loadHealthChecks();
+      if (view === 'topology' && topologyCandidates && Date.now() - topologyDiscoveriesAt > 60_000) await loadTopologyDiscoveries();
       if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
       if (selected) { await loadSelectedMetrics(selected); await loadSelectedDiscoveries(selected); }
       if (view === 'logs') await loadLogs();
@@ -121,7 +117,7 @@
       const response = await fetch('/api/healthchecks');
       if (!response.ok) throw new Error('Health status unavailable');
       const body: { checks: HealthState[] } = await response.json();
-      healthStates = body.checks;
+      healthStates = body.checks ?? [];
     } catch { healthStates = []; }
   }
 
@@ -274,9 +270,9 @@
       if (!response.ok) throw new Error('Could not load declared inventory.');
       const body: { files: InventoryFiles; inventory: { hosts: DeclaredHost[]; services: DeclaredService[]; connections: DeclaredConnection[] } } = await response.json();
       inventoryFiles = body.files;
-      inventoryHosts = body.inventory.hosts;
-      inventoryServices = body.inventory.services;
-      inventoryConnections = body.inventory.connections;
+      inventoryHosts = body.inventory.hosts ?? [];
+      inventoryServices = body.inventory.services ?? [];
+      inventoryConnections = body.inventory.connections ?? [];
     } catch (reason) {
       inventoryMessage = reason instanceof Error ? reason.message : 'Could not load declared inventory.';
     } finally {
@@ -304,13 +300,36 @@
     try {
       const response = await fetch(`/api/discoveries?node_id=${encodeURIComponent(nodeID)}`);
       if (!response.ok) throw new Error('Docker observations are unavailable.');
-      const body: { discoveries: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedDocker[] }[] } = await response.json();
-      observedDocker = body.discoveries[0]?.services ?? [];
-      discoveryAt = body.discoveries[0]?.collected_at || null;
-      discoveryStatus = body.discoveries[0]?.collector_status ?? 'unknown';
-      discoveryError = body.discoveries[0]?.collector_error ?? '';
-    } catch { observedDocker = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; discoveryStatus = 'unknown'; discoveryError = ''; }
+      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedDocker[] }[] | null } = await response.json();
+      const latest = body.discoveries?.[0];
+      observedDocker = latest?.services ?? [];
+      discoveryAt = latest?.collected_at || null;
+      discoveryStatus = latest?.collector_status ?? 'unknown';
+      discoveryError = latest?.collector_error ?? '';
+    } catch { observedDocker = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
     finally { discoveryLoading = false; }
+  }
+
+  async function loadTopologyDiscoveries() {
+    const request = ++topologyDiscoveryRequest;
+    try {
+      const response = await fetch('/api/discoveries');
+      if (!response.ok) throw new Error('Discovery observations are unavailable.');
+      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedDocker[] }[] } = await response.json();
+      if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
+      topologyDiscoveries = body.discoveries ?? [];
+      topologyDiscoveriesAt = Date.now();
+    } catch {
+      if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
+      topologyDiscoveries = [];
+      topologyDiscoveriesAt = 0;
+    }
+  }
+
+  function setTopologyCandidates(enabled: boolean) {
+    topologyCandidates = enabled;
+    if (!enabled) { topologyDiscoveryRequest++; topologyDiscoveries = []; return; }
+    void loadTopologyDiscoveries();
   }
 
   async function loadSelectedMetrics(nodeID: string) {
@@ -635,38 +654,7 @@
         {:else if filteredNodes.length === 0 && view === 'hosts'}
           <section class="empty-filter"><h2>No matching hosts</h2><p>Try another name or state filter.</p><button class="text-button" onclick={() => { query = ''; filter = 'all'; }}>Clear filters</button></section>
         {:else if view === 'topology'}
-          <section class="topology-panel" aria-label="Observed host connectivity map">
-            <div class="topology-heading"><div><h2>Management connections</h2><p>Current Client connections to this Server</p></div><span class="edge-key"><i></i>Observed WebSocket</span></div>
-            <div class="topology-canvas">
-              <div class="map-grid" aria-hidden="true"></div>
-              <svg class="connection-lines" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
-                {#each filteredNodes as node, i (node.id)}
-                  {@const x = filteredNodes.length === 1 ? 500 : 100 + i * (800 / (filteredNodes.length - 1))}
-                  <path class:line-online={statusOf(node) === 'online'} class:line-unknown={statusOf(node) !== 'online'} d={`M ${x} 134 C ${x} 220, 500 250, 500 330`} />
-                {/each}
-              </svg>
-              <div class="node-row">
-                {#each filteredNodes as node (node.id)}
-                  {@const status = statusOf(node)}
-                  <button class="host-node" class:node-selected={selected === node.id} onclick={() => chooseHost(node.id)} aria-pressed={selected === node.id}>
-                    <span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M7 6.5h.1M7 17.5h.1M11 6.5h6M11 17.5h6"/></svg></span>
-                    <span class="node-label"><strong>{node.name}</strong><span><i class:online={status === 'online'} class:unknown={status !== 'online'} class="status-dot"></i>{status === 'online' ? 'Connected' : status === 'stale' ? 'Stale observation' : 'Unknown'}</span></span>
-                  </button>
-                {/each}
-              </div>
-              <div class="server-node"><span class="server-node-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V6h4l3 4 3-4h4v12h-4v-5l-3 3-3-3v5H5Z"/></svg></span><span><strong>HomeLabDock Server</strong><small>Control plane</small></span><i class="status-dot online"></i></div>
-            </div>
-            <div class="map-legend"><span><i class="status-dot online"></i>Connected now</span><span><i class="status-dot unknown"></i>State unavailable</span><small>Map shows observed management transport only; service dependencies are not configured here.</small></div>
-          </section>
-          <section class="declared-panel" aria-label="Declared service topology">
-            <div class="declared-heading"><div><h2>Declared services and connections</h2><p>Intended state from inventory YAML</p></div><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Edit inventory</button></div>
-            {#if inventoryHosts.length === 0 && inventoryServices.length === 0}<p class="declared-empty">No declared hosts or services. Add them in inventory to map dependencies.</p>
-            {:else}<div class="declared-groups">
-              {#each inventoryHosts as host (host.id)}<article class="declared-host"><div class="declared-host-heading"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/></svg></span><span><strong>{host.name}</strong><small>{host.location || host.hostname || host.id}</small></span></div><div class="declared-services">{#each inventoryServices.filter((service) => service.host_id === host.id) as service (service.id)}<button class="service-chip" onclick={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}><strong>{service.name}</strong><span>{service.type}</span>{#if service.health_check}{#each healthByProbe(service) as probe (`${service.id}-${probe.name}`)}<span class="health-label" class:health-ok={probe.state === 'healthy'} class:health-down={probe.state === 'down'} class:health-stale={probe.state === 'stale'}>{probe.name} · {probe.state === 'healthy' ? 'Healthy' : probe.state === 'down' ? 'Down' : probe.state === 'stale' ? 'Stale' : 'Unknown'}</span>{/each}{/if}</button>{/each}</div></article>{/each}
-              {#each inventoryServices.filter((service) => service.external) as service (service.id)}<article class="declared-host external-host"><div class="declared-host-heading"><span class="node-glyph external-glyph">↗</span><span><strong>{service.name}</strong><small>External service · {service.type}</small></span></div>{#if service.health_check}<div class="declared-services">{#each healthByProbe(service) as probe (`${service.id}-${probe.name}`)}<span class="health-label" class:health-ok={probe.state === 'healthy'} class:health-down={probe.state === 'down'} class:health-stale={probe.state === 'stale'}>{probe.name} · {probe.state === 'healthy' ? 'Healthy' : probe.state === 'down' ? 'Down' : probe.state === 'stale' ? 'Stale' : 'Unknown'}</span>{/each}</div>{/if}</article>{/each}
-            </div>
-            {#if inventoryConnections.length}<div class="declared-connections"><h3>Relationships</h3>{#each inventoryConnections as connection (connection.id)}<div><span>{declaredName(connection.source)}</span><i aria-hidden="true">→</i><span>{declaredName(connection.destination)}</span><small>{connection.type}</small></div>{/each}</div>{/if}{/if}
-          </section>
+          <div aria-hidden="true"></div>
         {:else}
           <section class="host-table" aria-label="Managed hosts">
             <div class="table-head"><span>HOST</span><span>CONNECTION</span><span>LAST OBSERVATION</span><span></span></div>
@@ -681,6 +669,24 @@
             {/each}
           </section>
         {/if}
+
+        <div class="topology-persistent" hidden={view !== 'topology'}>
+          <TopologyFlow
+            hosts={inventoryHosts}
+            enrolled={nodes}
+            services={inventoryServices}
+            connections={inventoryConnections}
+            discoveries={topologyDiscoveries}
+            health={healthStates}
+            management={managementLinks}
+            {query}
+            statusFilter={filter}
+            visible={view === 'topology'}
+            onSelectHost={(nodeID: string) => chooseHost(nodeID)}
+            onEditService={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}
+            onLoadCandidates={setTopologyCandidates}
+          />
+        </div>
 
         {#if selectedNode}
           <aside class="detail-panel" aria-label="Selected host details">

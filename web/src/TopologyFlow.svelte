@@ -1,0 +1,326 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import { Background, BackgroundVariant, Controls, MiniMap, Position, SvelteFlow, type Edge, type Node } from '@xyflow/svelte';
+  import '@xyflow/svelte/dist/style.css';
+  import InfraNode from './InfraNode.svelte';
+  import FlowReset from './FlowReset.svelte';
+
+  type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
+  type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
+  type Service = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[] } };
+  type Connection = { id: string; source: string; destination: string; type: string; protocol?: string; source_port?: number; destination_port?: number; description?: string };
+  type DockerService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; observed_at: string };
+  type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: DockerService[] };
+  type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string };
+  type Management = { source: string; destination: string; state: string; last_observation: string };
+  type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: DockerService; observedAt?: string };
+  type GraphNode = Node<GraphData>;
+  type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string };
+  type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void };
+
+  let props: Props = $props();
+  const hosts = $derived(props.hosts);
+  const enrolled = $derived(props.enrolled);
+  const services = $derived(props.services);
+  const connections = $derived(props.connections);
+  const discoveries = $derived(props.discoveries);
+  const health = $derived(props.health);
+  const management = $derived(props.management);
+  const query = $derived(props.query);
+  const statusFilter = $derived(props.statusFilter);
+  const visible = $derived(props.visible);
+  const onSelectHost = $derived(props.onSelectHost);
+  const onEditService = $derived(props.onEditService);
+  const onLoadCandidates = $derived(props.onLoadCandidates);
+
+  const nodeTypes = { infra: InfraNode };
+  const storageKey = `homelabdock-topology-v1:${typeof location === 'undefined' ? 'server' : location.host}`;
+  let nodes = $state.raw<GraphNode[]>([]);
+  let edges = $state.raw<Edge[]>([]);
+  let collapsedHosts = $state<string[]>([]);
+  let showDeclared = $state(true);
+  let showObserved = $state(true);
+  let showCandidates = $state(false);
+  let relationshipFilter = $state('all');
+  let selectedNodeID = $state('');
+  let selectedEdgeID = $state('');
+  let resetRevision = $state(0);
+  const connectionTypes = $derived([...new Set(connections.map((connection) => connection.type))].sort());
+  const selectedNode = $derived(nodes.find((node) => node.id === selectedNodeID));
+  const selectedEdge = $derived(edges.find((edge) => edge.id === selectedEdgeID));
+  const graph = $derived.by(() => buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter }));
+
+  $effect(() => {
+    const next = graph;
+    untrack(() => applyGraph(next, true));
+  });
+
+  $effect(() => {
+    try {
+      const saved = Object.fromEntries(nodes.filter((node) => !node.id.startsWith('candidate:')).map((node) => [node.id, node.position]));
+      localStorage.setItem(storageKey, JSON.stringify(saved));
+    } catch { /* Browser storage may be disabled or full. */ }
+  });
+
+  function applyGraph(built: { nodes: GraphNode[]; edges: Edge[] }, restore: boolean) {
+    if (restore) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) ?? '{}') as Record<string, { x: number; y: number }>;
+        built.nodes = built.nodes.map((node) => saved[node.id] ? { ...node, position: saved[node.id] } : node);
+      } catch { /* Invalid saved layout falls back to the automatic layout. */ }
+    }
+    nodes = built.nodes;
+    edges = built.edges;
+    if (selectedNodeID && !nodes.some((node) => node.id === selectedNodeID)) selectedNodeID = '';
+    if (selectedEdgeID && !edges.some((edge) => edge.id === selectedEdgeID)) selectedEdgeID = '';
+  }
+
+  function buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter }: GraphInput): { nodes: GraphNode[]; edges: Edge[] } {
+    const text = query.trim().toLowerCase();
+    const clientsByName = new Map(enrolled.map((node) => [node.name, node]));
+    const discoveredByHost = new Map(discoveries.map((item) => [item.host, item]));
+    const matches = (value: string | undefined) => !text || value?.toLowerCase().includes(text);
+    const hostServices = (host: Host) => showDeclared ? services.filter((service) => service.host_id === host.id) : [];
+    const declaredHosts = showDeclared ? hosts.filter((host) => {
+      const ownServices = hostServices(host);
+      const candidates = showObserved && showCandidates ? discoveredByHost.get(host.name)?.services ?? [] : [];
+      const matchedService = ownServices.some((service) => matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`)) || candidates.some((service) => matches(`${service.name} ${service.runtime} ${service.image ?? ''}`));
+      return matches(`${host.name} ${host.hostname ?? ''} ${host.location ?? ''} ${host.id}`) || matchedService;
+    }) : [];
+    const byName = new Map(declaredHosts.map((host) => [host.name, host]));
+    const extraClients = showObserved ? enrolled.filter((node) => !byName.has(node.name) && matches(`${node.name} ${node.id}`)) : [];
+    const hostModels: Array<{ key: string; name: string; host?: Host; client?: ClientNode }> = [
+      ...declaredHosts.map((host) => ({ key: `host:${host.id}`, name: host.name, host, client: clientsByName.get(host.name) })),
+      ...extraClients.map((client) => ({ key: `node:${client.id}`, name: client.name, client })),
+    ].filter(({ client }) => statusFilter === 'all' || statusFilter === 'online' && !!client?.connected || statusFilter === 'unknown' && !client?.connected);
+    const hostNodes = new Map<string, string>();
+    for (const model of hostModels) {
+      if (model.host) hostNodes.set(model.host.id, model.key);
+      if (model.client) hostNodes.set(model.client.id, model.key);
+    }
+    const serviceNodes = new Map(services.map((service) => [service.id, `service:${service.id}`]));
+    const graphNodes: GraphNode[] = [];
+    const graphEdges: Edge[] = [];
+    let candidateCount = 0;
+    const columns = 3;
+    const rowHeights = new Array(Math.ceil(hostModels.length / columns)).fill(210) as number[];
+    const childServices = new Map<string, Array<{ service?: Service; candidate?: DockerService }>>();
+    for (const model of hostModels) {
+      const items: Array<{ service?: Service; candidate?: DockerService }> = [];
+      if (showDeclared && model.host) {
+        for (const service of services.filter((item) => item.host_id === model.host?.id)) {
+          if (matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`) || matches(`${model.name} ${model.host.id}`)) items.push({ service });
+        }
+      }
+      if (showObserved && showCandidates && (model.host || model.client)) {
+        const snapshot = discoveredByHost.get(model.name);
+        for (const candidate of snapshot?.services ?? []) {
+          if (candidateCount >= 100) break;
+          if (matches(`${candidate.name} ${candidate.runtime} ${candidate.image ?? ''}`) || matches(`${model.name} ${model.host?.id ?? model.client?.id ?? ''}`)) {
+            items.push({ candidate });
+            candidateCount++;
+          }
+        }
+      }
+      childServices.set(model.key, items);
+      const row = Math.floor(hostModels.indexOf(model) / columns);
+      rowHeights[row] = Math.max(rowHeights[row], 86 + items.length * 54);
+    }
+    const rowY: number[] = [];
+    for (let i = 0, y = 28; i < rowHeights.length; i++) {
+      rowY[i] = y;
+      y += rowHeights[i] + 38;
+    }
+    for (const [index, model] of hostModels.entries()) {
+      const row = Math.floor(index / columns);
+      const items = childServices.get(model.key) ?? [];
+      const collapsed = collapsedHosts.includes(model.key);
+      const visibleItems = collapsed ? [] : items;
+      const connected = model.client?.connected ?? false;
+      const seen = model.client?.last_seen ? Date.now() - new Date(model.client.last_seen).getTime() : Infinity;
+      const hostStatus = connected ? 'online' : seen > 90_000 ? 'stale' : 'unknown';
+      graphNodes.push({ id: model.key, type: 'infra', position: { x: 340 + (index % columns) * 340, y: rowY[row] }, width: 292, height: collapsed ? 58 : Math.max(82, 80 + visibleItems.length * 54), zIndex: 0, data: { kind: 'host', refID: model.host?.id ?? model.client?.id ?? model.key, name: model.name, subtitle: `${model.host?.location || model.host?.hostname || (model.host ? 'Declared host' : 'Discovered Client')}`, status: hostStatus, count: items.length, collapsed, toggle: () => toggleHost(model.key) } });
+      for (const [serviceIndex, item] of visibleItems.entries()) {
+        if (item.service) {
+          const service = item.service;
+          graphNodes.push({ id: `service:${service.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'service', refID: service.id, name: service.name, subtitle: `${service.type}${service.runtime ? ` · ${service.runtime}` : ''}`, status: serviceHealth(service, health) } });
+        } else if (item.candidate) {
+          const candidate = item.candidate;
+          const stale = Date.now() - new Date(discoveredByHost.get(model.name)?.collected_at ?? 0).getTime() > 180_000;
+          graphNodes.push({ id: `candidate:${model.key}:${candidate.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'candidate', refID: candidate.id, name: candidate.name, subtitle: `${candidate.compose_project ? `${candidate.compose_project}/` : ''}${candidate.compose_service || candidate.image || 'Docker'}`, status: stale ? 'stale' : candidate.health || candidate.state, candidate, observedAt: discoveredByHost.get(model.name)?.collected_at } });
+        }
+      }
+    }
+    const visibleExternal = showDeclared ? services.filter((service) => service.external && matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`)) : [];
+    for (const [index, service] of visibleExternal.entries()) {
+      graphNodes.push({ id: `service:${service.id}`, type: 'infra', position: { x: 1400, y: 28 + index * 88 }, width: 270, height: 54, data: { kind: 'external', refID: service.id, name: service.name, subtitle: `External · ${service.type}`, status: serviceHealth(service, health) } });
+    }
+    graphNodes.unshift({ id: 'server:homelabdock', type: 'infra', position: { x: 26, y: rowY[0] ?? 28 }, width: 260, height: 58, data: { kind: 'server', refID: 'homelabdock-server', name: 'HomeLabDock Server', subtitle: 'Control plane', status: 'online' } });
+    const refNode = (id: string) => hostNodes.get(id) ?? serviceNodes.get(id);
+    if (showDeclared) {
+      const edgeKeys = new Set<string>();
+      for (const connection of connections) {
+        if (relationshipFilter !== 'all' && relationshipFilter !== connection.type) continue;
+        const source = refNode(connection.source), target = refNode(connection.destination);
+        if (!source || !target || source === target) continue;
+        const key = `${source}\x00${target}`;
+        edgeKeys.add(key);
+        graphEdges.push({ id: `declared:${connection.id}`, source, target, type: 'smoothstep', label: connection.type.replaceAll('_', ' '), animated: false, style: 'stroke: var(--color-secondary); stroke-width: 1.6', data: { kind: 'declared', refID: connection.id } });
+      }
+      for (const service of services) {
+        for (const dependency of service.depends_on ?? []) {
+          if (relationshipFilter !== 'all' && relationshipFilter !== 'service_dependency') continue;
+          const source = refNode(service.id), target = refNode(dependency);
+          const key = `${source}\x00${target}`;
+          if (!source || !target || source === target || edgeKeys.has(key)) continue;
+          graphEdges.push({ id: `depends:${service.id}:${dependency}`, source, target, type: 'smoothstep', label: 'depends on', style: 'stroke: var(--color-secondary); stroke-width: 1.4; stroke-dasharray: 5 4', data: { kind: 'dependency', source: service.id, target: dependency } });
+        }
+      }
+    }
+    if (showObserved && (relationshipFilter === 'all' || relationshipFilter === 'management')) {
+      for (const link of management) {
+        const client = enrolled.find((node) => node.name === link.source);
+        const host = hosts.find((item) => item.name === link.source);
+        const target = host ? hostNodes.get(host.id) : client ? hostNodes.get(client.id) : undefined;
+        if (!target) continue;
+        const online = link.state === 'connected';
+        graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: online ? 'management · online' : 'management · unknown', style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
+      }
+    }
+    const visibleNodes = new Set(graphNodes.map((node) => node.id));
+    return { nodes: graphNodes, edges: graphEdges.filter((edge) => visibleNodes.has(edge.source) && visibleNodes.has(edge.target)) };
+  }
+
+  function serviceHealth(service: Service, checks: Health[]) {
+    const probeIDs = service.health_check?.probe_host_ids ?? (service.health_check?.probe_host_id ? [service.health_check.probe_host_id] : service.host_id ? [service.host_id] : []);
+    const probeNames = probeIDs.map((id) => hosts.find((host) => host.id === id)?.name).filter((name): name is string => !!name);
+    const results = checks.filter((item) => item.service_id === service.id && probeNames.includes(item.probe_node));
+    if (!results.length) return service.health_check ? 'unknown' : '';
+    if (results.some((item) => Date.now() - new Date(item.checked_at).getTime() > 180_000)) return 'stale';
+    if (results.some((item) => item.state === 'down')) return 'down';
+    return 'healthy';
+  }
+
+  function toggleHost(id: string) {
+    collapsedHosts = collapsedHosts.includes(id) ? collapsedHosts.filter((item) => item !== id) : [...collapsedHosts, id];
+  }
+
+  function selectNode(event: { node: GraphNode }) {
+    selectedNodeID = event.node.id;
+    selectedEdgeID = '';
+    if (event.node.data.kind === 'host') {
+      const host = hosts.find((item) => item.id === event.node.data.refID);
+      const client = enrolled.find((item) => item.name === (host?.name ?? event.node.data.name));
+      if (client) onSelectHost(client.id);
+    }
+  }
+
+  function selectEdge(event: { edge: Edge }) {
+    selectedEdgeID = event.edge.id;
+    selectedNodeID = '';
+  }
+
+  function resetLayout() {
+    try { localStorage.removeItem(storageKey); } catch { /* Browser storage may be disabled. */ }
+    applyGraph(graph, false);
+    resetRevision++;
+  }
+
+  function prettyState(state: string) {
+    return state ? state.replaceAll('_', ' ') : 'Unknown';
+  }
+</script>
+
+<section class="topology-panel flow-panel" aria-label="Infrastructure topology graph">
+  <div class="topology-heading"><div><h2>Infrastructure topology</h2><p>{hosts.length} declared hosts · {services.filter((service) => !service.external).length} hosted services · {connections.length} relationships · {enrolled.length} Clients</p></div><button class="text-button" type="button" onclick={onEditService}>Edit inventory</button></div>
+  <div class="flow-toolbar" aria-label="Topology filters">
+    <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
+    <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
+    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Docker candidates <small>(up to 100)</small></label>
+    <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
+    <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
+  </div>
+  {#if showObserved && showCandidates}
+    {#if discoveries.length === 0}<p class="candidate-status" role="status">No Docker discovery snapshots are available yet.</p>{/if}
+    {#each discoveries.filter((item) => item.collector_status !== 'ok' || Date.now() - new Date(item.collected_at).getTime() > 180_000) as item (item.host)}
+      <p class="candidate-status" role="status">{item.host}: {item.collector_status === 'disabled' ? 'Docker collector disabled' : item.collector_status !== 'ok' ? `Collector error: ${item.collector_error || 'unavailable'}` : `Observation stale · ${new Date(item.collected_at).toLocaleString()}`}</p>
+    {/each}
+  {/if}
+  <div class="flow-canvas">
+    <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: 0.18 }} minZoom={0.12} maxZoom={2}>
+      <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
+      <Controls />
+      <MiniMap pannable zoomable />
+      <FlowReset resetRevision={resetRevision} {visible} />
+    </SvelteFlow>
+    {#if selectedNode || selectedEdge}
+      <aside class="flow-inspector" aria-label="Selected topology detail">
+        <button class="inspector-close" aria-label="Close details" type="button" onclick={() => { selectedNodeID = ''; selectedEdgeID = ''; }}>×</button>
+        {#if selectedNode}
+          {@const data = selectedNode.data}
+          <span class="flow-kicker">{data.kind === 'candidate' ? 'DISCOVERED CANDIDATE' : data.kind.toUpperCase()}</span>
+          <h3>{data.name}</h3>
+          {#if data.kind === 'host'}
+            {@const host = hosts.find((item) => item.id === data.refID)}
+            {@const client = enrolled.find((item) => item.name === (host?.name ?? data.name))}
+            {#if host}<p>{host.description || host.location || host.hostname || host.id}</p><dl>{#if host.ssh_user}<div><dt>SSH user</dt><dd>{host.ssh_user}</dd></div>{/if}<div><dt>Access routes</dt><dd>{host.access_routes?.join(', ') || 'Not declared'}</dd></div></dl>{/if}
+            <dl><div><dt>Management</dt><dd>{client?.connected ? 'Connected' : client ? 'Unknown' : 'No enrolled Client'}</dd></div>{#if client}<div><dt>Last seen</dt><dd>{new Date(client.last_seen).toLocaleString()}</dd></div><div><dt>SSH</dt><dd>{client.name}</dd></div>{/if}</dl>
+            {#if client}<button class="text-button" type="button" onclick={() => onSelectHost(client.id)}>Open host details</button>{/if}
+          {:else if data.kind === 'candidate' && data.candidate}
+            <p>{data.candidate.state}{data.candidate.health ? ` · ${data.candidate.health}` : ''}</p>
+            <dl><div><dt>Compose</dt><dd>{data.candidate.compose_project ? `${data.candidate.compose_project}/${data.candidate.compose_service}` : 'Not labelled'}</dd></div><div><dt>Image</dt><dd>{data.candidate.image || 'Unknown'}</dd></div><div><dt>Ports</dt><dd>{data.candidate.ports?.join(', ') || 'None reported'}</dd></div><div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
+            <p class="inspector-note">Candidate observations do not change declared inventory.</p>
+          {:else if data.kind === 'service' || data.kind === 'external'}
+            {@const service = services.find((item) => item.id === data.refID)}
+            {#if service}<p>{service.purpose || service.type}</p><dl><div><dt>Runtime</dt><dd>{service.runtime || 'Not declared'}</dd></div><div><dt>Endpoints</dt><dd>{service.endpoints?.join(', ') || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{service.ports?.join(', ') || 'Not declared'}</dd></div><div><dt>Configuration</dt><dd>{service.config_files?.join(', ') || 'Not declared'}</dd></div><div><dt>Health</dt><dd>{prettyState(serviceHealth(service, health))}</dd></div>{#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}</dl><button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>{/if}
+          {:else}
+            <p>{data.subtitle}</p>
+          {/if}
+        {:else if selectedEdge}
+          {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string }}
+          <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : 'DECLARED RELATIONSHIP'}</span>
+          <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
+          {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? new Date(detail.lastObservation).toLocaleString() : 'Unknown'}</dd></div></dl>
+          {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}<dl><div><dt>Source</dt><dd>{connection.source}</dd></div><div><dt>Destination</dt><dd>{connection.destination}</dd></div><div><dt>Protocol</dt><dd>{connection.protocol || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div></dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
+        {/if}
+      </aside>
+    {/if}
+    {#if showObserved && showCandidates}<div class="candidate-limit">Discovery candidates are unverified; showing at most 100.</div>{/if}
+  </div>
+  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-candidate"></i>Unverified Docker candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
+</section>
+
+<style>
+  .flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; min-height: 48px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .flow-toolbar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9px; cursor: pointer; }
+  .flow-toolbar label input { width: 13px; height: 13px; accent-color: var(--color-primary); }
+  .flow-toolbar label small { color: var(--muted); font-size: 8px; }
+  .relationship-select { margin-left: auto; }
+  .relationship-select select { min-height: 30px; max-width: 170px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-raised); font-size: 9px; }
+  .flow-toolbar .text-button { font-size: 9px; }
+  .candidate-status { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 9px; overflow-wrap: anywhere; }
+  .flow-canvas { position: relative; height: min(68vh, 760px); min-height: 480px; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
+  .flow-canvas :global(.svelte-flow) { --xy-node-background-color: var(--surface); --xy-node-color: var(--text); --xy-edge-stroke: var(--line-strong); --xy-controls-button-background-color: var(--surface); --xy-controls-button-color: var(--text); --xy-controls-button-border-color: var(--line); --xy-minimap-background-color: var(--surface); --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-base-300) 65%, transparent); --xy-minimap-node-background-color: var(--color-secondary); }
+  .flow-canvas :global(.svelte-flow__edge-text) { fill: var(--muted); font: 8px var(--font-mono); }
+  .flow-canvas :global(.svelte-flow__edge-textbg) { fill: var(--surface); }
+  .flow-canvas :global(.svelte-flow__minimap) { border: 1px solid var(--line); border-radius: 5px; }
+  .flow-inspector { position: absolute; z-index: 5; top: 12px; right: 12px; width: min(300px,calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 15px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }
+  .inspector-close { position: absolute; top: 6px; right: 8px; padding: 0 4px; border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 18px; }
+  .flow-kicker { color: var(--muted); font: 600 8px var(--font-mono); letter-spacing: .08em; }
+  .flow-inspector h3 { margin: 6px 22px 7px 0; font-size: 13px; overflow-wrap: anywhere; }
+  .flow-inspector p { margin: 5px 0 10px; color: var(--muted); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+  .flow-inspector dl { display: grid; gap: 0; margin: 9px 0; }
+  .flow-inspector dl div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .flow-inspector dt { color: var(--muted); font-size: 8px; }
+  .flow-inspector dd { max-width: 68%; margin: 0; color: var(--text); font: 8px/1.45 var(--font-mono); text-align: right; overflow-wrap: anywhere; }
+  .flow-inspector .text-button { margin-top: 4px; font-size: 9px; }
+  .inspector-note { padding: 8px; border-radius: 5px; background: var(--surface-raised); }
+  .candidate-limit { position: absolute; bottom: 12px; left: 12px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--surface); font-size: 8px; }
+  .flow-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 40px; padding: 8px 12px; color: var(--muted); font-size: 8px; }
+  .flow-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .flow-legend i { width: 16px; border-top: 2px solid var(--color-secondary); }
+  .flow-legend .legend-management { border-color: var(--color-success); }
+  .flow-legend .legend-candidate { border-top-style: dashed; border-color: var(--muted); }
+  .flow-legend small { margin-left: auto; font-size: 8px; }
+  @media (max-width: 720px) { .flow-toolbar { gap: 7px 10px; }.relationship-select { margin-left: 0; }.flow-canvas { height: 64vh; min-height: 440px; }.flow-inspector { top: auto; bottom: 8px; left: 8px; width: min(300px,calc(100% - 16px)); max-height: 45%; }.flow-legend small { flex-basis: 100%; margin-left: 0; } }
+</style>

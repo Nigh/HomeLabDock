@@ -9,6 +9,7 @@
     "build": "npm run check && vite build"
   },
   "dependencies": {
+    "@xyflow/svelte": "^2.0.3",
     "svelte": "^5.59.2"
   },
   "devDependencies": {
