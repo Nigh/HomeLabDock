@@ -1,0 +1,279 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	hdclient "github.com/Nigh/HomeLabDock/internal/client"
+	"github.com/Nigh/HomeLabDock/internal/tunnel"
+)
+
+func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
+	admin := strings.Repeat("a", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+
+	resp, err := http.Get(origin.URL + "/api/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated inventory status = %d", resp.StatusCode)
+	}
+
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, e := echo.Accept()
+			if e != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	_, portText, _ := net.SplitHostPort(echo.Addr().String())
+
+	issue, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/enrollment-tokens", strings.NewReader(`{"node_name":"test-node"}`))
+	issue.Header.Set("Authorization", "Bearer "+admin)
+	issue.Header.Set("Content-Type", "application/json")
+	issued, err := http.DefaultClient.Do(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enrollmentResponse struct {
+		Token string `json:"token"`
+	}
+	if err = json.NewDecoder(issued.Body).Decode(&enrollmentResponse); err != nil {
+		t.Fatal(err)
+	}
+	issued.Body.Close()
+	if issued.StatusCode != http.StatusOK || enrollmentResponse.Token == "" {
+		t.Fatalf("enrollment token response: %d", issued.StatusCode)
+	}
+	enrollment := enrollmentResponse.Token
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "test-node", SSH: echo.Addr().String(), DataDir: t.TempDir(), Token: enrollment, MetricsInterval: 50 * time.Millisecond}, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- agent.Run(ctx) }()
+
+	var nodeID string
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/nodes", nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		r, e := http.DefaultClient.Do(req)
+		if e != nil {
+			return false
+		}
+		defer r.Body.Close()
+		var payload struct {
+			Nodes []struct {
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Connected bool   `json:"connected"`
+			} `json:"nodes"`
+		}
+		if json.NewDecoder(r.Body).Decode(&payload) != nil {
+			return false
+		}
+		if len(payload.Nodes) == 1 {
+			nodeID = payload.Nodes[0].ID
+		}
+		return len(payload.Nodes) == 1 && payload.Nodes[0].Name == "test-node" && payload.Nodes[0].Connected
+	})
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/metrics?node_id="+url.QueryEscape(nodeID)+"&limit=1", nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		r, e := http.DefaultClient.Do(req)
+		if e != nil {
+			return false
+		}
+		defer r.Body.Close()
+		var p struct {
+			Points []json.RawMessage `json:"points"`
+		}
+		if json.NewDecoder(r.Body).Decode(&p) != nil {
+			return false
+		}
+		return len(p.Points) > 0
+	})
+	if _, resp, err := websocket.DefaultDialer.Dial(wsURL(t, origin.URL+"/api/node/connect"), authHeader(enrollment)); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("consumed enrollment credential was accepted again")
+	}
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(t, origin.URL+"/api/dial?node=test-node&port="+portText), authHeader(admin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := tunnel.NewMessageConn(conn)
+	message := []byte("ssh-stream-roundtrip")
+	if _, err = stream.Write(message); err != nil {
+		t.Fatal(err)
+	}
+	if err = stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(message))
+	if _, err = io.ReadFull(stream, got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(message) {
+		t.Fatalf("round trip = %q", got)
+	}
+	if _, err = stream.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("half-close read error = %v, want EOF", err)
+	}
+	_ = stream.Close()
+
+	bad, _, err := websocket.DefaultDialer.Dial(wsURL(t, origin.URL+"/api/dial?node=test-node&port="+strconv.Itoa(mustPort(t, portText)+1)), authHeader(admin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badStream := tunnel.NewMessageConn(bad)
+	_ = badStream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err = badStream.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("non-configured port read error = %v, want EOF", err)
+	}
+	_ = badStream.Close()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not stop")
+	}
+	waitFor(t, 3*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/nodes", nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		r, e := http.DefaultClient.Do(req)
+		if e != nil {
+			return false
+		}
+		defer r.Body.Close()
+		var p struct {
+			Nodes []struct {
+				Connected bool `json:"connected"`
+			} `json:"nodes"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		return len(p.Nodes) == 1 && !p.Nodes[0].Connected
+	})
+}
+
+func TestLoginSetsHttpOnlySessionAndLogoutRevokesIt(t *testing.T) {
+	app, err := New(t.TempDir(), strings.Repeat("a", 40), false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(app.Handler())
+	defer s.Close()
+	resp, err := http.Post(s.URL+"/api/login", "application/json", strings.NewReader(fmt.Sprintf(`{"token":%q}`, strings.Repeat("a", 40))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("login status = %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "homelabdock_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly {
+		t.Fatal("login did not set an HTTP-only session cookie")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest(http.MethodGet, s.URL+"/api/me", nil)
+	req.AddCookie(cookie)
+	check, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Body.Close()
+	if check.StatusCode != http.StatusOK {
+		t.Fatalf("session status = %d", check.StatusCode)
+	}
+	logout, _ := http.NewRequest(http.MethodPost, s.URL+"/api/logout", nil)
+	logout.AddCookie(cookie)
+	done, err := client.Do(logout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done.Body.Close()
+	req, _ = http.NewRequest(http.MethodGet, s.URL+"/api/me", nil)
+	req.AddCookie(cookie)
+	check, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Body.Close()
+	if check.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked session status = %d", check.StatusCode)
+	}
+}
+
+func nilLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func authHeader(token string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	return h
+}
+func wsURL(t *testing.T, v string) string {
+	t.Helper()
+	u, err := url.Parse(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme == "http" {
+		u.Scheme = "ws"
+	}
+	return u.String()
+}
+func mustPort(t *testing.T, v string) int {
+	t.Helper()
+	p, err := strconv.Atoi(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+func waitFor(t *testing.T, d time.Duration, fn func() bool) {
+	t.Helper()
+	until := time.Now().Add(d)
+	for time.Now().Before(until) {
+		if fn() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("condition not reached before deadline")
+}

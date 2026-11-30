@@ -1,0 +1,43 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Nigh/HomeLabDock/internal/client"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	c, err := client.New(client.Config{ServerURL: os.Getenv("HOMELABDOCK_SERVER"), Name: os.Getenv("HOMELABDOCK_NODE_NAME"), SSH: env("HOMELABDOCK_SSH_TARGET", "127.0.0.1:22"), DataDir: env("HOMELABDOCK_DATA_DIR", "/data"), Token: os.Getenv("HOMELABDOCK_NODE_TOKEN"), ProcRoot: env("HOMELABDOCK_PROC_ROOT", "/proc"), MetricsInterval: durationEnv("HOMELABDOCK_METRICS_INTERVAL", 30*time.Second)}, log)
+	if err != nil {
+		log.Error("configuration invalid", "error", err)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err = c.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("client stopped", "error", err)
+		os.Exit(1)
+	}
+}
+func durationEnv(k string, def time.Duration) time.Duration {
+	if v := os.Getenv(k); v != "" {
+		if parsed, err := time.ParseDuration(v); err == nil && parsed >= time.Second {
+			return parsed
+		}
+		slog.Warn("invalid duration; using default", "variable", k)
+	}
+	return def
+}
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}

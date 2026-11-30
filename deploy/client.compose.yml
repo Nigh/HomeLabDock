@@ -1,0 +1,20 @@
+services:
+  homelabdock-client:
+    image: homelabdock/client:${HOMELABDOCK_VERSION:-dev}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: client
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HOMELABDOCK_SERVER: ${HOMELABDOCK_SERVER:?Set the public server URL}
+      HOMELABDOCK_NODE_NAME: ${HOMELABDOCK_NODE_NAME:?Set the enrolled node name}
+      HOMELABDOCK_ENROLLMENT_TOKEN: ${HOMELABDOCK_ENROLLMENT_TOKEN:?Set the single-use token}
+      HOMELABDOCK_SSH_TARGET: ${HOMELABDOCK_SSH_TARGET:-127.0.0.1:22}
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_PROC_ROOT: /host/proc
+      HOMELABDOCK_METRICS_INTERVAL: 30s
+    volumes:
+      - ./data:/data
+      - /proc:/host/proc:ro

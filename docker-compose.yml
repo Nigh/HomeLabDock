@@ -1,0 +1,26 @@
+services:
+  server:
+    image: homelabdock/server:${HOMELABDOCK_VERSION:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: server
+    restart: unless-stopped
+    environment:
+      HOMELABDOCK_ADDR: ":8080"
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_ADMIN_TOKEN: ${HOMELABDOCK_ADMIN_TOKEN:?Set a strong token in .env}
+      HOMELABDOCK_COOKIE_SECURE: "true"
+    volumes:
+      - ./data:/data
+    expose:
+      - "8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:?Set a pinned Cloudflare image version}
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set your Cloudflare Tunnel token in .env}
+    depends_on:
+      - server

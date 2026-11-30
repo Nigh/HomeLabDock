@@ -1,0 +1,258 @@
+package hub
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/hashicorp/yamux"
+
+	"github.com/Nigh/HomeLabDock/internal/metrics"
+	"github.com/Nigh/HomeLabDock/internal/protocol"
+	"github.com/Nigh/HomeLabDock/internal/storage"
+	"github.com/Nigh/HomeLabDock/internal/tunnel"
+)
+
+const maxStreamsPerNode = 32
+
+type nodeSession struct {
+	node    storage.Node
+	mux     *yamux.Session
+	streams chan struct{}
+}
+type Hub struct {
+	store *storage.Store
+	log   *slog.Logger
+	mu    sync.RWMutex
+	nodes map[string]*nodeSession
+}
+
+func New(store *storage.Store, log *slog.Logger) *Hub {
+	return &Hub{store: store, log: log, nodes: map[string]*nodeSession{}}
+}
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize: 32 * 1024, WriteBufferSize: 32 * 1024,
+	CheckOrigin: func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		return origin == "" || strings.EqualFold(strings.TrimPrefix(origin, "https://"), r.Host) || strings.EqualFold(strings.TrimPrefix(origin, "http://"), r.Host)
+	},
+}
+
+func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	existing, authErr := h.store.Authenticate(token)
+	if authErr != nil && !h.store.ValidEnrollment(token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(2 << 20)
+	ws := tunnel.NewWebSocketConn(conn)
+	mux, err := yamux.Server(ws, tunnel.YamuxConfig())
+	if err != nil {
+		conn.Close()
+		return
+	}
+	defer mux.Close()
+	stream, err := mux.AcceptStream()
+	if err != nil {
+		conn.Close()
+		return
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(15 * time.Second))
+	line, err := bufio.NewReader(io.LimitReader(stream, 4096)).ReadString('\n')
+	if err != nil {
+		conn.Close()
+		return
+	}
+	var hello protocol.Hello
+	if err = json.Unmarshal([]byte(line), &hello); err != nil || hello.Type != "hello" || hello.Version != protocol.Version {
+		conn.Close()
+		return
+	}
+	var node storage.Node
+	var issued string
+	if authErr == nil {
+		if existing.Name != hello.NodeName {
+			conn.Close()
+			return
+		}
+		node = existing
+	} else {
+		node, issued, err = h.store.EnrollWithToken(token, hello.NodeName)
+		if err != nil {
+			h.log.Warn("node enrollment rejected", "name", hello.NodeName)
+			conn.Close()
+			return
+		}
+	}
+	if err = h.store.Touch(node.ID); err != nil {
+		conn.Close()
+		return
+	}
+	node.Connected = true
+	_ = stream.SetDeadline(time.Time{})
+	welcome, _ := json.Marshal(protocol.Welcome{Type: "welcome", NodeID: node.ID, Token: issued, Version: protocol.Version, ServerAt: time.Now().UTC()})
+	if _, err = stream.Write(append(welcome, '\n')); err != nil {
+		conn.Close()
+		return
+	}
+	h.mu.Lock()
+	if old := h.nodes[node.ID]; old != nil {
+		_ = old.mux.Close()
+	}
+	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode)}
+	h.mu.Unlock()
+	h.log.Info("node connected", "node", node.Name, "id", node.ID)
+	<-mux.CloseChan()
+	h.mu.Lock()
+	if h.nodes[node.ID] != nil && h.nodes[node.ID].mux == mux {
+		delete(h.nodes, node.ID)
+	}
+	h.mu.Unlock()
+	h.log.Info("node disconnected", "node", node.Name)
+}
+
+func (h *Hub) Observe(token string, sample metrics.Snapshot) error {
+	node, err := h.store.Authenticate(token)
+	if err != nil {
+		return err
+	}
+	if err = h.store.RecordMetrics(node.ID, sample); err != nil {
+		return err
+	}
+	return h.store.Touch(node.ID)
+}
+
+func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
+	return h.store.Metrics(nodeID, limit)
+}
+
+func (h *Hub) CreateEnrollment(name string) (string, error) { return h.store.CreateEnrollment(name) }
+
+func (h *Hub) RevokeNode(id string) error {
+	h.mu.Lock()
+	if n := h.nodes[id]; n != nil {
+		delete(h.nodes, id)
+		_ = n.mux.Close()
+	}
+	h.mu.Unlock()
+	return h.store.RevokeNode(id)
+}
+
+func (h *Hub) Close() error {
+	h.mu.Lock()
+	connections := make([]*yamux.Session, 0, len(h.nodes))
+	for id, n := range h.nodes {
+		connections = append(connections, n.mux)
+		delete(h.nodes, id)
+	}
+	h.mu.Unlock()
+	for _, conn := range connections {
+		_ = conn.Close()
+	}
+	return h.store.Close()
+}
+
+func (h *Hub) Nodes() ([]storage.Node, error) {
+	h.mu.RLock()
+	online := make(map[string]bool, len(h.nodes))
+	for id := range h.nodes {
+		online[id] = true
+	}
+	h.mu.RUnlock()
+	return h.store.Nodes(online)
+}
+
+func (h *Hub) Dial(ctx context.Context, nodeName string, port uint16, local net.Conn) error {
+	h.mu.RLock()
+	var n *nodeSession
+	for _, candidate := range h.nodes {
+		if candidate.node.Name == nodeName {
+			n = candidate
+			break
+		}
+	}
+	h.mu.RUnlock()
+	if n == nil {
+		return fmt.Errorf("node %q is offline", nodeName)
+	}
+	select {
+	case n.streams <- struct{}{}:
+		defer func() { <-n.streams }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	stream, err := n.mux.OpenStream()
+	if err != nil {
+		return fmt.Errorf("open node stream: %w", err)
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err = fmt.Fprintf(stream, "%d\n", port); err != nil {
+		return err
+	}
+	_ = stream.SetDeadline(time.Time{})
+	return bridge(ctx, local, stream)
+}
+
+func bridge(ctx context.Context, a, b net.Conn) error {
+	done := make(chan error, 2)
+	copyHalf := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, src)
+		if c, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = c.CloseWrite()
+		}
+		done <- err
+	}
+	go copyHalf(a, b)
+	go copyHalf(b, a)
+	completed := 0
+	for completed < 2 {
+		select {
+		case <-ctx.Done():
+			_ = a.Close()
+			_ = b.Close()
+			return ctx.Err()
+		case err := <-done:
+			completed++
+			if err != nil {
+				_ = a.Close()
+				_ = b.Close()
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ParseBearer(r *http.Request) string {
+	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+func ParsePort(s string) (uint16, error) {
+	p, err := strconv.ParseUint(s, 10, 16)
+	if err != nil || p == 0 {
+		return 0, errors.New("invalid port")
+	}
+	return uint16(p), nil
+}

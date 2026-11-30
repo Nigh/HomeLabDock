@@ -1,0 +1,157 @@
+# HomeLabDock
+
+Map, monitor, and manage your distributed homelab. Built for humans and AI agents.
+
+HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
+
+> This repository is an early, working implementation. The SSH connectivity and node enrollment path is implemented and tested. Service discovery, log collection, infrastructure Git sync, workspace SSH, and browser terminal are not implemented yet. See [progress](progress.md) for the current scope.
+
+## What works today
+
+- Go Server, Client, and `labctl` binaries.
+- Svelte 5 and TypeScript UI embedded into the Server binary.
+- SQLite with WAL and numbered schema migrations.
+- Administrator login with HTTP-only, SameSite session cookies.
+- Per-host, name-scoped, single-use enrollment token with a 30-minute expiry; persistent Client token is stored as a hash by the Server and saved with mode `0600` by the Client.
+- Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
+- Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
+- `labctl dial`, `labctl hosts`, `labctl ssh-config`, and `labctl generate-token`.
+- Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with 30-day retention. The first CPU sample is correctly unknown until a second counter sample. Disk capacity is not collected yet.
+- Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
+- Live connection inventory with accurate offline / unknown state and a responsive topology screen using the MIT-licensed [xianii-theme](https://github.com/Nigh/xianii-theme).
+- Docker build targets for Server, Client, and `labctl`; Compose examples; multi-architecture release workflow.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Ops[Operator or AI agent] -->|HTTPS / WSS + admin auth| Edge[Cloudflare Tunnel]
+  Edge --> Server[HomeLabDock Server\nGo · SQLite · embedded Svelte]
+  Server <-->|Client-initiated WSS\nyamux streams| Client[HomeLabDock Client]
+  Client -->|Configured SSH endpoint only| SSH[Host OpenSSH server]
+  Ops -->|labctl ProxyCommand\nend-to-end SSH| Server
+```
+
+The tunnel forwards encrypted SSH bytes. HomeLabDock does not receive the SSH private key, SSH password, or plaintext shell traffic. A broken Server or tunnel closes active SSH sessions; use `tmux` on hosts when a task must survive operator-network interruption. Existing services continue running when HomeLabDock is unavailable.
+
+## Quick start: local development
+
+Requirements: Go 1.25+, Node.js 24+, npm, and an OpenSSH server reachable from the Client.
+
+```sh
+# Build the UI first; the static bundle is embedded in the Server binary.
+cd web && npm ci && npm run build && cd ..
+
+# Generate a 256-bit administrator token, then set it in your shell.
+go run ./cmd/labctl generate-token
+export HOMELABDOCK_ADMIN_TOKEN='paste-the-generated-token-here'
+export HOMELABDOCK_ADDR='127.0.0.1:8080'
+export HOMELABDOCK_DATA_DIR='./data'
+export HOMELABDOCK_COOKIE_SECURE='false' # local HTTP only
+
+go run ./cmd/server
+```
+
+Open `http://127.0.0.1:8080`, sign in with the administrator token, and choose **Enroll host**. The returned token is scoped to that host name and can be consumed once within 30 minutes. Start a Client in another terminal:
+
+```sh
+export HOMELABDOCK_SERVER='http://127.0.0.1:8080'
+export HOMELABDOCK_NODE_NAME='lab-host'
+export HOMELABDOCK_ENROLLMENT_TOKEN='paste-the-one-time-host-token-here'
+export HOMELABDOCK_SSH_TARGET='127.0.0.1:22'
+export HOMELABDOCK_DATA_DIR='./client-data'
+go run ./cmd/client
+```
+
+When the Client connects, it replaces its enrollment token with an independent persistent credential in `client-data/identity.json`. Keep this directory private and persistent. Configure OpenSSH to use the reverse stream:
+
+```sh
+export HOMELABDOCK_ADMIN_TOKEN='paste-the-generated-token-here'
+go run ./cmd/labctl ssh-config --user ops >> ~/.ssh/config
+ssh lab-host
+```
+
+`ssh-config` emits `StrictHostKeyChecking yes` and `HostKeyAlias <node>`. Add each destination's verified host key to `known_hosts` through a trusted path before first use. The relay does not disable host-key verification. `scp` and SFTP-based `rsync` use the same OpenSSH ProxyCommand.
+
+## Docker deployment
+
+Copy `.env.example` to `.env`, set a strong token from `labctl generate-token`, choose a pinned `CLOUDFLARED_VERSION`, and provide your Cloudflare Tunnel token. Protect the `.env` file (`chmod 600 .env`). Create the bind mount and grant the container UID access before the first start: `mkdir -p data && sudo chown 10001:10001 data && chmod 700 data`. Then:
+
+```sh
+docker compose up -d
+```
+
+In Cloudflare Zero Trust, add a Public Hostname to the tunnel and route it to `http://server:8080`. Do not expose the Server container directly to the public Internet. Compose builds the Server image locally, persists state under `./data`, and runs both containers without privileged mode. Set `HOMELABDOCK_VERSION` to a published version when using prebuilt images.
+
+For a managed host, create a private directory and a `deploy/client.compose.yml` environment file with the generated per-host token:
+
+```sh
+mkdir -p data
+sudo chown 10001:10001 data
+chmod 700 data
+# Put the node-specific values from .env.example in a local .env and chmod 600 it.
+docker compose --env-file .env -f deploy/client.compose.yml up -d
+```
+
+The Client example uses host networking so `127.0.0.1:22` reaches the host's OpenSSH daemon, and a read-only `/proc` mount for host metrics. It does not mount the Docker socket, host PID namespace, or host root. Docker socket access is highly privileged even when its filesystem mount is read-only.
+
+### Cloudflare Access
+
+The Client and `labctl` can send Cloudflare Access service-token headers when both `HOMELABDOCK_ACCESS_CLIENT_ID` and `HOMELABDOCK_ACCESS_CLIENT_SECRET` are set. Keep these credentials outside Git. The operator still authenticates separately with the HomeLabDock administrator token or session cookie. Cloudflare Tunnel proxies HTTPS/WSS; it does not create a raw public TCP/22 endpoint. Configure Cloudflare Access policies for both the browser and service-token Client/CLI traffic.
+
+## Client and Server configuration
+
+| Variable | Component | Required | Purpose |
+| --- | --- | --- | --- |
+| `HOMELABDOCK_ADDR` | Server | no | Listen address; default `:8080`. |
+| `HOMELABDOCK_DATA_DIR` | Server | no | Persistent directory; default `./data`. |
+| `HOMELABDOCK_ADMIN_TOKEN` | Server, `labctl` | yes | Separate administrator credential, at least 32 characters. |
+| `HOMELABDOCK_COOKIE_SECURE` | Server | no | Secure cookie flag; default `true`, set `false` only for local HTTP development. |
+| `HOMELABDOCK_SERVER` | Client, `labctl` | yes | Server base URL using `https://` in production or `http://` locally. |
+| `HOMELABDOCK_NODE_NAME` | Client | yes | Stable enrolled display name. |
+| `HOMELABDOCK_ENROLLMENT_TOKEN` | Client first start | first start only | One-time, host-scoped credential from the UI. |
+| `HOMELABDOCK_NODE_TOKEN` | Client | no | Optional persistent credential override; normally read from `/data/identity.json`. |
+| `HOMELABDOCK_SSH_TARGET` | Client | no | Fixed TCP endpoint; default `127.0.0.1:22`. Requested ports must match this configured port. |
+| `HOMELABDOCK_ACCESS_CLIENT_ID` | Client, `labctl` | no | Cloudflare Access service-token ID. |
+| `HOMELABDOCK_ACCESS_CLIENT_SECRET` | Client, `labctl` | no | Cloudflare Access service-token secret. |
+| `HOMELABDOCK_PROC_ROOT` | Client | no | Procfs root to sample; default `/proc`, use `/host/proc` for the Compose host mount. |
+| `HOMELABDOCK_METRICS_INTERVAL` | Client | no | Upload period (minimum 1s); default `30s`. History is stored once per minute for 30 days. |
+
+`labctl` diagnostics go to stderr. `labctl dial <node> <port>` reserves stdout for the SSH byte stream and is intended for OpenSSH `ProxyCommand`. If the Server or Client disconnects, the SSH stream ends; it is not replayed.
+
+## Storage and recovery
+
+- Server database: `$HOMELABDOCK_DATA_DIR/HomeLabDock.db` (SQLite WAL).
+- Client identity: `$HOMELABDOCK_DATA_DIR/identity.json` (atomic write, file mode `0600`).
+- Back up the complete Server data directory while the Server is stopped or with a SQLite-aware backup process. Do not copy only the main `.db` file while WAL is active.
+- Keep administrator, Cloudflare Access, and Client data-volume credentials out of Git.
+- A Client disconnection marks its connection state offline/unknown; it does not prove the host or its services are down.
+
+Infrastructure repository sync, age/SOPS secret management, log history, and offline workspace restore are planned but not available in this build. Metric history is separate from the still-unimplemented log store. Do not treat the SQLite inventory as a replacement for your independent configuration backups.
+
+## Development and checks
+
+```sh
+make test       # Go unit/integration tests and Svelte type/accessibility diagnostics
+make vet        # go vet
+make build      # frontend build + all Go binaries in bin/
+
+docker build --target server -t homelabdock/server:dev .
+docker build --target client -t homelabdock/client:dev .
+```
+
+The integration test starts a real Server and Client and forwards bytes to a local TCP echo endpoint. It verifies authenticated registration, inventory authorization, SSH stream half-close behavior, restricted-port handling, and session logout. It does not replace an OpenSSH/SCP test, real cross-border network testing, or Cloudflare Tunnel acceptance testing.
+
+## Known limitations
+
+- The current UI only maps observed Client-to-Server management connections. It has no declared host/service/connection editor, service topology, historical metric chart, log viewer, or browser terminal.
+- Service discovery, health checks, disk metrics, log ingestion, and periodic snapshots are not implemented.
+- The infrastructure Git workspace, automatic Git sync/conflict UI, age/SOPS workflows, secret scanning, and SSH workspace daemon are not implemented.
+- Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.
+- The Client reconnects its control connection with exponential backoff, but active SSH streams terminate when their transport drops.
+- The Client currently supports one SSH target per host, with a fixed port, and does not provide general TCP forwarding.
+- Docker images can be built for amd64 and arm64. Actual NAS CPU/filesystem behavior and Cloudflare cross-border stability require deployment acceptance testing.
+
+## License
+
+HomeLabDock is MIT licensed. The vendored xianii theme tokens are under the separate MIT license in [`web/XIANII-THEME-LICENSE`](web/XIANII-THEME-LICENSE).

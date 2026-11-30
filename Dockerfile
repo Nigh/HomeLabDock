@@ -1,0 +1,43 @@
+FROM node:24-alpine AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web /src/internal/webui/dist ./internal/webui/dist
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/server ./cmd/server \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/client ./cmd/client \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/labctl ./cmd/labctl
+
+FROM alpine:3.22 AS runtime
+RUN apk add --no-cache ca-certificates \
+ && addgroup -S -g 10001 homelabdock \
+ && adduser -S -D -H -u 10001 -G homelabdock homelabdock \
+ && mkdir -p /data \
+ && chown 10001:10001 /data
+USER 10001:10001
+WORKDIR /app
+
+FROM runtime AS server
+COPY --from=build --chown=10001:10001 /out/server /usr/local/bin/homelabdock-server
+EXPOSE 8080
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/homelabdock-server"]
+
+FROM runtime AS client
+COPY --from=build --chown=10001:10001 /out/client /usr/local/bin/homelabdock-client
+COPY --from=build --chown=10001:10001 /out/labctl /usr/local/bin/labctl
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/homelabdock-client"]
+
+FROM runtime AS labctl
+COPY --from=build --chown=10001:10001 /out/labctl /usr/local/bin/labctl
+ENTRYPOINT ["/usr/local/bin/labctl"]

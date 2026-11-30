@@ -1,0 +1,20 @@
+.PHONY: web test vet build clean
+
+web:
+	cd web && npm ci && npm run build
+
+test:
+	go test ./...
+	cd web && npm run check
+
+vet:
+	go vet ./...
+
+build: web
+	mkdir -p bin
+	go build -trimpath -o bin/homelabdock-server ./cmd/server
+	go build -trimpath -o bin/homelabdock-client ./cmd/client
+	go build -trimpath -o bin/labctl ./cmd/labctl
+
+clean:
+	rm -rf bin internal/webui/dist/assets

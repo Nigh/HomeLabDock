@@ -1,0 +1,71 @@
+/* daisyUI v5 adapter — registers named themes for daisyUI components.
+   Consumer still needs: @import "tailwindcss"; @plugin "daisyui";
+   ponytail: values duplicated from tokens.css (daisyUI theme plugin needs its own block).
+   Keep in sync with tokens.css; if drift becomes painful, codegen from a single JSON source. */
+
+@plugin "daisyui/theme" {
+	name: "xianii";
+	default: true;
+	color-scheme: dark;
+	--color-base-100: oklch(26% 0 0);
+	--color-base-200: oklch(20% 0 0);
+	--color-base-300: oklch(37% 0 0);
+	--color-base-content: oklch(96% 0.001 286.375);
+	--color-primary: oklch(81% 0.117 11.638);
+	--color-primary-content: oklch(26% 0 0);
+	--color-secondary: oklch(82% 0.119 306.383);
+	--color-secondary-content: oklch(26% 0 0);
+	--color-accent: oklch(80% 0.08 185);
+	--color-accent-content: oklch(26% 0 0);
+	--color-neutral: #44403c;
+	--color-neutral-content: oklch(98% 0 0);
+	--color-info: oklch(75% 0.10 250);
+	--color-info-content: oklch(25% 0.02 250);
+	--color-success: oklch(75% 0.10 150);
+	--color-success-content: oklch(25% 0.02 150);
+	--color-warning: oklch(82% 0.14 85);
+	--color-warning-content: oklch(25% 0.03 85);
+	--color-error: oklch(70% 0.18 25);
+	--color-error-content: oklch(20% 0.02 25);
+	--radius-selector: 0.5rem;
+	--radius-field: 0.5rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.3125rem;
+	--border: 1px;
+	--depth: 1;
+	--noise: 0;
+}
+
+@plugin "daisyui/theme" {
+	name: "xianii-light";
+	color-scheme: light;
+	--color-base-100: oklch(97% 0 0);
+	--color-base-200: oklch(93% 0 0);
+	--color-base-300: oklch(87% 0 0);
+	--color-base-content: oklch(20% 0.001 286.375);
+	--color-primary: oklch(55% 0.14 11.638);
+	--color-primary-content: oklch(98% 0 0);
+	--color-secondary: oklch(55% 0.14 306.383);
+	--color-secondary-content: oklch(98% 0 0);
+	--color-accent: oklch(52% 0.09 185);
+	--color-accent-content: oklch(98% 0 0);
+	--color-neutral: oklch(20% 0.02 60);
+	--color-neutral-content: oklch(98% 0 0);
+	--color-info: oklch(50% 0.10 250);
+	--color-info-content: oklch(97% 0.01 250);
+	--color-success: oklch(50% 0.10 150);
+	--color-success-content: oklch(97% 0.01 150);
+	--color-warning: oklch(55% 0.14 85);
+	--color-warning-content: oklch(98% 0.01 85);
+	--color-error: oklch(50% 0.19 25);
+	--color-error-content: oklch(98% 0.01 25);
+	--radius-selector: 0.5rem;
+	--radius-field: 0.5rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.3125rem;
+	--border: 1px;
+	--depth: 1;
+	--noise: 0;
+}

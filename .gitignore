@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+/data/
+/deploy/data/
+/bin/
+*.db
+*.db-shm
+*.db-wal
+web/node_modules/
+web/.svelte-kit/
+web/dist/

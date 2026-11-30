@@ -1,0 +1,367 @@
+package client
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/hashicorp/yamux"
+
+	"github.com/Nigh/HomeLabDock/internal/metrics"
+	"github.com/Nigh/HomeLabDock/internal/protocol"
+	"github.com/Nigh/HomeLabDock/internal/tunnel"
+)
+
+const maxStreams = 32
+
+type Config struct {
+	ServerURL, Name, SSH, DataDir, Token, ProcRoot string
+	MetricsInterval                                time.Duration
+}
+type identity struct {
+	NodeName string `json:"node_name"`
+	Token    string `json:"token"`
+}
+type Client struct {
+	cfg     Config
+	log     *slog.Logger
+	sem     chan struct{}
+	metrics *metrics.Collector
+	queue   *metricQueue
+	http    *http.Client
+}
+
+func New(cfg Config, log *slog.Logger) (*Client, error) {
+	if cfg.ServerURL == "" || cfg.Name == "" || cfg.SSH == "" {
+		return nil, errors.New("server URL, node name, and SSH target are required")
+	}
+	u, err := url.Parse(cfg.ServerURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errors.New("server URL must use http or https")
+	}
+	if _, _, err = net.SplitHostPort(cfg.SSH); err != nil {
+		return nil, errors.New("SSH target must be host:port")
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = "./data"
+	}
+	if cfg.Token == "" {
+		cfg.Token, err = loadIdentity(cfg.DataDir, cfg.Name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Token == "" {
+		return nil, errors.New("provide HOMELABDOCK_ENROLLMENT_TOKEN on first start")
+	}
+	if cfg.MetricsInterval <= 0 {
+		cfg.MetricsInterval = 30 * time.Second
+	}
+	if cfg.ProcRoot == "" {
+		cfg.ProcRoot = "/proc"
+	}
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot), queue: newMetricQueue(cfg.DataDir), http: &http.Client{Timeout: 10 * time.Second}}, nil
+}
+
+func (c *Client) Run(ctx context.Context) error {
+	delay := time.Second
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := c.connect(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c.log.Warn("connection ended", "error", err, "retry_in", delay)
+		jitterBytes := make([]byte, 1)
+		_, _ = rand.Read(jitterBytes)
+		jitter := time.Duration(int(jitterBytes[0])%51) * delay / 200
+		t := time.NewTimer(delay + jitter)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		if delay < 30*time.Second {
+			delay *= 2
+			if delay > 30*time.Second {
+				delay = 30 * time.Second
+			}
+		}
+	}
+}
+
+func (c *Client) connect(ctx context.Context) error {
+	u, _ := url.Parse(c.cfg.ServerURL)
+	if u.Scheme == "https" {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/node/connect"
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+c.cfg.Token)
+	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
+		h.Set("CF-Access-Client-Id", id)
+	}
+	if secret := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_SECRET"); secret != "" {
+		h.Set("CF-Access-Client-Secret", secret)
+	}
+	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, u.String(), h)
+	if err != nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	defer conn.Close()
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-finished:
+		}
+	}()
+	conn.SetReadLimit(4 << 20)
+	mux, err := yamux.Client(tunnel.NewWebSocketConn(conn), tunnel.YamuxConfig())
+	if err != nil {
+		return err
+	}
+	defer mux.Close()
+	control, err := mux.OpenStream()
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	_ = control.SetDeadline(time.Now().Add(15 * time.Second))
+	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name})
+	if _, err = control.Write(append(hello, '\n')); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(control).ReadString('\n')
+	if err != nil {
+		return err
+	}
+	var welcome protocol.Welcome
+	if err = json.Unmarshal([]byte(line), &welcome); err != nil || welcome.Type != "welcome" || welcome.Version != protocol.Version {
+		return errors.New("server protocol handshake rejected")
+	}
+	if welcome.Token != "" {
+		if err = saveIdentity(c.cfg.DataDir, identity{NodeName: c.cfg.Name, Token: welcome.Token}); err != nil {
+			return fmt.Errorf("persist node credential: %w", err)
+		}
+		c.cfg.Token = welcome.Token
+	}
+	_ = control.SetDeadline(time.Time{})
+	c.log.Info("connected", "node", c.cfg.Name, "node_id", welcome.NodeID)
+	metricsCtx, stopMetrics := context.WithCancel(ctx)
+	metricsDone := make(chan struct{})
+	go func() { defer close(metricsDone); c.collectMetrics(metricsCtx) }()
+	defer func() { stopMetrics(); <-metricsDone }()
+	var wg sync.WaitGroup
+	for {
+		stream, err := mux.AcceptStream()
+		if err != nil {
+			wg.Wait()
+			return err
+		}
+		select {
+		case c.sem <- struct{}{}:
+		case <-ctx.Done():
+			_ = stream.Close()
+			wg.Wait()
+			return ctx.Err()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-c.sem }()
+			if err := c.handleStream(ctx, stream); err != nil && ctx.Err() == nil {
+				c.log.Debug("SSH stream closed", "error", err)
+			}
+		}()
+	}
+}
+
+func (c *Client) collectMetrics(ctx context.Context) {
+	ticker := time.NewTicker(c.cfg.MetricsInterval)
+	defer ticker.Stop()
+	for {
+		if sample, err := c.metrics.Collect(); err != nil {
+			c.log.Warn("host metrics unavailable", "error", err)
+		} else if err = c.queue.Enqueue(sample); err != nil {
+			c.log.Error("persist host metrics failed", "error", err)
+		}
+		if err := c.queue.Flush(ctx, c.uploadMetrics); err != nil && ctx.Err() == nil {
+			c.log.Warn("host metrics upload failed", "error", err)
+		} else if err == nil {
+			if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
+				c.log.Warn("read dropped metrics count failed", "error", dropErr)
+			} else if dropped > 0 {
+				c.log.Warn("offline metrics buffer filled; oldest samples were dropped", "dropped", dropped)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) error {
+	u, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/observations"
+	body, err := json.Marshal(sample)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
+		req.Header.Set("CF-Access-Client-Id", id)
+	}
+	if secret := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_SECRET"); secret != "" {
+		req.Header.Set("CF-Access-Client-Secret", secret)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("server returned %s", resp.Status)
+	}
+	return nil
+}
+
+func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+	line, err := bufio.NewReader(stream).ReadString('\n')
+	if err != nil {
+		return err
+	}
+	port, err := strconv.ParseUint(strings.TrimSpace(line), 10, 16)
+	if err != nil || port == 0 {
+		return errors.New("invalid SSH port request")
+	}
+	host, configuredPort, err := net.SplitHostPort(c.cfg.SSH)
+	if err != nil {
+		return err
+	}
+	allowed, _ := strconv.ParseUint(configuredPort, 10, 16)
+	if port != allowed {
+		return fmt.Errorf("port %d is outside the configured SSH target", port)
+	}
+	_ = stream.SetDeadline(time.Time{})
+	dst, err := (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, configuredPort))
+	if err != nil {
+		return fmt.Errorf("connect configured SSH endpoint: %w", err)
+	}
+	defer dst.Close()
+	return bridge(ctx, stream, dst)
+}
+
+func bridge(ctx context.Context, a, b net.Conn) error {
+	done := make(chan error, 2)
+	copyHalf := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, src)
+		if c, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = c.CloseWrite()
+		}
+		done <- err
+	}
+	go copyHalf(a, b)
+	go copyHalf(b, a)
+	completed := 0
+	for completed < 2 {
+		select {
+		case <-ctx.Done():
+			_ = a.Close()
+			_ = b.Close()
+			return ctx.Err()
+		case err := <-done:
+			completed++
+			if err != nil {
+				_ = a.Close()
+				_ = b.Close()
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func loadIdentity(dir, name string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Getenv("HOMELABDOCK_ENROLLMENT_TOKEN"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var id identity
+	if err = json.Unmarshal(b, &id); err != nil {
+		return "", errors.New("invalid local identity file")
+	}
+	if id.NodeName != name {
+		return "", errors.New("local identity belongs to a different node name")
+	}
+	return id.Token, nil
+}
+func saveIdentity(dir string, id identity) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "identity-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err = tmp.Chmod(0600); err == nil {
+		_, err = tmp.Write(append(b, '\n'))
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name, filepath.Join(dir, "identity.json"))
+}

@@ -1,0 +1,41 @@
+# Architecture
+
+## Implemented connectivity slice
+
+```mermaid
+sequenceDiagram
+  participant O as Operator / labctl
+  participant S as HomeLabDock Server
+  participant C as Client
+  participant H as Host sshd
+  O->>S: HTTPS login / one-time enrollment token
+  C->>S: Outbound WSS with enrollment token
+  C->>S: yamux control stream: node name + protocol version
+  S->>S: Consume token, store verifier, create per-node credential
+  S-->>C: Stable node ID + persistent token (shown once)
+  C->>S: Reconnect using persistent token
+  O->>S: WSS dial request for node and port
+  S->>C: Open multiplexed stream + configured port
+  C->>H: TCP dial only to configured SSH target
+  O-->>H: SSH bytes remain encrypted end-to-end
+```
+
+Node traffic uses a separate WebSocket from operator streams. Each SSH session is a yamux stream with independent flow control. Binary WebSocket messages carry yamux's framed stream. The operator WebSocket adapter adds data/half-close message types so SSH EOF can propagate without closing the response path.
+
+## Boundaries
+
+- The Client chooses its SSH target from local configuration; a Server dial request only selects a port, and the Client rejects a port different from that fixed target.
+- The Server stores only high-entropy token verifiers in SQLite. Enrollment tokens are one-time, expire after 30 minutes, and are restricted to a requested node name.
+- Clients upload host CPU, memory, load, uptime, and network counters over a separate authenticated HTTPS endpoint; SQLite stores one minute bucket per host for 30 days. The Client queues unsent samples on disk up to 8 MiB, drops oldest data when full, and logs the drop count after reconnect.
+
+The Server never terminates SSH encryption. Normal OpenSSH host key verification still happens on the operator's workstation.
+- The Server uses SQLite WAL for the small metadata set currently implemented. Long-running history, log chunks, and filesystem workspace are not part of this slice.
+- A transport failure ends SSH sessions. No administrative byte stream is replayed.
+
+## Current tables
+
+`nodes` stores stable IDs, names, persistent token hashes, and last connection time. `enrollment_tokens` stores token hashes, scoped names, expiry, and consumption time. Schema versions live in `schema_migrations`.
+
+## Planned boundaries
+
+Declared YAML inventory and Git workspace remain canonical for intent. Runtime status, metric points, event indices, and log chunks will remain separate. Observations will not rewrite declared state.
