@@ -65,6 +65,9 @@ func TestNormalizeSystemdPreservesUnitIdentityAndState(t *testing.T) {
 			t.Fatalf("service %d = %+v", i, service)
 		}
 	}
+	if snapshot.Services[0].SubState != "running" || snapshot.Services[0].Description != "OpenSSH server" {
+		t.Fatalf("systemd detail metadata = %+v", snapshot.Services[0])
+	}
 	if err = snapshot.Validate(at); err != nil {
 		t.Fatal(err)
 	}
@@ -92,13 +95,13 @@ func TestDiscoveryValidationAllowsPartialResultsWhenACollectorFails(t *testing.T
 	}
 }
 
-func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
+func TestSystemdCollectorReadsUnitAndUnitFileMetadata(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("systemctl is a Linux collector")
 	}
 	bin := t.TempDir()
 	script := filepath.Join(bin, "systemctl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = list-units ] || exit 3\nprintf '%s\\n' 'ssh.service loaded active running OpenSSH'\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase $1 in\n  list-units) printf '%s\\n' 'ssh.service loaded active running OpenSSH server';;\n  list-unit-files) printf '%s\\n' 'ssh.service enabled enabled';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -106,8 +109,20 @@ func TestSystemdCollectorRunsOnlyListUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") {
+	if len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || snapshot.Services[0].Description != "OpenSSH server" || snapshot.Services[0].SubState != "running" || snapshot.Services[0].UnitFileState != "enabled" || !strings.HasPrefix(snapshot.Services[0].ID, "systemd-") {
 		t.Fatalf("systemd snapshot = %+v", snapshot)
+	}
+}
+
+func TestNormalizeSystemdUnitFilesRejectsMalformedRows(t *testing.T) {
+	states, err := normalizeSystemdUnitFiles([]byte("ssh.service enabled enabled\nbackup.service static -\n"))
+	if err != nil || states["ssh.service"] != "enabled" || states["backup.service"] != "static" {
+		t.Fatalf("unit-file state map = %v, err=%v", states, err)
+	}
+	for _, output := range [][]byte{[]byte("bad unit state\n"), bytes.Repeat([]byte{'x'}, maxSystemdOutput+1)} {
+		if _, err = normalizeSystemdUnitFiles(output); err == nil {
+			t.Fatalf("invalid unit-file output accepted: %q", output[:min(len(output), 40)])
+		}
 	}
 }
 
@@ -117,7 +132,7 @@ func TestSystemdCollectorIncludesUserManagerAndKeepsSystemResultsOnUserBusFailur
 	}
 	bin := t.TempDir()
 	script := filepath.Join(bin, "systemctl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = --user ]; then\n  [ \"$2\" = list-units ] || exit 3\n  printf '%s\\n' 'app.service loaded active running User application'\nelse\n  [ \"$1\" = list-units ] || exit 3\n  printf '%s\\n' 'ssh.service loaded active running OpenSSH'\nfi\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase \"$1:$2\" in\n  --user:list-units) printf '%s\\n' 'app.service loaded active running User application';;\n  --user:list-unit-files) printf '%s\\n' 'app.service enabled-runtime enabled';;\n  list-units:*) printf '%s\\n' 'ssh.service loaded active running OpenSSH';;\n  list-unit-files:*) printf '%s\\n' 'ssh.service enabled enabled';;\n  *) exit 3;;\nesac\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -125,19 +140,26 @@ func TestSystemdCollectorIncludesUserManagerAndKeepsSystemResultsOnUserBusFailur
 	if err != nil || len(snapshot.Services) != 2 || snapshot.Services[0].Name != "ssh.service" || snapshot.Services[1].Name != "user/app.service" || snapshot.Services[0].ID == snapshot.Services[1].ID {
 		t.Fatalf("system and user systemd observations = %+v, err=%v", snapshot, err)
 	}
-	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] || exit 5\nprintf '%s\\n' 'app.service loaded active running User application'\n"), 0o700); err != nil {
+	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] || exit 5\nif [ \"$2\" = list-units ]; then printf '%s\\n' 'app.service loaded active running User application'; else printf '%s\\n' 'app.service enabled-runtime enabled'; fi\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err = NewSystemd(false, true).Collect(context.Background())
 	if err != nil || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "user/app.service" {
 		t.Fatalf("user-only systemd observations = %+v, err=%v", snapshot, err)
 	}
-	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] && exit 4\nprintf '%s\\n' 'ssh.service loaded active running OpenSSH'\n"), 0o700); err != nil {
+	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = --user ] && exit 4\nif [ \"$1\" = list-units ]; then printf '%s\\n' 'ssh.service loaded active running OpenSSH'; else printf '%s\\n' 'ssh.service enabled enabled'; fi\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err = NewSystemd(true, true).Collect(context.Background())
 	if err == nil || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" || snapshot.CollectorStatus != "error" {
 		t.Fatalf("systemd user-bus failure lost system observations: %+v, err=%v", snapshot, err)
+	}
+	if err = os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = list-units ] || exit 6\nprintf '%s\\n' 'ssh.service loaded active running OpenSSH'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = NewSystemd(true, false).Collect(context.Background())
+	if err == nil || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "ssh.service" {
+		t.Fatalf("unit-file metadata failure lost service state: %+v, err=%v", snapshot, err)
 	}
 }
 

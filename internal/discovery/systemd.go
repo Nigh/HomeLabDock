@@ -29,7 +29,6 @@ func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
 		services, err := collectSystemdManager(ctx, at, user)
 		if err != nil {
 			failures = append(failures, err.Error())
-			continue
 		}
 		snapshot.Services = append(snapshot.Services, services...)
 	}
@@ -42,7 +41,29 @@ func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
 }
 
 func collectSystemdManager(ctx context.Context, at time.Time, user bool) ([]Service, error) {
-	args := []string{"list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--plain", "--full"}
+	units, err := runSystemctl(ctx, user, "list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--plain", "--full")
+	if err != nil {
+		return nil, fmt.Errorf("systemd %s service listing failed: %w", systemdScope(user), err)
+	}
+	services, err := normalizeSystemd(units, at, user)
+	if err != nil {
+		return nil, err
+	}
+	unitFiles, err := runSystemctl(ctx, user, "list-unit-files", "--type=service", "--no-legend", "--no-pager")
+	if err != nil {
+		return services, fmt.Errorf("systemd %s unit-file listing failed: %w", systemdScope(user), err)
+	}
+	states, err := normalizeSystemdUnitFiles(unitFiles)
+	if err != nil {
+		return services, err
+	}
+	for i := range services {
+		services[i].UnitFileState = states[strings.TrimPrefix(services[i].RuntimeID, "user:")]
+	}
+	return services, nil
+}
+
+func runSystemctl(ctx context.Context, user bool, args ...string) ([]byte, error) {
 	if user {
 		args = append([]string{"--user"}, args...)
 	}
@@ -54,13 +75,16 @@ func collectSystemdManager(ctx context.Context, at time.Time, user bool) ([]Serv
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		scope := "system"
-		if user {
-			scope = "user"
-		}
-		return nil, fmt.Errorf("systemd %s service listing failed: %w: %s", scope, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return normalizeSystemd(stdout.Bytes(), at, user)
+	return stdout.Bytes(), nil
+}
+
+func systemdScope(user bool) string {
+	if user {
+		return "user"
+	}
+	return "system"
 }
 
 func NormalizeSystemd(output []byte, at time.Time) (Snapshot, error) {
@@ -92,6 +116,14 @@ func normalizeSystemd(output []byte, at time.Time, user bool) ([]Service, error)
 			return nil, fmt.Errorf("systemd returned unsupported active state %q", fields[2])
 		}
 		unit := fields[0]
+		subState := fields[3]
+		if !validSystemdDetail(subState) {
+			return nil, errors.New("systemd returned an invalid service substate")
+		}
+		description := ""
+		if len(fields) > 4 {
+			description = truncateSystemdText(strings.Join(fields[4:], " "), 512)
+		}
 		identity, name := unit, unit
 		if user {
 			if len(unit) > 123 {
@@ -99,12 +131,49 @@ func normalizeSystemd(output []byte, at time.Time, user bool) ([]Service, error)
 			}
 			identity, name = "user:"+unit, "user/"+unit
 		}
-		services = append(services, Service{ID: systemdID(identity), Name: name, Runtime: "systemd", RuntimeID: identity, State: state, ObservedAt: at})
+		services = append(services, Service{ID: systemdID(identity), Name: name, Runtime: "systemd", RuntimeID: identity, State: state, Description: description, SubState: subState, ObservedAt: at})
 		if len(services) > 2048 {
 			return nil, errors.New("systemd host has more than 2048 services")
 		}
 	}
 	return services, nil
+}
+
+func normalizeSystemdUnitFiles(output []byte) (map[string]string, error) {
+	if len(output) > maxSystemdOutput {
+		return nil, errors.New("systemd unit-file listing exceeds 1 MiB")
+	}
+	states := make(map[string]string)
+	for _, line := range bytes.Split(output, []byte{'\n'}) {
+		fields := strings.Fields(string(line))
+		if len(fields) == 0 || fields[0] == "UNIT" || strings.HasPrefix(strings.ToLower(fields[0]), "no files found") {
+			continue
+		}
+		if len(fields) < 2 || !safeSystemdUnit(fields[0]) || !allowedSystemdUnitFileStates[fields[1]] {
+			return nil, errors.New("systemd returned an invalid unit-file row")
+		}
+		states[fields[0]] = fields[1]
+		if len(states) > 8192 {
+			return nil, errors.New("systemd unit-file listing exceeds 8192 services")
+		}
+	}
+	return states, nil
+}
+
+var allowedSystemdUnitFileStates = map[string]bool{
+	"enabled": true, "enabled-runtime": true, "linked": true, "linked-runtime": true,
+	"masked": true, "masked-runtime": true, "static": true, "disabled": true,
+	"indirect": true, "generated": true, "transient": true, "bad": true, "alias": true,
+}
+
+func truncateSystemdText(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	for limit > 0 && value[limit]&0xc0 == 0x80 {
+		limit--
+	}
+	return value[:limit]
 }
 
 func truncateSystemdError(message string, limit int) string {

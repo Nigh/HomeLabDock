@@ -17,6 +17,9 @@ type Service struct {
 	Runtime        string    `json:"runtime"`
 	RuntimeID      string    `json:"runtime_id"`
 	State          string    `json:"state"`
+	Description    string    `json:"description,omitempty"`
+	SubState       string    `json:"sub_state,omitempty"`
+	UnitFileState  string    `json:"unit_file_state,omitempty"`
 	Health         string    `json:"health,omitempty"`
 	Image          string    `json:"image,omitempty"`
 	ComposeProject string    `json:"compose_project,omitempty"`
@@ -92,8 +95,11 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || !allowedStates[service.State] {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] {
 			return fmt.Errorf("invalid discovered service at index %d", i)
+		}
+		if service.Runtime == "systemd" && (!validSystemdDetail(service.SubState) || !validSystemdDetail(service.UnitFileState)) {
+			return fmt.Errorf("invalid systemd metadata at index %d", i)
 		}
 		if service.Runtime == "frp" {
 			if service.State != "configured" || service.FRP == nil || (service.FRP.Role != "client" && service.FRP.Role != "server") || len(service.FRP.ProxyType) > 32 || len(service.FRP.ServerAddress) > 256 || len(service.FRP.LocalAddress) > 256 || len(service.FRP.BindAddress) > 256 || service.FRP.ServerPort < 0 || service.FRP.ServerPort > 65535 || service.FRP.LocalPort < 0 || service.FRP.LocalPort > 65535 || service.FRP.RemotePort < 0 || service.FRP.RemotePort > 65535 || len(service.FRP.Domains) > 32 {
@@ -125,6 +131,15 @@ func (s Snapshot) Validate(now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func validSystemdDetail(value string) bool {
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:", r)) {
+			return false
+		}
+	}
+	return true
 }
 
 func isTCPState(state string) bool {
