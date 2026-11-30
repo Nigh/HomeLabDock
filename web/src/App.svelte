@@ -2,9 +2,13 @@
   import { onMount } from 'svelte';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string };
-  type View = 'topology' | 'hosts' | 'logs';
+  type View = 'topology' | 'hosts' | 'logs' | 'inventory';
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
+  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string };
+  type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; purpose?: string };
+  type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
+  type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');
@@ -30,6 +34,14 @@
   let logQuery = $state('');
   let logHost = $state('');
   let logOffset = $state(0);
+  let inventoryFiles = $state<InventoryFiles>({ 'hosts.yaml': '', 'services.yaml': '', 'connections.yaml': '' });
+  let inventoryHosts = $state<DeclaredHost[]>([]);
+  let inventoryServices = $state<DeclaredService[]>([]);
+  let inventoryConnections = $state<DeclaredConnection[]>([]);
+  let inventoryFile = $state<keyof InventoryFiles>('hosts.yaml');
+  let inventoryLoading = $state(false);
+  let inventorySaving = $state(false);
+  let inventoryMessage = $state('');
 
   const staleAfterMs = 90_000;
   const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
@@ -42,6 +54,7 @@
   const onlineCount = $derived(nodes.filter((node) => node.connected).length);
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
+  const declaredName = (id: string) => inventoryServices.find((service) => service.id === id)?.name ?? inventoryHosts.find((host) => host.id === id)?.name ?? id;
 
   async function refresh() {
     if (!authenticated || document.hidden) return;
@@ -82,6 +95,39 @@
     }
   }
 
+  async function loadInventory() {
+    inventoryLoading = true;
+    inventoryMessage = '';
+    try {
+      const response = await fetch('/api/inventory');
+      if (!response.ok) throw new Error('Could not load declared inventory.');
+      const body: { files: InventoryFiles; inventory: { hosts: DeclaredHost[]; services: DeclaredService[]; connections: DeclaredConnection[] } } = await response.json();
+      inventoryFiles = body.files;
+      inventoryHosts = body.inventory.hosts;
+      inventoryServices = body.inventory.services;
+      inventoryConnections = body.inventory.connections;
+    } catch (reason) {
+      inventoryMessage = reason instanceof Error ? reason.message : 'Could not load declared inventory.';
+    } finally {
+      inventoryLoading = false;
+    }
+  }
+
+  async function saveInventory() {
+    inventorySaving = true;
+    inventoryMessage = '';
+    try {
+      const response = await fetch(`/api/inventory/${inventoryFile}`, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: inventoryFiles[inventoryFile] });
+      if (!response.ok) throw new Error(await response.text() || 'Inventory validation failed.');
+      inventoryMessage = 'Saved and validated.';
+      await loadInventory();
+    } catch (reason) {
+      inventoryMessage = reason instanceof Error ? reason.message : 'Could not save inventory.';
+    } finally {
+      inventorySaving = false;
+    }
+  }
+
   async function loadSelectedMetrics(nodeID: string) {
     metricLoading = true;
     try {
@@ -117,7 +163,7 @@
     try {
       const response = await fetch('/api/me');
       authenticated = response.ok;
-      if (authenticated) await refresh();
+    if (authenticated) { await refresh(); await loadInventory(); }
     } catch {
       error = 'HomeLabDock Server is not reachable.';
     } finally {
@@ -266,6 +312,9 @@
         <button class:active={view === 'logs'} onclick={() => { view = 'logs'; void loadLogs(); }} aria-current={view === 'logs' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12M4 8h12M4 12h8M4 16h12"/></svg>Logs
         </button>
+        <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-current={view === 'inventory' ? 'page' : undefined}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg>Inventory
+        </button>
       </nav>
       <div class="sidebar-bottom">
         <div class="server-chip"><span class="status-dot online"></span><div><strong>Server</strong><small>Connected locally</small></div></div>
@@ -275,7 +324,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : 'Logs'}</strong></div>
+        <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : 'Inventory'}</strong></div>
         <div class="top-actions">
           <span class="live-state"><span class="status-dot online"></span>Server online</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
@@ -286,7 +335,7 @@
 
       <section class="content-wrap">
         <div class="page-heading">
-          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : 'Centralized logs'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
+          <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : 'Declared inventory'}</h1><p>{view === 'logs' ? 'Search recent records collected from configured log files.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
           <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : void refresh()} disabled={loading || logsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
@@ -295,7 +344,7 @@
 
         {#if error}<div class="inline-alert" role="status"><span class="alert-mark">!</span><span>{error}</span><button aria-label="Dismiss message" onclick={() => error = ''}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>{/if}
 
-        {#if view !== 'logs'}<section class="overview-strip" aria-label="Host status summary">
+        {#if view === 'topology' || view === 'hosts'}<section class="overview-strip" aria-label="Host status summary">
           <div class="overview-item"><span class="overview-label">MANAGED HOSTS</span><strong>{nodes.length.toString().padStart(2, '0')}</strong></div>
           <span class="overview-divider"></span>
           <div class="overview-item"><span class="overview-label">CONNECTED</span><strong class="metric-online"><i class="status-dot online"></i>{onlineCount.toString().padStart(2, '0')}</strong></div>
@@ -311,7 +360,7 @@
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
             <span class="logs-range">Last hour · up to 100 records</span>
           </form>
-        {:else}<div class="map-toolbar">
+        {:else if view !== 'inventory'}<div class="map-toolbar">
           <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
             <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
             <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
@@ -322,7 +371,13 @@
           </div>
         </div>{/if}
 
-        {#if view === 'logs'}
+        {#if view === 'inventory'}
+          <section class="inventory-editor" aria-label="Declared inventory editor">
+            <div class="inventory-tabs" role="tablist" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button role="tab" aria-selected={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
+            {#if inventoryLoading}<div class="logs-empty">Loading inventory…</div>{:else}<label class="sr-only" for="inventory-yaml">Edit {inventoryFile}</label><textarea id="inventory-yaml" spellcheck="false" bind:value={inventoryFiles[inventoryFile]}></textarea>{/if}
+            <div class="inventory-footer"><span class:inventory-error={inventoryMessage && inventoryMessage !== 'Saved and validated.'} role="status">{inventoryMessage || 'YAML is validated against known hosts, services, IDs, and connection references before writing.'}</span><button class="primary-button" onclick={() => void saveInventory()} disabled={inventorySaving || inventoryLoading}>{inventorySaving ? 'Saving…' : 'Validate and save'}</button></div>
+          </section>
+        {:else if view === 'logs'}
           <section class="logs-panel" aria-label="Log records">
             <div class="logs-panel-heading"><strong>{logs.length} records</strong><span>Newest first</span></div>
             {#if logsLoading && logs.length === 0}<div class="logs-empty">Loading log records…</div>
@@ -332,14 +387,14 @@
           </section>
         {:else if loading && nodes.length === 0}
           <div class="empty-surface loading-surface"><span class="loading-mark"></span><p>Loading observed host state…</p></div>
-        {:else if nodes.length === 0}
+        {:else if nodes.length === 0 && view === 'hosts'}
           <section class="empty-surface" aria-labelledby="empty-title">
             <div class="empty-diagram" aria-hidden="true"><span class="empty-server"><i></i><i></i><i></i></span><span class="empty-link"></span><span class="empty-host"><i></i><i></i></span></div>
             <h2 id="empty-title">No hosts connected yet</h2>
             <p>Enroll a HomeLabDock Client on a host. It will connect outbound and appear here when the first observation arrives.</p>
             <span class="empty-hint">Your existing services keep running if this server is offline.</span>
           </section>
-        {:else if filteredNodes.length === 0}
+        {:else if filteredNodes.length === 0 && view === 'hosts'}
           <section class="empty-filter"><h2>No matching hosts</h2><p>Try another name or state filter.</p><button class="text-button" onclick={() => { query = ''; filter = 'all'; }}>Clear filters</button></section>
         {:else if view === 'topology'}
           <section class="topology-panel" aria-label="Observed host connectivity map">
@@ -364,6 +419,15 @@
               <div class="server-node"><span class="server-node-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V6h4l3 4 3-4h4v12h-4v-5l-3 3-3-3v5H5Z"/></svg></span><span><strong>HomeLabDock Server</strong><small>Control plane</small></span><i class="status-dot online"></i></div>
             </div>
             <div class="map-legend"><span><i class="status-dot online"></i>Connected now</span><span><i class="status-dot unknown"></i>State unavailable</span><small>Map shows observed management transport only; service dependencies are not configured here.</small></div>
+          </section>
+          <section class="declared-panel" aria-label="Declared service topology">
+            <div class="declared-heading"><div><h2>Declared services and connections</h2><p>Intended state from inventory YAML</p></div><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Edit inventory</button></div>
+            {#if inventoryHosts.length === 0 && inventoryServices.length === 0}<p class="declared-empty">No declared hosts or services. Add them in inventory to map dependencies.</p>
+            {:else}<div class="declared-groups">
+              {#each inventoryHosts as host (host.id)}<article class="declared-host"><div class="declared-host-heading"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/></svg></span><span><strong>{host.name}</strong><small>{host.location || host.hostname || host.id}</small></span></div><div class="declared-services">{#each inventoryServices.filter((service) => service.host_id === host.id) as service (service.id)}<button class="service-chip" onclick={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}><strong>{service.name}</strong><span>{service.type}</span></button>{/each}</div></article>{/each}
+              {#each inventoryServices.filter((service) => service.external) as service (service.id)}<article class="declared-host external-host"><div class="declared-host-heading"><span class="node-glyph external-glyph">↗</span><span><strong>{service.name}</strong><small>External service · {service.type}</small></span></div></article>{/each}
+            </div>
+            {#if inventoryConnections.length}<div class="declared-connections"><h3>Relationships</h3>{#each inventoryConnections as connection (connection.id)}<div><span>{declaredName(connection.source)}</span><i aria-hidden="true">→</i><span>{declaredName(connection.destination)}</span><small>{connection.type}</small></div>{/each}</div>{/if}{/if}
           </section>
         {:else}
           <section class="host-table" aria-label="Managed hosts">

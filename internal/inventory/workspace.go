@@ -1,0 +1,290 @@
+package inventory
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"go.yaml.in/yaml/v4"
+)
+
+type Host struct {
+	ID           string   `json:"id" yaml:"id"`
+	Name         string   `json:"name" yaml:"name"`
+	Hostname     string   `json:"hostname,omitempty" yaml:"hostname,omitempty"`
+	Description  string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Location     string   `json:"location,omitempty" yaml:"location,omitempty"`
+	OS           string   `json:"os,omitempty" yaml:"os,omitempty"`
+	Architecture string   `json:"architecture,omitempty" yaml:"architecture,omitempty"`
+	Tags         []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	SSHUser      string   `json:"ssh_user,omitempty" yaml:"ssh_user,omitempty"`
+	AccessRoutes []string `json:"access_routes,omitempty" yaml:"access_routes,omitempty"`
+	Notes        string   `json:"notes,omitempty" yaml:"notes,omitempty"`
+}
+
+type Service struct {
+	ID          string   `json:"id" yaml:"id"`
+	Name        string   `json:"name" yaml:"name"`
+	HostID      string   `json:"host_id,omitempty" yaml:"host_id,omitempty"`
+	External    bool     `json:"external,omitempty" yaml:"external,omitempty"`
+	Type        string   `json:"type" yaml:"type"`
+	Runtime     string   `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	RuntimeID   string   `json:"runtime_id,omitempty" yaml:"runtime_id,omitempty"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Purpose     string   `json:"purpose,omitempty" yaml:"purpose,omitempty"`
+	ConfigFiles []string `json:"config_files,omitempty" yaml:"config_files,omitempty"`
+	Endpoints   []string `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	Ports       []int    `json:"ports,omitempty" yaml:"ports,omitempty"`
+	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Criticality string   `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+	DependsOn   []string `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+}
+
+type Connection struct {
+	ID          string `json:"id" yaml:"id"`
+	Source      string `json:"source" yaml:"source"`
+	Destination string `json:"destination" yaml:"destination"`
+	Direction   string `json:"direction,omitempty" yaml:"direction,omitempty"`
+	Type        string `json:"type" yaml:"type"`
+	Protocol    string `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	SourcePort  int    `json:"source_port,omitempty" yaml:"source_port,omitempty"`
+	DestPort    int    `json:"destination_port,omitempty" yaml:"destination_port,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Criticality string `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+}
+
+type Inventory struct {
+	SchemaVersion int          `json:"schema_version"`
+	Hosts         []Host       `json:"hosts"`
+	Services      []Service    `json:"services"`
+	Connections   []Connection `json:"connections"`
+}
+
+type View struct {
+	Inventory Inventory         `json:"inventory"`
+	Files     map[string]string `json:"files"`
+}
+
+type Workspace struct {
+	root string
+	mu   sync.Mutex
+}
+
+var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+var defaults = map[string]string{
+	"hosts.yaml":       "schema_version: 1\nhosts: []\n",
+	"services.yaml":    "schema_version: 1\nservices: []\n",
+	"connections.yaml": "schema_version: 1\nconnections: []\n",
+}
+
+const defaultAgents = `# HomeLabDock infrastructure workspace
+
+## Layout
+- ` + "`inventory/`" + `: declared hosts, services, and connections. These files are the source of truth for intended state.
+- ` + "`hosts/`" + `: native per-host configuration and deployment files.
+- ` + "`access/`" + `: SSH aliases, known host keys, route preferences, and recovery instructions.
+- ` + "`operations/active/`" + `: unresolved issues and temporary workarounds only.
+- ` + "`operations/runbooks/`" + ` and ` + "`operations/decisions/`" + `: reusable procedures and durable architecture decisions.
+- ` + "`snapshots/`" + `: compact last-known state exports; ` + "`runtime/`" + ` is live generated state and is not committed.
+- ` + "`secrets/`" + `: commit only SOPS-encrypted data. Keep age identities outside this repository.
+
+## Operating guidance
+- Declared inventory describes intent. Runtime status and discovery are observations; never overwrite declarations from incomplete observations.
+- Inspect current status and affected dependencies before changing a host or service. Verify changes with the actual service and access route.
+- Use SSH aliases from ` + "`access/ssh-config`" + ` when available. Record preferred and fallback routes in ` + "`access/recovery.md`" + `.
+- Live status is under ` + "`runtime/status/`" + ` when the Server is available. Historical log queries use the Server UI or ` + "`labctl logs`" + `.
+- Preserve native Compose, PM2, systemd, FRP, proxy, and shell configuration formats. Keep credentials out of plaintext Git files.
+- Make reversible changes, update inventory and persistent configuration, then verify the result. Record unresolved issues and temporary workarounds in ` + "`operations/active/`" + `; delete obsolete records after resolution.
+- Keep reusable knowledge in runbooks or decisions. Do not duplicate logs, routine shell history, or information already in config files and Git history.
+- Synchronize related changes with meaningful commits. Inspect conflicts before resolving; never force-push or discard remote work.
+- When HomeLabDock Server is unavailable, use the repository clone, snapshots, and separately documented direct/LAN/FRP routes. Do not assume every host remains reachable.
+- Restore encrypted credentials only with the independently backed-up age identity. Back up that identity separately from Git.
+`
+
+func New(root string) (*Workspace, error) {
+	w := &Workspace{root: root}
+	for _, dir := range []string{"inventory", "hosts", "access", "operations/active", "operations/runbooks", "operations/decisions", "snapshots", "secrets", "scripts", "runtime/status", "runtime/logs", "runtime/metrics", "runtime/audit"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			return nil, err
+		}
+	}
+	for name, content := range defaults {
+		path := filepath.Join(root, "inventory", name)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err = atomicWrite(path, []byte(content)); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	for name, content := range map[string]string{"AGENTS.md": defaultAgents, ".gitignore": "runtime/\n.env\n*.key\n*.pem\n*.plaintext\nsecrets/*\n!secrets/*.sops.yaml\n", "README.md": "# Infrastructure workspace\n\nDeclared inventory is stored in `inventory/`. Host configuration, access routes, operational knowledge, and recovery notes are kept in their native formats. See `AGENTS.md` for the working conventions.\n"} {
+		path := filepath.Join(root, name)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err = atomicWrite(path, []byte(content)); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+func (w *Workspace) Read() (View, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	files := map[string]string{}
+	for name := range defaults {
+		content, err := os.ReadFile(filepath.Join(w.root, "inventory", name))
+		if err != nil {
+			return View{}, err
+		}
+		files[name] = string(content)
+	}
+	inv, err := parseFiles(files)
+	if err != nil {
+		return View{}, err
+	}
+	return View{Inventory: inv, Files: files}, nil
+}
+
+func (w *Workspace) Update(name string, content []byte) error {
+	if _, ok := defaults[name]; !ok {
+		return errors.New("unsupported inventory file")
+	}
+	if len(content) > 1<<20 {
+		return errors.New("inventory file exceeds 1 MiB")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	files := map[string]string{}
+	for file := range defaults {
+		data := content
+		if file != name {
+			var err error
+			data, err = os.ReadFile(filepath.Join(w.root, "inventory", file))
+			if err != nil {
+				return err
+			}
+		}
+		files[file] = string(data)
+	}
+	if _, err := parseFiles(files); err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(w.root, "inventory", name), content)
+}
+
+func parseFiles(files map[string]string) (Inventory, error) {
+	var hosts struct {
+		SchemaVersion int    `yaml:"schema_version"`
+		Hosts         []Host `yaml:"hosts"`
+	}
+	var services struct {
+		SchemaVersion int       `yaml:"schema_version"`
+		Services      []Service `yaml:"services"`
+	}
+	var connections struct {
+		SchemaVersion int          `yaml:"schema_version"`
+		Connections   []Connection `yaml:"connections"`
+	}
+	for name, out := range map[string]any{"hosts.yaml": &hosts, "services.yaml": &services, "connections.yaml": &connections} {
+		decoder := yaml.NewDecoder(strings.NewReader(files[name]))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(out); err != nil && !errors.Is(err, io.EOF) {
+			return Inventory{}, fmt.Errorf("%s: %w", name, err)
+		}
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			if err != nil {
+				return Inventory{}, fmt.Errorf("%s: %w", name, err)
+			}
+			return Inventory{}, fmt.Errorf("%s: multiple YAML documents are not allowed", name)
+		}
+	}
+	inv := Inventory{SchemaVersion: 1, Hosts: hosts.Hosts, Services: services.Services, Connections: connections.Connections}
+	if hosts.SchemaVersion != 1 || services.SchemaVersion != 1 || connections.SchemaVersion != 1 {
+		return Inventory{}, errors.New("inventory schema_version must be 1 in all files")
+	}
+	if err := validate(inv); err != nil {
+		return Inventory{}, err
+	}
+	return inv, nil
+}
+
+func validate(inv Inventory) error {
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, host := range inv.Hosts {
+		if !safeID.MatchString(host.ID) || !safeID.MatchString(host.Name) || ids[host.ID] || names[host.Name] {
+			return fmt.Errorf("invalid or duplicate host id/name %q", host.ID)
+		}
+		ids[host.ID], names[host.Name] = true, true
+	}
+	serviceIDs := map[string]bool{}
+	for _, service := range inv.Services {
+		if !safeID.MatchString(service.ID) || service.Name == "" || serviceIDs[service.ID] {
+			return fmt.Errorf("invalid or duplicate service id %q", service.ID)
+		}
+		if service.External == (service.HostID != "") {
+			return fmt.Errorf("service %q must reference a host or be marked external", service.ID)
+		}
+		if !service.External && !ids[service.HostID] {
+			return fmt.Errorf("service %q references unknown host %q", service.ID, service.HostID)
+		}
+		for _, port := range service.Ports {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("service %q has invalid port %d", service.ID, port)
+			}
+		}
+		serviceIDs[service.ID] = true
+	}
+	for _, service := range inv.Services {
+		for _, dependency := range service.DependsOn {
+			if !serviceIDs[dependency] {
+				return fmt.Errorf("service %q depends on unknown service %q", service.ID, dependency)
+			}
+		}
+	}
+	connections := map[string]bool{}
+	for _, connection := range inv.Connections {
+		if !safeID.MatchString(connection.ID) || connections[connection.ID] || connection.Source == connection.Destination {
+			return fmt.Errorf("invalid or duplicate connection id %q", connection.ID)
+		}
+		if !ids[connection.Source] && !serviceIDs[connection.Source] || !ids[connection.Destination] && !serviceIDs[connection.Destination] {
+			return fmt.Errorf("connection %q references unknown source or destination", connection.ID)
+		}
+		if connection.SourcePort < 0 || connection.SourcePort > 65535 || connection.DestPort < 0 || connection.DestPort > 65535 {
+			return fmt.Errorf("connection %q has invalid port", connection.ID)
+		}
+		connections[connection.ID] = true
+	}
+	return nil
+}
+
+func atomicWrite(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".inventory-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err = tmp.Chmod(0600); err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

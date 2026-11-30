@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Nigh/HomeLabDock/internal/hub"
+	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/storage"
@@ -31,6 +33,7 @@ type Server struct {
 	adminToken   string
 	secureCookie bool
 	hub          *hub.Hub
+	workspace    *inventory.Workspace
 	log          *slog.Logger
 	mu           sync.RWMutex
 	sessions     map[string]time.Time
@@ -56,7 +59,12 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 	if err != nil {
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), log: log, sessions: map[string]time.Time{}}, nil
+	workspace, err := inventory.New(filepath.Join(dataDir, "workspace"))
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, log: log, sessions: map[string]time.Time{}}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -72,10 +80,48 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/metrics", s.metrics)
 	mux.HandleFunc("POST /api/logs", s.ingestLogs)
 	mux.HandleFunc("GET /api/logs", s.queryLogs)
+	mux.HandleFunc("GET /api/inventory", s.getInventory)
+	mux.HandleFunc("PUT /api/inventory/{file}", s.updateInventory)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
 	mux.HandleFunc("GET /api/dial", s.dial)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
+}
+
+func (s *Server) getInventory(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	view, err := s.workspace.Read()
+	if err != nil {
+		http.Error(w, "declared inventory is invalid", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(view)
+}
+
+func (s *Server) updateInventory(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	content, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "inventory file exceeds 1 MiB", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err = s.workspace.Update(r.PathValue("file"), content); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func securityHeaders(next http.Handler) http.Handler {

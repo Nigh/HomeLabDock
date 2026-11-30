@@ -19,6 +19,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Host CPU, memory, load, uptime, and network counters uploaded over authenticated HTTPS; minute-bucket SQLite history with 30-day retention. The first CPU sample is correctly unknown until a second counter sample. Optional filesystem metrics use an explicitly configured mount root.
 - Persistent offline metric queue on the Client, bounded to 8 MiB; on overflow it drops the oldest samples and reports the count after reconnect.
 - Optional incremental collection of explicitly mounted log files; bounded offline queue, authenticated HTTPS batches, durable JSONL segments, SQLite index, 30-day retention, and searchable log view.
+- Declared hosts, services, and connections in validated YAML workspace files; atomic inventory editing in the UI with explicit separation from observed Client connections and metrics.
 - Live connection inventory with accurate offline / unknown state and a responsive topology screen using the MIT-licensed [xianii-theme](https://github.com/Nigh/xianii-theme).
 - Docker build targets for Server, Client, and `labctl`; Compose examples; multi-architecture release workflow.
 
@@ -131,12 +132,13 @@ Query logs from the terminal with `labctl logs --host cn-vps --service app --sin
 
 - Server database: `$HOMELABDOCK_DATA_DIR/HomeLabDock.db` (SQLite WAL).
 - Server log segments and their SQLite index: `$HOMELABDOCK_DATA_DIR/logs/` (daily JSONL, 30-day retention, 10 GiB default quota).
+- Declared workspace: `$HOMELABDOCK_DATA_DIR/workspace/` (`inventory/*.yaml`, generated `AGENTS.md`, host/config and operations directories).
 - Client identity: `$HOMELABDOCK_DATA_DIR/identity.json` (atomic write, file mode `0600`).
 - Back up the complete Server data directory while the Server is stopped or with a SQLite-aware backup process. Do not copy only the main `.db` file while WAL is active.
 - Keep administrator, Cloudflare Access, and Client data-volume credentials out of Git.
 - A Client disconnection marks its connection state offline/unknown; it does not prove the host or its services are down.
 
-Infrastructure repository sync, age/SOPS secret management, and offline workspace restore are planned but not available in this build. Log collection sources and retention are currently fixed. Do not treat the SQLite inventory as a replacement for your independent configuration backups.
+Git initialization/synchronization, age/SOPS secret management, and offline workspace restore are planned but not available in this build. Log collection sources and retention are currently fixed. Keep an independent backup of the workspace; SQLite is not the source of truth for declared inventory.
 
 ## Development and checks
 
@@ -153,7 +155,7 @@ The integration test starts a real Server and Client and forwards bytes to a loc
 
 ## Known limitations
 
-- The current topology maps observed Client-to-Server management connections only. It has no declared host/service/connection editor, service topology, historical metric charts, or browser terminal.
+- The topology shows observed Client-to-Server management connections and declared host/service/connection relationships from YAML. Manual layout, graph filtering, runtime discovery, and service health status are not implemented. Host detail charts show recent CPU and memory samples only.
 - Service discovery, health checks, and periodic snapshots are not implemented. Disk metrics require an explicit mount root. Log collection supports configured files only; Docker stdout, PM2, systemd journal, live tail, and log export are not implemented.
 - The infrastructure Git workspace, automatic Git sync/conflict UI, age/SOPS workflows, secret scanning, and SSH workspace daemon are not implemented.
 - Browser sessions are in-memory and expire on Server restart. The initial administrator credential is supplied through the environment; use a secret manager or a permission-protected env file.

@@ -255,6 +255,63 @@ func TestConfiguredLogBatchUsesNodeCredentialAndIsQueryable(t *testing.T) {
 	<-done
 }
 
+func TestDeclaredInventoryAPIIsAuthenticatedAndValidatesBeforeWrite(t *testing.T) {
+	admin := strings.Repeat("c", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+	response, err := http.Get(origin.URL + "/api/inventory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("public inventory status = %d", response.StatusCode)
+	}
+	request, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/inventory/hosts.yaml", strings.NewReader("schema_version: 1\nhosts:\n  - id: nas-home\n    name: home-nas\n"))
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("valid inventory update status = %d", response.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodGet, origin.URL+"/api/inventory", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Inventory struct {
+			Hosts []struct {
+				Name string `json:"name"`
+			} `json:"hosts"`
+		} `json:"inventory"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || len(result.Inventory.Hosts) != 1 || result.Inventory.Hosts[0].Name != "home-nas" {
+		response.Body.Close()
+		t.Fatalf("inventory read after update: status=%d result=%+v err=%v", response.StatusCode, result, err)
+	}
+	response.Body.Close()
+	request, _ = http.NewRequest(http.MethodPut, origin.URL+"/api/inventory/hosts.yaml", strings.NewReader("schema_version: 1\nhosts:\n  - id: bad\\nname: alias\n"))
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid inventory update status = %d", response.StatusCode)
+	}
+}
+
 func TestLoginSetsHttpOnlySessionAndLogoutRevokesIt(t *testing.T) {
 	app, err := New(t.TempDir(), strings.Repeat("a", 40), false, nilLogger())
 	if err != nil {
