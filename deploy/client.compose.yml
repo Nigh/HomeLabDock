@@ -20,6 +20,7 @@ services:
       HOMELABDOCK_PM2_HOMES: ${HOMELABDOCK_PM2_HOMES:-}
       HOMELABDOCK_METRICS_INTERVAL: 30s
       HOMELABDOCK_LOG_FILES: ${HOMELABDOCK_LOG_FILES:-}
+      HOMELABDOCK_JOURNAL_LOGS: ${HOMELABDOCK_JOURNAL_LOGS:-false}
     volumes:
       - ./data:/data
       - /proc:/host/proc:ro

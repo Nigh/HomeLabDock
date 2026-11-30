@@ -37,6 +37,7 @@ const maxStreams = 32
 type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
 	SystemdDiscovery                                                             bool
+	JournalLogs                                                                  bool
 	PM2Homes                                                                     []string
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
@@ -46,18 +47,19 @@ type identity struct {
 	Token    string `json:"token"`
 }
 type Client struct {
-	cfg        Config
-	log        *slog.Logger
-	sem        chan struct{}
-	metrics    *metrics.Collector
-	queue      *metricQueue
-	logQueue   *logQueue
-	fileLogs   *fileCollector
-	dockerLogs *dockerLogCollector
-	docker     *discovery.Docker
-	systemd    *discovery.Systemd
-	pm2        *discovery.PM2
-	http       *http.Client
+	cfg         Config
+	log         *slog.Logger
+	sem         chan struct{}
+	metrics     *metrics.Collector
+	queue       *metricQueue
+	logQueue    *logQueue
+	fileLogs    *fileCollector
+	dockerLogs  *dockerLogCollector
+	journalLogs *journalLogCollector
+	docker      *discovery.Docker
+	systemd     *discovery.Systemd
+	pm2         *discovery.PM2
+	http        *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -92,7 +94,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -396,14 +398,14 @@ func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snaps
 }
 
 func (c *Client) collectLogs(ctx context.Context) {
-	if len(c.cfg.LogFiles) == 0 && c.cfg.DockerSocket == "" {
+	if len(c.cfg.LogFiles) == 0 && c.cfg.DockerSocket == "" && !c.cfg.JournalLogs {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		var records []logs.Record
-		fileReady, dockerReady := false, false
+		fileReady, dockerReady, journalReady := false, false, false
 		if len(c.cfg.LogFiles) > 0 {
 			fileRecords, err := c.fileLogs.Collect()
 			if err != nil {
@@ -421,6 +423,14 @@ func (c *Client) collectLogs(ctx context.Context) {
 			records = append(records, dockerRecords...)
 			dockerReady = c.dockerLogs.pending != nil
 		}
+		if c.cfg.JournalLogs {
+			journalRecords, err := c.journalLogs.Collect(ctx)
+			if err != nil {
+				c.log.Warn("read systemd journal failed", "error", err)
+			}
+			records = append(records, journalRecords...)
+			journalReady = c.journalLogs.pending != nil
+		}
 		if err := c.logQueue.Enqueue(records); err != nil {
 			c.log.Error("persist offline logs failed", "error", err)
 		} else {
@@ -432,6 +442,11 @@ func (c *Client) collectLogs(ctx context.Context) {
 			if dockerReady {
 				if err := c.dockerLogs.Commit(); err != nil {
 					c.log.Error("persist Docker log cursors failed", "error", err)
+				}
+			}
+			if journalReady {
+				if err := c.journalLogs.Commit(); err != nil {
+					c.log.Error("persist journal cursor failed", "error", err)
 				}
 			}
 			if err := c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
