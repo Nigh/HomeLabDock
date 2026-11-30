@@ -74,11 +74,11 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.CollectorError) > 256 {
 		return errors.New("discovery collector error is too long")
 	}
-	if len(s.Collectors) > 4 {
+	if len(s.Collectors) > 5 {
 		return errors.New("too many runtime collector statuses")
 	}
 	for runtime, status := range s.Collectors {
-		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp") || (status != "ok" && status != "error") {
+		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process") || (status != "ok" && status != "error") {
 			return errors.New("invalid runtime collector status")
 		}
 	}
@@ -120,7 +120,7 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "pm2" && service.Runtime != "systemd" || *service.RestartCount > 1<<63-1) {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp" && service.Runtime != "process") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "pm2" && service.Runtime != "systemd" || *service.RestartCount > 1<<63-1) {
 			return fmt.Errorf("invalid discovered service at index %d", i)
 		}
 		if service.StartedAt != nil && (service.Runtime != "pm2" || service.StartedAt.After(s.CollectedAt.Add(time.Minute))) {
@@ -128,6 +128,9 @@ func (s Snapshot) Validate(now time.Time) error {
 		}
 		if service.Runtime == "systemd" && (!validSystemdDetail(service.SubState) || !validSystemdDetail(service.UnitFileState)) {
 			return fmt.Errorf("invalid systemd metadata at index %d", i)
+		}
+		if service.Runtime == "process" && (!processSelector.MatchString(service.RuntimeID) || service.Name != service.RuntimeID || service.State != "running" && service.State != "exited") {
+			return fmt.Errorf("invalid process candidate at index %d", i)
 		}
 		if service.Runtime == "frp" {
 			if service.State != "configured" || service.FRP == nil || (service.FRP.Role != "client" && service.FRP.Role != "server") || len(service.FRP.ProxyType) > 32 || len(service.FRP.ServerAddress) > 256 || len(service.FRP.LocalAddress) > 256 || len(service.FRP.BindAddress) > 256 || service.FRP.ServerPort < 0 || service.FRP.ServerPort > 65535 || service.FRP.LocalPort < 0 || service.FRP.LocalPort > 65535 || service.FRP.RemotePort < 0 || service.FRP.RemotePort > 65535 || len(service.FRP.Domains) > 32 {

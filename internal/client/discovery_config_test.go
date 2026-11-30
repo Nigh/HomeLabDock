@@ -20,12 +20,13 @@ func TestNewAllowsConcurrentRuntimeCollectors(t *testing.T) {
 		DockerSocket:     "/var/run/docker.sock",
 		SystemdDiscovery: true,
 		PM2Homes:         []string{"/home/ops/.pm2"},
+		ProcessNames:     []string{"my-app"},
 		MetricsInterval:  30 * time.Second,
 	}, nil)
 	if err != nil {
 		t.Fatalf("New rejected independent collectors: %v", err)
 	}
-	if c.docker == nil || c.systemd == nil || c.pm2 == nil {
+	if c.docker == nil || c.systemd == nil || c.pm2 == nil || c.process == nil {
 		t.Fatal("not all configured collectors were initialized")
 	}
 	if len(c.sem) != 0 || cap(c.sem) != maxStreams {

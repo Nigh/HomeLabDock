@@ -35,6 +35,10 @@ Set `HOMELABDOCK_PM2_HOMES` to a comma-separated list of PM2 home directories on
 
 PM2 collection can run alongside systemd and Docker. The default Docker Client image does not include PM2 or mount host PM2 sockets, so use a native Client where possible. Docker and PM2 share the Client's bounded 128-sample upload limit. A failed collector reports an error while retaining successful observations from other configured collectors. If every configured collector fails, the Server retains the last successful snapshot and marks the latest attempt as failed. The PM2 collector only observes existing processes and never restarts, installs, or changes applications.
 
+## Optional standalone process candidates
+
+Set `HOMELABDOCK_PROCESS_NAMES=nginx,my-worker` to observe exact Linux `/proc/<pid>/comm` names. The Client scans the configured proc root (normally `/proc`; the Docker example mounts the host proc tree at `/host/proc`) and reports one stable candidate per selector, including an `exited` candidate when no matching PID is visible. For running names, it sums resident pages from `statm` into a memory sample. It does not read process command lines, environment, executable paths, or restart counts. Linux limits `comm` to 15 bytes; up to 32 unique safe ASCII selectors are accepted. A procfs access error fails this collector so an incomplete scan cannot be mistaken for absence. This is a lightweight evidence source, not a replacement for systemd or PM2 lifecycle metadata.
+
 ## Optional FRP configuration candidates
 
 Set `HOMELABDOCK_FRP_CONFIGS` to a comma-separated list of explicitly mounted FRP TOML, YAML, or JSON files. Mount only the files needed for discovery read-only; for example:

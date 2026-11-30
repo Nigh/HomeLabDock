@@ -41,6 +41,7 @@ type Config struct {
 	JournalLogs                                                                  bool
 	NetworkDiscovery                                                             bool
 	PM2Homes                                                                     []string
+	ProcessNames                                                                 []string
 	FRPConfigs                                                                   []string
 	LogFiles                                                                     []string
 	MetricsInterval                                                              time.Duration
@@ -66,6 +67,7 @@ type Client struct {
 	docker      *discovery.Docker
 	systemd     *discovery.Systemd
 	pm2         *discovery.PM2
+	process     *discovery.Process
 	frp         *discovery.FRP
 	network     *discovery.Network
 	http        *http.Client
@@ -127,8 +129,11 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
+	if err := discovery.ValidateProcessSelectors(cfg.ProcessNames); err != nil {
+		return nil, err
+	}
 	queueLimit := cfg.OfflineQueueMB << 20
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -352,7 +357,7 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
 		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
 		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
 			c.log.Warn("runtime discovery status upload failed", "error", err)
@@ -363,7 +368,7 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		collectedAt := time.Now().UTC()
-		results := make([]discoveryResult, 0, 5)
+		results := make([]discoveryResult, 0, 6)
 		if c.cfg.DockerSocket != "" {
 			snapshot, err := c.docker.Collect(ctx)
 			results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
@@ -375,6 +380,10 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 		if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery {
 			snapshot, err := c.systemd.Collect(ctx)
 			results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
+		}
+		if len(c.cfg.ProcessNames) != 0 {
+			snapshot, err := c.process.Collect(ctx)
+			results = append(results, discoveryResult{runtime: "process", snapshot: snapshot, err: err})
 		}
 		if len(c.cfg.FRPConfigs) != 0 {
 			snapshot, err := c.frp.Collect(ctx)

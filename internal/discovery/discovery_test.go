@@ -52,6 +52,50 @@ func TestSnapshotRejectsDuplicateAndOutOfRangeObservations(t *testing.T) {
 	}
 }
 
+func TestProcessDiscoveryAggregatesRSSAndKeepsAbsentSelectors(t *testing.T) {
+	root := t.TempDir()
+	for pid, statm := range map[string]string{"101": "100 2 0 0 0 0 0", "102": "200 3 0 0 0 0 0", "103": "50 4 0 0 0 0 0"} {
+		dir := filepath.Join(root, pid)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		name := "worker\n"
+		if pid == "103" {
+			name = "other\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "statm"), []byte(statm), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("DO_NOT_COLLECT"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := NewProcess(root, []string{"worker", "missing"}).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Services) != 2 || snapshot.Services[0].Runtime != "process" || snapshot.Services[0].State != "running" || snapshot.Services[0].ID != stableRuntimeID("process", "worker") || snapshot.Services[1].State != "exited" || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].ServiceID != snapshot.Services[0].ID || snapshot.ServiceMetrics[0].MemoryUsedBytes != 5*uint64(os.Getpagesize()) {
+		t.Fatalf("process snapshot = %+v", snapshot)
+	}
+	if err := snapshot.Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("valid process snapshot rejected: %v", err)
+	}
+}
+
+func TestProcessDiscoveryRejectsUnsafeOrUnboundedSelectors(t *testing.T) {
+	for _, selectors := range [][]string{{"worker;id"}, {"worker", "worker"}, make([]string, maxProcessSelectors+1)} {
+		if err := ValidateProcessSelectors(selectors); err == nil {
+			t.Fatalf("invalid selectors accepted: %q", selectors)
+		}
+	}
+	if _, err := NewProcess(t.TempDir(), []string{"worker"}).Collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNormalizeSystemdPreservesUnitIdentityAndState(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot, err := NormalizeSystemd([]byte("sshd.service loaded active running OpenSSH server\nbackup@daily.service loaded inactive dead Daily backup\nfailed.service loaded failed failed Failed service\n"), at)
