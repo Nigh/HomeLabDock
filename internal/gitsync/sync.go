@@ -46,6 +46,7 @@ var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 var privateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 var knownSecretPattern = regexp.MustCompile(`(?i)(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})`)
 var assignmentPattern = regexp.MustCompile(`(?im)\b[A-Z0-9_-]*(?:password|passwd|secret|token|api[_-]?(?:key|token))[A-Z0-9_-]*\b\s*[:=]\s*["']?([^\s"']{16,})`)
+var sopsCiphertextPattern = regexp.MustCompile(`ENC\[AES256_GCM,[^\]\r\n]+\]`)
 
 func New(cfg Config) (*Sync, error) {
 	if cfg.Workspace == "" || cfg.DataDir == "" {
@@ -337,7 +338,10 @@ func (s *Sync) scanStaged() error {
 			continue
 		}
 		text := string(data)
-		if privateKeyPattern.Match(data) || knownSecretPattern.Match(data) || hasSecretAssignment(text) {
+		if strings.HasSuffix(clean, ".sops.yaml") && strings.Contains(text, "sops:") {
+			text = sopsCiphertextPattern.ReplaceAllString(text, "<encrypted>")
+		}
+		if privateKeyPattern.MatchString(text) || knownSecretPattern.MatchString(text) || hasSecretAssignment(text) {
 			return fmt.Errorf("secret scanner blocked staged file %q; encrypt it with SOPS or remove the credential", clean)
 		}
 	}
@@ -347,6 +351,9 @@ func (s *Sync) scanStaged() error {
 func hasSecretAssignment(text string) bool {
 	for _, match := range assignmentPattern.FindAllStringSubmatch(text, -1) {
 		value := strings.ToLower(match[1])
+		if strings.HasPrefix(value, "enc[aes256_gcm,") {
+			continue
+		}
 		if value != "" && !strings.Contains(value, "replace") && !strings.Contains(value, "example") && !strings.Contains(value, "changeme") && !strings.Contains(value, "your-") {
 			return true
 		}

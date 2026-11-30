@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/secrets"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 	"github.com/gorilla/websocket"
 )
@@ -45,6 +46,8 @@ func main() {
 		sshConfig(os.Args[2:])
 	case "generate-token":
 		generateToken()
+	case "secrets":
+		manageSecrets(os.Args[2:])
 	case "help", "--help", "-h":
 		usage()
 	default:
@@ -54,7 +57,49 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                       generate a strong administrator token\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n                                               provision SOPS age encryption outside Git\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
+}
+
+func manageSecrets(args []string) {
+	if len(args) == 0 {
+		usage()
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("secrets", flag.ExitOnError)
+	dataDir := fs.String("data-dir", envOr("HOMELABDOCK_DATA_DIR", "/data"), "persistent HomeLabDock data directory")
+	workspace := fs.String("workspace", "", "infrastructure Git workspace; defaults to DATA_DIR/workspace")
+	importPath := fs.String("import", "", "existing age identity file to import")
+	_ = fs.Parse(args[1:])
+	if *workspace == "" {
+		*workspace = *dataDir + "/workspace"
+	}
+	var status secrets.Status
+	var err error
+	switch args[0] {
+	case "init":
+		status, err = secrets.Init(*dataDir, *workspace, *importPath)
+	case "status":
+		status, err = secrets.Inspect(*dataDir, *workspace)
+	default:
+		fmt.Fprintln(os.Stderr, "usage: labctl secrets init|status [options]")
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if !status.Configured {
+		fmt.Fprintln(os.Stdout, "SOPS age identity is not configured")
+		return
+	}
+	fmt.Fprintf(os.Stdout, "SOPS age identity ready. Public recipient: %s\nIdentity path: %s\nBack up the identity separately from Git.\n", status.Recipient, status.IdentityPath)
+}
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
 }
 func serverURL() string {
 	v := os.Getenv("HOMELABDOCK_SERVER")

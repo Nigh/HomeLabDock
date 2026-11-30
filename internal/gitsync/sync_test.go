@@ -99,6 +99,25 @@ func TestSyncStopsOnDivergenceAndSecret(t *testing.T) {
 	if err = manager.scanStaged(); err == nil {
 		t.Fatal("secret scanner accepted a common credential")
 	}
+	gitAt(t, workspace, "rm", "--cached", "secret.env")
+	enc := filepath.Join(workspace, "secrets", "prod.sops.yaml")
+	if err = os.MkdirAll(filepath.Dir(enc), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(enc, []byte("API_TOKEN: ENC[AES256_GCM,data:abc123,iv:def456,tag:ghi789,type:str]\nsops:\n  version: 3.9.4\n  mac: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, workspace, "add", "secrets/prod.sops.yaml")
+	if err = manager.scanStaged(); err != nil {
+		t.Fatalf("scanner rejected SOPS ciphertext: %v", err)
+	}
+	if err = os.WriteFile(enc, []byte("API_TOKEN: super-secret-token-value-12345\nsops:\n  version: 3.9.4\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, workspace, "add", "secrets/prod.sops.yaml")
+	if err = manager.scanStaged(); err == nil {
+		t.Fatal("scanner accepted plaintext inside a SOPS-named file")
+	}
 }
 
 func TestSyncImportsExistingRemoteIntoWorkspace(t *testing.T) {

@@ -20,7 +20,18 @@ The Server creates a normal Git working tree at `$HOMELABDOCK_DATA_DIR/workspace
 
 On startup and every five minutes the Server fetches, commits workspace edits, fast-forwards when the local branch is behind, and pushes when it is ahead. It never force-pushes. If histories diverge, it preserves both histories, stops synchronization, and reports the conflict for manual resolution. A failed push leaves the local commit in place for retry.
 
-The first sync imports an existing remote when generated starter files do not conflict with it. If a local file differs from a same-named remote file, sync stops and reports the path; move or reconcile both versions explicitly before retrying. Automatic commits stage the workspace and scan staged text for common credentials. SOPS files with encrypted contents can be committed, but SOPS/age encryption and key generation are not yet implemented by HomeLabDock. The scanner is heuristic, blocks files over 1 MiB for review, and cannot guarantee secret detection.
+The first sync imports an existing remote when generated starter files do not conflict with it. If a local file differs from a same-named remote file, sync stops and reports the path; move or reconcile both versions explicitly before retrying. Automatic commits stage the workspace and scan staged text for common credentials. Initialize a private age identity with `docker compose exec server labctl secrets init`. To restore one, put the independently backed-up identity in the data volume with permissions `0600` and run `docker compose exec server labctl secrets init --import /data/credentials/recovery-identity.txt`. Both commands fail rather than replacing an existing identity or `.sops.yaml`. The identity lives under `/data/credentials/age-identity.txt`; only its public recipient is written to `.sops.yaml`.
+
+Install the maintained SOPS CLI on the operator workstation. Copy the identity to a permission-restricted location on that workstation only when needed, then encrypt files matching the generated rule:
+
+```sh
+install -m 600 /secure-backup/age-identity.txt ~/.config/sops/age/keys.txt
+SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" sops --encrypt --in-place secrets/database.sops.yaml
+```
+
+SOPS encrypts the existing YAML in place; do not stage it before encryption. Verify the file contains `ENC[AES256_GCM,...]` values and metadata, then let the Server's pre-commit scanner inspect it. To decrypt, use `sops secrets/database.sops.yaml` interactively or redirect output to a secure destination with restrictive permissions. Avoid placing decrypted copies in the workspace. SOPS/age prevents repository disclosure from revealing ciphertext contents, but a compromised running Server with access to the identity can decrypt them.
+
+The scanner permits ciphertext-shaped values only in files ending `.sops.yaml` that also contain SOPS metadata; plaintext credentials in such files are still blocked. The scanner is heuristic, blocks files over 1 MiB for review, and cannot guarantee detection of arbitrary secrets. Review all changes before committing.
 
 ## Manual Git coordination
 
@@ -35,7 +46,7 @@ Do not run `git push --force`. Resolve conflicts with normal Git tools, preservi
 
 ## Offline maintenance and recovery
 
-The repository contains inventory, configuration, `AGENTS.md`, access metadata, operations knowledge, and daily compact last-known state snapshots. Current machine-readable status is generated under `runtime/status/` and ignored by Git. Clone or pull the repository on an operator workstation and use its documented direct/LAN/FRP SSH routes when the Server is down. HomeLabDock does not yet generate or manage age identities. Keep a separately backed up age identity if the repository uses SOPS.
+The repository contains inventory, configuration, `AGENTS.md`, access metadata, operations knowledge, and daily compact last-known state snapshots. Current machine-readable status is generated under `runtime/status/` and ignored by Git. Clone or pull the repository on an operator workstation and use its documented direct/LAN/FRP SSH routes when the Server is down. Restore SOPS decryption separately from Git using the independently backed-up age identity.
 
 Restoring this workspace from Git on a fresh Server is available by configuring the same remote and credentials, then running a sync. Conflicting generated local files stop import rather than being discarded. This restores declared files only: historical logs, metrics, SQLite users and node credentials, and other data under the Server data directory require a separate backup. There is no automatic failover controller; do not point Clients at multiple Servers without explicitly changing configuration.
 

@@ -34,6 +34,7 @@ USER 10001:10001
 
 FROM server-runtime AS server
 COPY --from=build --chown=10001:10001 /out/server /usr/local/bin/homelabdock-server
+COPY --from=build --chown=10001:10001 /out/labctl /usr/local/bin/labctl
 EXPOSE 8080
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/homelabdock-server"]
