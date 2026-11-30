@@ -363,7 +363,7 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 			defer wg.Done()
 			for i := range jobs {
 				item := payload.Checks[i]
-				results[i] = healthcheck.Run(ctx, item.ServiceID, c.cfg.Name, item.Check)
+				results[i] = healthcheck.Run(ctx, item.ServiceID, c.cfg.Name, item.Check, c.cfg.ProcRoot)
 			}
 		}()
 	}

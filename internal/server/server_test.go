@@ -1344,6 +1344,24 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 	if forgedResponse.StatusCode != http.StatusBadRequest {
 		t.Fatalf("cross-host health result status=%d", forgedResponse.StatusCode)
 	}
+	identityBytes, err = os.ReadFile(filepath.Join(clientData2, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(identityBytes, &identity); err != nil {
+		t.Fatal(err)
+	}
+	unknown, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/healthchecks/results", strings.NewReader(`{"results":[{"service_id":"web","probe_node":"health-node-2","state":"unknown","checked_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","duration_ms":0,"detail":"process scan unavailable"}]}`))
+	unknown.Header.Set("Authorization", "Bearer "+identity.Token)
+	unknown.Header.Set("Content-Type", "application/json")
+	unknownResponse, err := http.DefaultClient.Do(unknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownResponse.Body.Close()
+	if unknownResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("unknown health result status=%d", unknownResponse.StatusCode)
+	}
 }
 
 func TestOperationsFilesRequireAdminAndStayInAllowedDirectories(t *testing.T) {

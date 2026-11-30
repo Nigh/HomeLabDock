@@ -21,7 +21,7 @@
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type RuntimeSettings = { schema_version: number; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number };
   type SettingsStatus = RuntimeSettings & { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_branch: string; secrets_configured: boolean; secrets_status_unavailable?: boolean; pending_restart: boolean; pending_settings: RuntimeSettings; settings_source: string };
-  type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
+  type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');

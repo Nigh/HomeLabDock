@@ -25,6 +25,14 @@ export function dependencyLayers(nodes: string[], links: Array<[string, string]>
   return layers;
 }
 
+export function healthState(results: Array<{ state: string; checked_at: string }>, configured: boolean, now = Date.now()): string {
+  if (!results.length) return configured ? 'unknown' : '';
+  if (results.some((item) => now - Date.parse(item.checked_at) > 180_000)) return 'stale';
+  const states = new Set(results.map((item) => item.state));
+  if (states.size === 1) return states.values().next().value ?? 'unknown';
+  return 'degraded';
+}
+
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };

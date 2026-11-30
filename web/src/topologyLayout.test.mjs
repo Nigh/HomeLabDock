@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dependencyLayers, observedServiceLinks } from './topologyLayout.ts';
+import { dependencyLayers, healthState, observedServiceLinks } from './topologyLayout.ts';
+
+test('health rollup preserves unknown, stale, and mixed vantage states', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  assert.equal(healthState([], true, now), 'unknown');
+  assert.equal(healthState([], false, now), '');
+  assert.equal(healthState([{ state: 'unknown', checked_at: '2026-12-01T00:00:00Z' }], true, now), 'unknown');
+  assert.equal(healthState([
+    { state: 'healthy', checked_at: '2026-12-01T00:00:00Z' },
+    { state: 'down', checked_at: '2026-12-01T00:00:00Z' },
+  ], true, now), 'degraded');
+  assert.equal(healthState([{ state: 'down', checked_at: '2026-12-01T00:00:00Z' }], true, now), 'down');
+  assert.equal(healthState([{ state: 'healthy', checked_at: '2026-11-30T23:55:00Z' }], true, now), 'stale');
+});
 
 test('dependency layers place upstream nodes before their dependants', () => {
   const layers = dependencyLayers(['app', 'database', 'proxy', 'unrelated'], [['database', 'app'], ['app', 'proxy']]);

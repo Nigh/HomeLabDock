@@ -5,8 +5,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 )
 
@@ -19,7 +24,7 @@ type Result struct {
 	Detail    string    `json:"detail,omitempty"`
 }
 
-func Run(ctx context.Context, serviceID, node string, check inventory.HealthCheck) Result {
+func Run(ctx context.Context, serviceID, node string, check inventory.HealthCheck, procRoot string) Result {
 	started := time.Now()
 	result := Result{ServiceID: serviceID, ProbeNode: node, CheckedAt: started.UTC(), State: "down"}
 	timeout := time.Duration(check.Timeout) * time.Second
@@ -51,6 +56,24 @@ func Run(ctx context.Context, serviceID, node string, check inventory.HealthChec
 				}
 			}
 		}
+	case "process":
+		var present bool
+		if err = discovery.ValidateProcessSelectors([]string{check.Target}); err != nil {
+			result.State = "unknown"
+			result.Detail = "invalid process selector"
+		} else {
+			present, err = processPresent(probeCtx, procRoot, check.Target)
+			if err != nil {
+				result.State = "unknown"
+				result.Detail = "process scan failed"
+			}
+		}
+		if err == nil && !present {
+			result.Detail = "process not running"
+			err = errors.New("process not running")
+		} else if err != nil && result.Detail == "" {
+			result.Detail = "process scan failed"
+		}
 	default:
 		err = errors.New("unsupported health check")
 	}
@@ -65,4 +88,36 @@ func Run(ctx context.Context, serviceID, node string, check inventory.HealthChec
 		}
 	}
 	return result
+}
+
+func processPresent(ctx context.Context, procRoot, name string) (bool, error) {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return false, err
+	}
+	if len(entries) > 65536 {
+		return false, errors.New("procfs PID scan exceeds 65536 entries")
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if _, err := strconv.ParseUint(entry.Name(), 10, 32); err != nil {
+			continue
+		}
+		comm, err := os.ReadFile(filepath.Join(procRoot, entry.Name(), "comm"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSuffix(string(comm), "\n") == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }

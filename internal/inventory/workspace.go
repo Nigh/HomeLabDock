@@ -114,6 +114,7 @@ type Workspace struct {
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var safeProcessName = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,15}$`)
 
 var defaults = map[string]string{
 	"hosts.yaml":       "schema_version: 1\nhosts: []\n",
@@ -403,6 +404,10 @@ func validate(inv Inventory) error {
 				}
 				if !valid {
 					return fmt.Errorf("service %q has invalid HTTP health check target", service.ID)
+				}
+			} else if check.Type == "process" {
+				if !safeProcessName.MatchString(check.Target) {
+					return fmt.Errorf("service %q has invalid process health check target", service.ID)
 				}
 			} else {
 				return fmt.Errorf("service %q has unsupported health check type", service.ID)

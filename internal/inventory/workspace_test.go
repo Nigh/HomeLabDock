@@ -99,6 +99,26 @@ func TestHealthCheckCanProbeFromAnotherManagedHostOrExternalService(t *testing.T
 	}
 }
 
+func TestProcessHealthCheckUsesExactSafeSelector(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: app\n    name: app\n")); err != nil {
+		t.Fatal(err)
+	}
+	valid := "schema_version: 1\nservices:\n  - id: worker\n    name: Worker\n    host_id: app\n    type: process\n    health_check:\n      type: process\n      target: queue-worker\n"
+	if err = w.Update("services.yaml", []byte(valid)); err != nil {
+		t.Fatalf("valid process health check rejected: %v", err)
+	}
+	for _, name := range []string{"worker;id", "a-name-that-is-too-long"} {
+		invalid := strings.Replace(valid, "queue-worker", name, 1)
+		if err = w.Update("services.yaml", []byte(invalid)); err == nil {
+			t.Fatalf("invalid process selector %q was accepted", name)
+		}
+	}
+}
+
 func TestReadDirectoryInspectsAWorkspaceWithoutWritingToIt(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(root)

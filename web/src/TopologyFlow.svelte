@@ -4,7 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-  import { dependencyLayers, observedServiceLinks } from './topologyLayout';
+  import { dependencyLayers, healthState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
@@ -12,7 +12,7 @@
   type Connection = { id: string; source: string; destination: string; type: string; protocol?: string; source_port?: number; destination_port?: number; description?: string };
   type RuntimeCandidate = { id: string; name: string; runtime: string; runtime_id: string; state: string; description?: string; sub_state?: string; unit_file_state?: string; restart_count?: number; started_at?: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
   type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[]; connections?: Array<{ protocol: string; remote_address?: string; remote_port?: number; state: string; count: number }>; network_truncated?: boolean };
-  type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string };
+  type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string };
   type Management = { source: string; destination: string; state: string; last_observation: string };
   type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observedAt?: string };
   type GraphNode = Node<GraphData>;
@@ -257,10 +257,7 @@
     const probeIDs = service.health_check?.probe_host_ids ?? (service.health_check?.probe_host_id ? [service.health_check.probe_host_id] : service.host_id ? [service.host_id] : []);
     const probeNames = probeIDs.map((id) => hosts.find((host) => host.id === id)?.name).filter((name): name is string => !!name);
     const results = checks.filter((item) => item.service_id === service.id && probeNames.includes(item.probe_node));
-    if (!results.length) return service.health_check ? 'unknown' : '';
-    if (results.some((item) => Date.now() - new Date(item.checked_at).getTime() > 180_000)) return 'stale';
-    if (results.some((item) => item.state === 'down')) return 'down';
-    return 'healthy';
+    return healthState(results, !!service.health_check);
   }
 
   function toggleHost(id: string) {

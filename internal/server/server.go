@@ -345,7 +345,7 @@ func (s *Server) ingestHealthChecks(w http.ResponseWriter, r *http.Request) {
 	for _, result := range input.Results {
 		_, ok := checks[result.ServiceID]
 		age := now.Sub(result.CheckedAt)
-		if !ok || seen[result.ServiceID] || (result.State != "healthy" && result.State != "down") || result.ProbeNode != node.Name || result.CheckedAt.IsZero() || age < -time.Minute || age > 5*time.Minute || result.Duration < 0 || result.Duration > 10000 || len(result.Detail) > 128 {
+		if !ok || seen[result.ServiceID] || (result.State != "healthy" && result.State != "down" && result.State != "unknown") || result.ProbeNode != node.Name || result.CheckedAt.IsZero() || age < -time.Minute || age > 5*time.Minute || result.Duration < 0 || result.Duration > 10000 || len(result.Detail) > 128 {
 			http.Error(w, "health check result rejected", http.StatusBadRequest)
 			return
 		}
