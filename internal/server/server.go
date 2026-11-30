@@ -46,6 +46,7 @@ type Server struct {
 	statusCancel         context.CancelFunc
 	logMaintenanceDone   chan struct{}
 	logMaintenanceCancel context.CancelFunc
+	logMaintenanceEvery  time.Duration
 	gitSync              *gitsync.Sync
 	gitRunning           atomic.Bool
 	gitCtx               context.Context
@@ -84,6 +85,10 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	logMaintenanceEvery, err := durationSetting("HOMELABDOCK_LOG_MAINTENANCE_INTERVAL", time.Hour, time.Minute, 24*time.Hour)
+	if err != nil {
+		return nil, err
+	}
 	store, err := storage.OpenWithRetention(dbPath, logQuota, logRetention, metricRetention)
 	if err != nil {
 		return nil, err
@@ -102,7 +107,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}}, nil
+	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -138,6 +143,17 @@ func retentionDays(name string, defaultDays int) (time.Duration, error) {
 		days = parsed
 	}
 	return time.Duration(days) * 24 * time.Hour, nil
+}
+
+func durationSetting(name string, fallback, minimum, maximum time.Duration) (time.Duration, error) {
+	if configured := os.Getenv(name); configured != "" {
+		parsed, err := time.ParseDuration(configured)
+		if err != nil || parsed < minimum || parsed > maximum {
+			return 0, fmt.Errorf("%s must be a duration between %s and %s", name, minimum, maximum)
+		}
+		return parsed, nil
+	}
+	return fallback, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -297,7 +313,7 @@ func (s *Server) StartLogMaintenance(ctx context.Context) {
 	s.logMaintenanceDone = done
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(time.Hour)
+		ticker := time.NewTicker(s.logMaintenanceEvery)
 		defer ticker.Stop()
 		for {
 			if err := s.hub.MaintainLogs(); err != nil && background.Err() == nil {

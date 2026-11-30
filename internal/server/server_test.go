@@ -42,6 +42,26 @@ func TestRetentionDaysDefaultsAndRejectsOutOfRangeValues(t *testing.T) {
 	}
 }
 
+func TestLogMaintenanceIntervalConfiguration(t *testing.T) {
+	const name = "HOMELABDOCK_LOG_MAINTENANCE_INTERVAL"
+	t.Setenv(name, "")
+	got, err := durationSetting(name, time.Hour, time.Minute, 24*time.Hour)
+	if err != nil || got != time.Hour {
+		t.Fatalf("default maintenance interval = %s err=%v", got, err)
+	}
+	t.Setenv(name, "15m")
+	got, err = durationSetting(name, time.Hour, time.Minute, 24*time.Hour)
+	if err != nil || got != 15*time.Minute {
+		t.Fatalf("configured maintenance interval = %s err=%v", got, err)
+	}
+	for _, invalid := range []string{"bad", "30s", "25h"} {
+		t.Setenv(name, invalid)
+		if _, err = durationSetting(name, time.Hour, time.Minute, 24*time.Hour); err == nil {
+			t.Fatalf("invalid maintenance interval %q was accepted", invalid)
+		}
+	}
+}
+
 func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	admin := strings.Repeat("a", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())
