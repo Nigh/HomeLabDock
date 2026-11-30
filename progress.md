@@ -8,6 +8,7 @@
 - Secure initial admin secret supplied by environment; HTTP-only browser session.
 - One-time per-host token, 30-minute expiry, hashed verifiers, persistent Client credential, revoke operation.
 - Outbound WSS Client, protocol negotiation, yamux streams, bounded stream counts, reconnect backoff.
+- Client telemetry collectors start independently of WSS and use authenticated HTTP(S) endpoints, so enrolled nodes continue observations when a proxy allows HTTP but blocks persistent WebSockets; host metrics and logs remain queued through HTTP outages, while discovery and health checks refresh on their next cycle. A test verifies metrics and discovery continue when every WebSocket attempt fails.
 - Client concurrent SSH stream limit is configurable per node from 1 to 256 (32 default), with bounded admission and configuration validation; Server admission allows the same maximum.
 - Client reconnect minimum and maximum delays are configurable (1s and 30s defaults, bounded to 1s–5m); exponential backoff retains up to 25% jitter.
 - Client yamux keepalive interval is configurable (30s default, bounded to 5s–2m).

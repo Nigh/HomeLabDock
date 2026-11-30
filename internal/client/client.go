@@ -57,6 +57,8 @@ type identity struct {
 type Client struct {
 	cfg         Config
 	log         *slog.Logger
+	tokenMu     sync.RWMutex
+	token       string
 	sem         chan struct{}
 	metrics     *metrics.Collector
 	queue       *metricQueue
@@ -133,10 +135,37 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 		return nil, err
 	}
 	queueLimit := cfg.OfflineQueueMB << 20
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, token: cfg.Token, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: discovery.NewPM2(cfg.PM2Homes), process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+}
+
+func (c *Client) authToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.token
+}
+
+func (c *Client) setAuthToken(token string) {
+	c.tokenMu.Lock()
+	c.token = token
+	c.tokenMu.Unlock()
 }
 
 func (c *Client) Run(ctx context.Context) error {
+	var telemetry sync.WaitGroup
+	telemetry.Add(3)
+	go func() { defer telemetry.Done(); c.collectMetrics(ctx) }()
+	go func() { defer telemetry.Done(); c.collectLogs(ctx) }()
+	go func() {
+		defer telemetry.Done()
+		if c.waitForHTTPAuthorization(ctx) {
+			var authorized sync.WaitGroup
+			authorized.Add(2)
+			go func() { defer authorized.Done(); c.collectDiscoveries(ctx) }()
+			go func() { defer authorized.Done(); c.collectHealthChecks(ctx) }()
+			authorized.Wait()
+		}
+	}()
+	defer telemetry.Wait()
 	delay := c.cfg.ReconnectMin
 	for {
 		if ctx.Err() != nil {
@@ -161,6 +190,36 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
+func (c *Client) waitForHTTPAuthorization(ctx context.Context) bool {
+	base, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return false
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/api/node/healthchecks"
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+c.authToken())
+			setAccessHeaders(req)
+			resp, requestErr := c.http.Do(req)
+			if requestErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return true
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
 func (c *Client) connect(ctx context.Context) error {
 	u, _ := url.Parse(c.cfg.ServerURL)
 	if u.Scheme == "https" {
@@ -170,7 +229,7 @@ func (c *Client) connect(ctx context.Context) error {
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/node/connect"
 	h := http.Header{}
-	h.Set("Authorization", "Bearer "+c.cfg.Token)
+	h.Set("Authorization", "Bearer "+c.authToken())
 	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
 		h.Set("CF-Access-Client-Id", id)
 	}
@@ -222,20 +281,10 @@ func (c *Client) connect(ctx context.Context) error {
 		if err = saveIdentity(c.cfg.DataDir, identity{NodeName: c.cfg.Name, Token: welcome.Token}); err != nil {
 			return fmt.Errorf("persist node credential: %w", err)
 		}
-		c.cfg.Token = welcome.Token
+		c.setAuthToken(welcome.Token)
 	}
 	_ = control.SetDeadline(time.Time{})
 	c.log.Info("connected", "node", c.cfg.Name, "node_id", welcome.NodeID)
-	metricsCtx, stopMetrics := context.WithCancel(ctx)
-	metricsDone := make(chan struct{})
-	go func() { defer close(metricsDone); c.collectMetrics(metricsCtx) }()
-	logsDone := make(chan struct{})
-	go func() { defer close(logsDone); c.collectLogs(metricsCtx) }()
-	discoveryDone := make(chan struct{})
-	go func() { defer close(discoveryDone); c.collectDiscoveries(metricsCtx) }()
-	healthDone := make(chan struct{})
-	go func() { defer close(healthDone); c.collectHealthChecks(metricsCtx) }()
-	defer func() { stopMetrics(); <-metricsDone; <-logsDone; <-discoveryDone; <-healthDone }()
 	var wg sync.WaitGroup
 	for {
 		stream, err := mux.AcceptStream()
@@ -287,7 +336,8 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
+	setAccessHeaders(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -342,8 +392,9 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 		if reqErr != nil {
 			return reqErr
 		}
-		post.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+		post.Header.Set("Authorization", "Bearer "+c.authToken())
 		post.Header.Set("Content-Type", "application/json")
+		setAccessHeaders(post)
 		response, postErr := c.http.Do(post)
 		if postErr != nil {
 			return postErr
@@ -356,13 +407,30 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 	return nil
 }
 
+func setAccessHeaders(req *http.Request) {
+	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
+		req.Header.Set("CF-Access-Client-Id", id)
+	}
+	if secret := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_SECRET"); secret != "" {
+		req.Header.Set("CF-Access-Client-Secret", secret)
+	}
+}
+
 func (c *Client) collectDiscoveries(ctx context.Context) {
 	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
-		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
-		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
-			c.log.Warn("runtime discovery status upload failed", "error", err)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
+			if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
+				c.log.Warn("runtime discovery status upload failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 		}
-		return
 	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -500,7 +568,7 @@ func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snaps
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
 	req.Header.Set("Content-Type", "application/json")
 	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
 		req.Header.Set("CF-Access-Client-Id", id)
@@ -629,7 +697,7 @@ func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) err
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
 	req.Header.Set("Content-Type", "application/json")
 	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
 		req.Header.Set("CF-Access-Client-Id", id)

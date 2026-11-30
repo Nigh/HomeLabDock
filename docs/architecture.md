@@ -22,6 +22,8 @@ sequenceDiagram
 
 Node traffic uses a separate WebSocket from operator streams. Each SSH session is a yamux stream with independent flow control. After the Client reads the configured-port preamble, both ends wrap the stream in a bounded data-frame adapter that carries directional EOF markers; this preserves TCP half-close semantics even though yamux streams only expose full close. The operator WebSocket adapter has its own data/half-close framing so `labctl dial` can preserve the same semantics at the workstation boundary.
 
+After startup, telemetry collectors run independently of the WebSocket control connection and use the authenticated HTTP endpoints over the configured HTTP(S) origin. This allows an already enrolled Client to keep sending telemetry when a proxy or network path supports HTTP but not persistent WebSockets. Host metrics and logs remain in bounded local queues across HTTP outages; discovery and health checks are refreshed on their next collection cycle rather than replayed. SSH streams still require the WebSocket and end when it disconnects.
+
 ## Boundaries
 
 - The Client chooses its SSH target from local configuration; a Server dial request only selects a port, and the Client rejects a port different from that fixed target.

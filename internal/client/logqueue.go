@@ -216,7 +216,7 @@ func (c *Client) uploadLogs(ctx context.Context, records []logs.Record) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
 	req.Header.Set("Content-Type", "application/json")
 	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
 		req.Header.Set("CF-Access-Client-Id", id)
