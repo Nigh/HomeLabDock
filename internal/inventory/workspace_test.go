@@ -119,6 +119,29 @@ func TestProcessHealthCheckUsesExactSafeSelector(t *testing.T) {
 	}
 }
 
+func TestDockerHealthCheckRequiresLocalComposeService(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: app\n    name: app\n  - id: probe\n    name: probe\n")); err != nil {
+		t.Fatal(err)
+	}
+	valid := "schema_version: 1\nservices:\n  - id: api\n    name: API\n    host_id: app\n    runtime: docker-compose\n    health_check:\n      type: docker\n      target: compose:site/api\n"
+	if err = w.Update("services.yaml", []byte(valid)); err != nil {
+		t.Fatalf("valid Compose health check rejected: %v", err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(valid, "compose:site/api", "compose:site;id/api", 1),
+		strings.Replace(valid, "host_id: app", "external: true", 1),
+		strings.Replace(valid, "      target: compose:site/api", "      target: compose:site/api\n      probe_host_id: probe", 1),
+	} {
+		if err = w.Update("services.yaml", []byte(invalid)); err == nil {
+			t.Fatalf("invalid Docker health check accepted:\n%s", invalid)
+		}
+	}
+}
+
 func TestReadDirectoryInspectsAWorkspaceWithoutWritingToIt(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(root)

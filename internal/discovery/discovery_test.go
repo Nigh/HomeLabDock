@@ -395,6 +395,79 @@ func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *
 	}
 }
 
+func TestDockerComposeHealthUsesEngineHealthAndDistinguishesUnknown(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, state, present, replicas, missingHealth := "healthy", "running", true, false, false
+	healthByID := map[string]string{}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.41/containers/json":
+			if r.URL.Query().Get("all") != "1" || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=site") || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.service=web") {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			if present {
+				containers := []containerSummary{{ID: "abc123", State: state}}
+				if replicas {
+					containers = append(containers, containerSummary{ID: "abc456", State: state})
+				}
+				_ = json.NewEncoder(w).Encode(containers)
+			} else {
+				_, _ = io.WriteString(w, "[]")
+			}
+		case "/v1.41/containers/abc123/json", "/v1.41/containers/abc456/json":
+			if missingHealth {
+				_, _ = io.WriteString(w, `{"State":{}}`)
+				return
+			}
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.41/containers/"), "/json")
+			status := healthByID[id]
+			if status == "" {
+				status = health
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"State": map[string]any{"Health": map[string]string{"Status": status}}})
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Shutdown(context.Background())
+	docker := NewDocker(socket)
+	for _, test := range []struct {
+		name          string
+		present       bool
+		state         string
+		health        string
+		healthByID    map[string]string
+		replicas      bool
+		missingHealth bool
+		want          string
+	}{
+		{name: "healthy", present: true, state: "running", health: "healthy", want: "healthy"},
+		{name: "unhealthy", present: true, state: "running", health: "unhealthy", want: "down"},
+		{name: "replica unhealthy", present: true, state: "running", replicas: true, healthByID: map[string]string{"abc123": "healthy", "abc456": "unhealthy"}, want: "down"},
+		{name: "starting", present: true, state: "running", health: "starting", want: "unknown"},
+		{name: "missing health metadata", present: true, state: "running", missingHealth: true, want: "unknown"},
+		{name: "stopped", present: true, state: "exited", health: "", want: "down"},
+		{name: "missing", present: false, want: "down"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			present, state, health, replicas, missingHealth, healthByID = test.present, test.state, test.health, test.replicas, test.missingHealth, test.healthByID
+			got, err := docker.ComposeHealth(context.Background(), "site", "web")
+			if err != nil || got != test.want {
+				t.Fatalf("ComposeHealth() = %q, %v; want %q", got, err, test.want)
+			}
+		})
+	}
+	if got, err := docker.ComposeHealth(context.Background(), "site;id", "web"); err == nil || got != "unknown" {
+		t.Fatalf("unsafe selector result = %q, %v", got, err)
+	}
+}
+
 func TestDockerMetricSampleBatchRotatesPastTheCap(t *testing.T) {
 	containers := make([]containerSummary, maxDockerMetricSamples+1)
 	for i := range containers {

@@ -24,7 +24,7 @@ type Result struct {
 	Detail    string    `json:"detail,omitempty"`
 }
 
-func Run(ctx context.Context, serviceID, node string, check inventory.HealthCheck, procRoot string) Result {
+func Run(ctx context.Context, serviceID, node string, check inventory.HealthCheck, procRoot, dockerSocket string) Result {
 	started := time.Now()
 	result := Result{ServiceID: serviceID, ProbeNode: node, CheckedAt: started.UTC(), State: "down"}
 	timeout := time.Duration(check.Timeout) * time.Second
@@ -73,6 +73,24 @@ func Run(ctx context.Context, serviceID, node string, check inventory.HealthChec
 			err = errors.New("process not running")
 		} else if err != nil && result.Detail == "" {
 			result.Detail = "process scan failed"
+		}
+	case "docker":
+		selector := strings.TrimPrefix(check.Target, "compose:")
+		project, service, valid := strings.Cut(selector, "/")
+		if !strings.HasPrefix(check.Target, "compose:") || !valid || strings.Contains(service, "/") {
+			result.State = "unknown"
+			result.Detail = "invalid Docker selector"
+			err = errors.New("invalid Docker selector")
+		} else {
+			state, healthErr := discovery.NewDocker(dockerSocket).ComposeHealth(probeCtx, project, service)
+			if healthErr != nil || state == "unknown" {
+				result.State = "unknown"
+				result.Detail = "Docker health unavailable"
+				err = errors.New("Docker health unavailable")
+			} else if state == "down" {
+				result.Detail = "Docker health check failed"
+				err = errors.New("Docker health check failed")
+			}
 		}
 	default:
 		err = errors.New("unsupported health check")

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +30,20 @@ type Docker struct {
 
 func NewDocker(socket string) *Docker { return &Docker{socket: socket} }
 
+func (d *Docker) apiClient() (*http.Client, func(), error) {
+	if d.socket == "" {
+		return nil, nil, fmt.Errorf("Docker discovery is disabled")
+	}
+	path, err := filepath.Abs(d.socket)
+	if err != nil {
+		return nil, nil, err
+	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", path)
+	}}
+	return &http.Client{Transport: transport, Timeout: 8 * time.Second}, transport.CloseIdleConnections, nil
+}
+
 type containerSummary struct {
 	ID     string            `json:"Id"`
 	Names  []string          `json:"Names"`
@@ -42,18 +57,11 @@ type containerSummary struct {
 }
 
 func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
-	if d.socket == "" {
-		return Snapshot{}, fmt.Errorf("Docker discovery is disabled")
-	}
-	path, err := filepath.Abs(d.socket)
+	client, closeClient, err := d.apiClient()
 	if err != nil {
 		return Snapshot{}, err
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", path)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	defer closeClient()
 	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/json"}
 	q := u.Query()
 	q.Set("all", "1")
@@ -92,6 +100,106 @@ func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 	snapshot.ServiceMetrics = metrics
 	snapshot.MetricsTruncated = truncated
 	return snapshot, metricErr
+}
+
+// ComposeHealth returns the aggregate Docker health state for one Compose project/service pair.
+func (d *Docker) ComposeHealth(ctx context.Context, project, service string) (string, error) {
+	if !dockerLabelValue.MatchString(project) || !dockerLabelValue.MatchString(service) {
+		return "unknown", fmt.Errorf("invalid Docker Compose health selector")
+	}
+	client, closeClient, err := d.apiClient()
+	if err != nil {
+		return "unknown", err
+	}
+	defer closeClient()
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/json"}
+	filters, _ := json.Marshal(map[string][]string{"label": {
+		"com.docker.compose.project=" + project,
+		"com.docker.compose.service=" + service,
+	}})
+	query := u.Query()
+	query.Set("all", "1")
+	query.Set("filters", string(filters))
+	u.RawQuery = query.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "unknown", err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "unknown", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return "unknown", fmt.Errorf("Docker Engine returned %s", response.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20+1))
+	if err != nil || len(data) > 4<<20 {
+		return "unknown", fmt.Errorf("Docker container list unavailable")
+	}
+	var containers []containerSummary
+	if err = json.Unmarshal(data, &containers); err != nil || len(containers) > 2048 {
+		return "unknown", fmt.Errorf("Docker container list unavailable")
+	}
+	if len(containers) == 0 {
+		return "down", nil
+	}
+	unknown := false
+	for _, container := range containers {
+		if container.State != "running" {
+			return "down", nil
+		}
+		state, checkErr := readDockerHealth(ctx, client, container.ID)
+		if checkErr != nil {
+			unknown = true
+			continue
+		}
+		switch state {
+		case "healthy":
+		case "unhealthy":
+			return "down", nil
+		default:
+			unknown = true
+		}
+	}
+	if unknown {
+		return "unknown", nil
+	}
+	return "healthy", nil
+}
+
+var dockerLabelValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+func readDockerHealth(ctx context.Context, client *http.Client, id string) (string, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/" + url.PathEscape(id) + "/json"}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return "", fmt.Errorf("Docker Engine returned %s", response.Status)
+	}
+	var inspection struct {
+		State struct {
+			Health *struct {
+				Status string `json:"Status"`
+			} `json:"Health"`
+		} `json:"State"`
+	}
+	if err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&inspection); err != nil {
+		return "", err
+	}
+	if inspection.State.Health == nil {
+		return "", nil
+	}
+	return inspection.State.Health.Status, nil
 }
 
 type dockerStats struct {

@@ -115,6 +115,7 @@ type Workspace struct {
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var safeProcessName = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,15}$`)
+var safeDockerComposeTarget = regexp.MustCompile(`^compose:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 var defaults = map[string]string{
 	"hosts.yaml":       "schema_version: 1\nhosts: []\n",
@@ -408,6 +409,15 @@ func validate(inv Inventory) error {
 			} else if check.Type == "process" {
 				if !safeProcessName.MatchString(check.Target) {
 					return fmt.Errorf("service %q has invalid process health check target", service.ID)
+				}
+			} else if check.Type == "docker" {
+				if service.External || !safeDockerComposeTarget.MatchString(check.Target) {
+					return fmt.Errorf("service %q has invalid Docker health check target", service.ID)
+				}
+				for _, probeHostID := range probeHostIDs {
+					if probeHostID != service.HostID {
+						return fmt.Errorf("service %q Docker health check must run on its host", service.ID)
+					}
 				}
 			} else {
 				return fmt.Errorf("service %q has unsupported health check type", service.ID)
