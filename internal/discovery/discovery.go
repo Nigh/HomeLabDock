@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -26,10 +27,12 @@ type Service struct {
 }
 
 type Snapshot struct {
-	CollectedAt     time.Time `json:"collected_at"`
-	CollectorStatus string    `json:"collector_status,omitempty"`
-	CollectorError  string    `json:"collector_error,omitempty"`
-	Services        []Service `json:"services"`
+	CollectedAt      time.Time           `json:"collected_at"`
+	CollectorStatus  string              `json:"collector_status,omitempty"`
+	CollectorError   string              `json:"collector_error,omitempty"`
+	Services         []Service           `json:"services"`
+	Connections      []NetworkConnection `json:"connections,omitempty"`
+	NetworkTruncated bool                `json:"network_truncated,omitempty"`
 }
 
 var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
@@ -57,8 +60,31 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.Services) > 2048 {
 		return errors.New("discovery snapshot exceeds 2048 services")
 	}
-	if (s.CollectorStatus == "error" || s.CollectorStatus == "disabled") && len(s.Services) != 0 {
-		return errors.New("failed discovery snapshots cannot contain service observations")
+	if (s.CollectorStatus == "error" || s.CollectorStatus == "disabled") && (len(s.Services) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
+		return errors.New("failed discovery snapshots cannot contain observations")
+	}
+	if len(s.Connections) > maxNetRecords {
+		return errors.New("discovery snapshot exceeds 512 network connection groups")
+	}
+	seenConnections := make(map[string]bool, len(s.Connections))
+	for i, connection := range s.Connections {
+		if !safeIdentity.MatchString(connection.ID) || seenConnections[connection.ID] || (connection.Protocol != "tcp" && connection.Protocol != "udp") || net.ParseIP(connection.LocalAddress) == nil || len(connection.LocalAddress) > 64 || len(connection.RemoteAddress) > 64 || connection.LocalPort < 1 || connection.LocalPort > 65535 || connection.RemotePort < 0 || connection.RemotePort > 65535 || connection.Count < 1 || connection.Count > 4*maxProcNetRows {
+			return fmt.Errorf("invalid network connection at index %d", i)
+		}
+		seenConnections[connection.ID] = true
+		if connection.Protocol == "tcp" && !isTCPState(connection.State) {
+			return fmt.Errorf("invalid TCP state at index %d", i)
+		}
+		if connection.Protocol == "udp" && connection.State != "bound" && connection.State != "connected" {
+			return fmt.Errorf("invalid UDP state at index %d", i)
+		}
+		if connection.State == "listen" || connection.State == "bound" {
+			if connection.RemoteAddress != "" || connection.RemotePort != 0 {
+				return fmt.Errorf("bound network endpoint at index %d has a remote address", i)
+			}
+		} else if net.ParseIP(connection.RemoteAddress) == nil || connection.RemotePort < 1 {
+			return fmt.Errorf("connected network endpoint at index %d has no remote address", i)
+		}
 	}
 	seen := make(map[string]bool, len(s.Services))
 	for i, service := range s.Services {
@@ -99,4 +125,13 @@ func (s Snapshot) Validate(now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func isTCPState(state string) bool {
+	switch state {
+	case "established", "syn_sent", "syn_received", "fin_wait_1", "fin_wait_2", "time_wait", "close_wait", "last_ack", "listen", "closing":
+		return true
+	default:
+		return false
+	}
 }

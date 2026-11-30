@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/storage"
@@ -32,6 +33,14 @@ type statusBundle struct {
 	HealthChecks          []storage.ObservedHealth    `json:"health_checks"`
 	DeclaredConnections   []inventory.Connection      `json:"declared_connections"`
 	ManagementConnections []map[string]any            `json:"management_connections"`
+}
+
+type observedNetworkStatus struct {
+	NodeID           string                        `json:"node_id"`
+	Host             string                        `json:"host"`
+	CollectedAt      time.Time                     `json:"collected_at"`
+	Connections      []discovery.NetworkConnection `json:"connections"`
+	NetworkTruncated bool                          `json:"network_truncated,omitempty"`
 }
 
 func (s *Server) StartStatusExport(ctx context.Context) {
@@ -78,11 +87,12 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 		HealthChecks  []storage.ObservedHealth    `json:"health_checks"`
 	}{1, bundle.AsOf, bundle.DeclaredServices, bundle.ObservedServices, bundle.HealthChecks}
 	connections := struct {
-		SchemaVersion int                    `json:"schema_version"`
-		AsOf          time.Time              `json:"as_of"`
-		Declared      []inventory.Connection `json:"declared"`
-		Management    []map[string]any       `json:"management"`
-	}{1, bundle.AsOf, bundle.DeclaredConnections, bundle.ManagementConnections}
+		SchemaVersion int                     `json:"schema_version"`
+		AsOf          time.Time               `json:"as_of"`
+		Declared      []inventory.Connection  `json:"declared"`
+		Management    []map[string]any        `json:"management"`
+		Observed      []observedNetworkStatus `json:"observed_sockets,omitempty"`
+	}{SchemaVersion: 1, AsOf: bundle.AsOf, Declared: bundle.DeclaredConnections, Management: bundle.ManagementConnections, Observed: observedNetworkSnapshots(bundle.ObservedServices)}
 	for name, value := range map[string]any{"hosts.json": struct {
 		SchemaVersion int          `json:"schema_version"`
 		AsOf          time.Time    `json:"as_of"`
@@ -114,11 +124,30 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 			return statErr
 		}
 	}
-	data, err := json.MarshalIndent(bundle, "", "  ")
+	data, err := json.MarshalIndent(compactDailyStatus(bundle), "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeAtomic(path, data)
+}
+
+func compactDailyStatus(bundle statusBundle) statusBundle {
+	bundle.ObservedServices = append([]storage.ObservedDiscovery(nil), bundle.ObservedServices...)
+	for i := range bundle.ObservedServices {
+		bundle.ObservedServices[i].Connections = nil
+		bundle.ObservedServices[i].NetworkTruncated = false
+	}
+	return bundle
+}
+
+func observedNetworkSnapshots(observations []storage.ObservedDiscovery) []observedNetworkStatus {
+	var out []observedNetworkStatus
+	for _, observation := range observations {
+		if len(observation.Connections) != 0 || observation.NetworkTruncated {
+			out = append(out, observedNetworkStatus{NodeID: observation.NodeID, Host: observation.Host, CollectedAt: observation.CollectedAt, Connections: observation.Connections, NetworkTruncated: observation.NetworkTruncated})
+		}
+	}
+	return out
 }
 
 func (s *Server) statusSnapshot() (statusBundle, error) {

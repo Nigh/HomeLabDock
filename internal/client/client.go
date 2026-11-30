@@ -38,6 +38,7 @@ type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
 	SystemdDiscovery                                                             bool
 	JournalLogs                                                                  bool
+	NetworkDiscovery                                                             bool
 	PM2Homes                                                                     []string
 	FRPConfigs                                                                   []string
 	LogFiles                                                                     []string
@@ -61,6 +62,7 @@ type Client struct {
 	systemd     *discovery.Systemd
 	pm2         *discovery.PM2
 	frp         *discovery.FRP
+	network     *discovery.Network
 	http        *http.Client
 }
 
@@ -96,7 +98,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(), pm2: discovery.NewPM2(cfg.PM2Homes), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -325,7 +327,7 @@ func (c *Client) runHealthChecks(ctx context.Context) error {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.FRPConfigs) == 0 {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
 		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
 		if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
 			c.log.Warn("runtime discovery status upload failed", "error", err)
@@ -337,6 +339,8 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 	for {
 		collectedAt := time.Now().UTC()
 		services := make([]discovery.Service, 0)
+		connections := make([]discovery.NetworkConnection, 0)
+		networkTruncated := false
 		var failures []string
 		collect := func(snapshot discovery.Snapshot, err error) {
 			if err != nil {
@@ -347,6 +351,8 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 				service.ObservedAt = collectedAt
 				services = append(services, service)
 			}
+			connections = append(connections, snapshot.Connections...)
+			networkTruncated = networkTruncated || snapshot.NetworkTruncated
 		}
 		if len(c.cfg.PM2Homes) != 0 {
 			collect(c.pm2.Collect(ctx))
@@ -358,7 +364,10 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 		if len(c.cfg.FRPConfigs) != 0 {
 			collect(c.frp.Collect(ctx))
 		}
-		snapshot := discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "ok", Services: services}
+		if c.cfg.NetworkDiscovery {
+			collect(c.network.Collect(ctx))
+		}
+		snapshot := discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "ok", Services: services, Connections: connections, NetworkTruncated: networkTruncated}
 		if len(failures) != 0 {
 			snapshot = discovery.Snapshot{CollectedAt: collectedAt, CollectorStatus: "error", CollectorError: truncateError(strings.Join(failures, "; "), 256)}
 			c.log.Warn("runtime discovery unavailable", "error", snapshot.CollectorError)

@@ -15,6 +15,7 @@
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
   type ObservedService = { id: string; name: string; runtime: string; runtime_id: string; state: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
+  type ObservedConnection = { id: string; protocol: 'tcp' | 'udp'; local_address: string; local_port: number; remote_address?: string; remote_port?: number; state: string; count: number };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string; detail?: string };
   let authenticated = $state(false);
@@ -61,6 +62,8 @@
   let gitLoading = $state(false);
   let gitMessage = $state('');
   let observedServices = $state<ObservedService[]>([]);
+  let observedConnections = $state<ObservedConnection[]>([]);
+  let networkTruncated = $state(false);
   let discoveryAt = $state<string | null>(null);
   let discoveryStatus = $state<'unknown' | 'ok' | 'error' | 'disabled'>('unknown');
   let discoveryError = $state('');
@@ -347,13 +350,15 @@
     try {
       const response = await fetch(`/api/discoveries?node_id=${encodeURIComponent(nodeID)}`);
       if (!response.ok) throw new Error('Runtime observations are unavailable.');
-      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedService[] }[] | null } = await response.json();
+      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedService[]; connections?: ObservedConnection[]; network_truncated?: boolean }[] | null } = await response.json();
       const latest = body.discoveries?.[0];
       observedServices = latest?.services ?? [];
+      observedConnections = [...(latest?.connections ?? [])].sort((a, b) => a.protocol.localeCompare(b.protocol) || a.local_port - b.local_port || a.state.localeCompare(b.state) || (a.remote_address ?? '').localeCompare(b.remote_address ?? '') || (a.remote_port ?? 0) - (b.remote_port ?? 0));
+      networkTruncated = latest?.network_truncated ?? false;
       discoveryAt = latest?.collected_at || null;
       discoveryStatus = latest?.collector_status ?? 'unknown';
       discoveryError = latest?.collector_error ?? '';
-    } catch { observedServices = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
+    } catch { observedServices = []; observedConnections = []; networkTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
     finally { discoveryLoading = false; }
   }
 
@@ -415,8 +420,12 @@
     selected = selected === nodeID ? null : nodeID;
     latestMetric = null;
     metricHistory = [];
-    observedServices = []; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = '';
+    observedServices = []; observedConnections = []; networkTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = '';
     if (selected) { void loadSelectedMetrics(selected); void loadSelectedDiscoveries(selected); }
+  }
+
+  function socketAddress(address: string, port: number) {
+    return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   }
 
   function openTerminal() {
@@ -777,6 +786,17 @@
             </section>
             <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
               {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Last known service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span>{#if service.frp}<small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>{#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}{:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}<small>Configuration candidate · tunnel health not verified</small>{:else}<small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
+            </section>
+            <section class="metric-section" aria-label="Observed network sockets">
+              <div class="metric-heading"><h3>Network sockets</h3><span>{observedConnections.length} groups{discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}</span></div>
+              {#if discoveryLoading}<p class="metric-empty">Loading network observations…</p>
+              {:else if discoveryStatus === 'disabled'}<p class="metric-empty">Network discovery is disabled. Set HOMELABDOCK_NETWORK_DISCOVERY=true on this Client.</p>
+              {:else if observedConnections.length}
+                <div class="observed-services">{#each observedConnections.slice(0, 100) as connection (connection.id)}<article><strong>{connection.protocol.toUpperCase()} · {connection.state.replaceAll('_', ' ')}</strong><span>{socketAddress(connection.local_address, connection.local_port)}{connection.remote_address ? ` → ${socketAddress(connection.remote_address, connection.remote_port ?? 0)}` : ''}</span><small>{connection.count} matching socket{connection.count === 1 ? '' : 's'}</small></article>{/each}</div>
+                {#if networkTruncated || observedConnections.length > 100}<p class="metric-timestamp" role="status">Showing 100 of at most 512 aggregated groups{networkTruncated ? ' · collector cap reached' : ''}.</p>{/if}
+                <p class="detail-note">Procfs observations include destination IPs. Short-lived sockets are aggregated; these records do not imply a service dependency or create topology edges.</p>
+              {:else if discoveryStatus === 'error'}<p class="metric-empty">Network collector error: {discoveryError || 'Previous observations may be retained.'}</p>
+              {:else}<p class="metric-empty">No socket observations. Enable network discovery to collect listening ports and TCP states.</p>{/if}
             </section>
             <p class="detail-note">These runtime observations are candidates and never overwrite declared inventory.</p>
             <button class="primary-button terminal-launch" type="button" onclick={openTerminal} disabled={!selectedNode.connected}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-11-2 12"/></svg>Open SSH terminal</button>

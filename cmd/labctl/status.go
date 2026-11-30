@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,11 +60,13 @@ type statusHealthSpec struct {
 }
 
 type statusDiscovery struct {
-	Host            string              `json:"host"`
-	CollectedAt     time.Time           `json:"collected_at"`
-	CollectorStatus string              `json:"collector_status"`
-	CollectorError  string              `json:"collector_error,omitempty"`
-	Services        []statusObservedSvc `json:"services"`
+	Host             string                 `json:"host"`
+	CollectedAt      time.Time              `json:"collected_at"`
+	CollectorStatus  string                 `json:"collector_status"`
+	CollectorError   string                 `json:"collector_error,omitempty"`
+	Services         []statusObservedSvc    `json:"services"`
+	Connections      []statusObservedSocket `json:"connections,omitempty"`
+	NetworkTruncated bool                   `json:"network_truncated,omitempty"`
 }
 
 type statusObservedSvc struct {
@@ -72,6 +75,16 @@ type statusObservedSvc struct {
 	State   string `json:"state"`
 	Health  string `json:"health,omitempty"`
 	Image   string `json:"image,omitempty"`
+}
+
+type statusObservedSocket struct {
+	Protocol      string `json:"protocol"`
+	LocalAddress  string `json:"local_address"`
+	LocalPort     int    `json:"local_port"`
+	RemoteAddress string `json:"remote_address,omitempty"`
+	RemotePort    int    `json:"remote_port,omitempty"`
+	State         string `json:"state"`
+	Count         int    `json:"count"`
 }
 
 type statusHealth struct {
@@ -281,7 +294,9 @@ func formatStatus(status statusResponse) string {
 	for _, snapshot := range status.ObservedServices {
 		if snapshot.CollectorStatus == "error" || snapshot.CollectorStatus == "disabled" {
 			fmt.Fprintf(&out, "\n%s discovery %s: %q\n", snapshot.Host, snapshot.CollectorStatus, snapshot.CollectorError)
-			continue
+			if len(snapshot.Services) == 0 && len(snapshot.Connections) == 0 {
+				continue
+			}
 		}
 		for _, service := range snapshot.Services {
 			state := service.State
@@ -293,6 +308,21 @@ func formatStatus(status statusResponse) string {
 				fmt.Fprintf(&out, " health=%s", service.Health)
 			}
 			out.WriteByte('\n')
+		}
+		for _, socket := range snapshot.Connections {
+			state := socket.State
+			if snapshot.CollectorStatus != "ok" || time.Since(snapshot.CollectedAt) > 3*time.Minute {
+				state = "stale/" + state
+			}
+			local := net.JoinHostPort(socket.LocalAddress, strconv.Itoa(socket.LocalPort))
+			remote := ""
+			if socket.RemoteAddress != "" {
+				remote = net.JoinHostPort(socket.RemoteAddress, strconv.Itoa(socket.RemotePort))
+			}
+			fmt.Fprintf(&out, "  socket %-3s host=%-18s local=%-24s remote=%-24s state=%s count=%d\n", socket.Protocol, snapshot.Host, local, remote, state, socket.Count)
+		}
+		if snapshot.NetworkTruncated {
+			fmt.Fprintf(&out, "  %s socket view was capped at 512 groups\n", snapshot.Host)
 		}
 	}
 	return out.String()

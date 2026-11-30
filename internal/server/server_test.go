@@ -22,6 +22,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	hdclient "github.com/Nigh/HomeLabDock/internal/client"
+	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 )
 
@@ -153,7 +155,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	clientData := t.TempDir()
-	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "test-node", SSH: echo.Addr().String(), DataDir: clientData, Token: enrollment, MetricsInterval: 50 * time.Millisecond}, nilLogger())
+	agent, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "test-node", SSH: echo.Addr().String(), DataDir: clientData, Token: enrollment, MetricsInterval: 50 * time.Millisecond, NetworkDiscovery: true}, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +185,27 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 			nodeID = payload.Nodes[0].ID
 		}
 		return len(payload.Nodes) == 1 && payload.Nodes[0].Name == "test-node" && payload.Nodes[0].Connected
+	})
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries?node_id="+url.QueryEscape(nodeID), nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			return false
+		}
+		defer response.Body.Close()
+		var payload struct {
+			Discoveries []storage.ObservedDiscovery `json:"discoveries"`
+		}
+		if json.NewDecoder(response.Body).Decode(&payload) != nil || len(payload.Discoveries) != 1 {
+			return false
+		}
+		for _, socket := range payload.Discoveries[0].Connections {
+			if socket.Protocol == "tcp" && socket.State == "established" {
+				return true
+			}
+		}
+		return false
 	})
 	waitFor(t, 5*time.Second, func() bool {
 		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/metrics?node_id="+url.QueryEscape(nodeID)+"&limit=1", nil)
@@ -295,7 +318,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{
 		map[string]any{"id": "docker-test", "name": "test", "runtime": "docker", "runtime_id": "container-1", "state": "running", "observed_at": observedAt, "ports": []int{8080}},
 		map[string]any{"id": "frp-test", "name": "nas-web", "runtime": "frp", "runtime_id": "nas-web", "state": "configured", "observed_at": observedAt, "ports": []int{8080}, "frp": map[string]any{"role": "client", "proxy_type": "tcp", "server_address": "relay.example.net", "server_port": 7000, "local_address": "127.0.0.1", "local_port": 8080, "remote_port": 18080}},
-	}})
+	}, "connections": []any{map[string]any{"id": "net-test", "protocol": "tcp", "local_address": "127.0.0.1", "local_port": 22, "remote_address": "192.0.2.8", "remote_port": 50432, "state": "established", "count": 1}}})
 	upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/discoveries", strings.NewReader(string(snapshot)))
 	upload.Header.Set("Authorization", "Bearer "+identity.Token)
 	upload.Header.Set("Content-Type", "application/json")
@@ -326,11 +349,17 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 					RemotePort int    `json:"remote_port"`
 				} `json:"frp"`
 			} `json:"services"`
+			Connections []struct {
+				Protocol      string `json:"protocol"`
+				LocalPort     int    `json:"local_port"`
+				RemoteAddress string `json:"remote_address"`
+				RemotePort    int    `json:"remote_port"`
+			} `json:"connections"`
 		} `json:"discoveries"`
 	}
 	decodeErr := json.NewDecoder(queryResponse.Body).Decode(&discovered)
 	queryResponse.Body.Close()
-	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 {
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(discovered.Discoveries) != 1 || discovered.Discoveries[0].Host != "test-node" || len(discovered.Discoveries[0].Services) != 2 || discovered.Discoveries[0].Services[0].Name != "test" || discovered.Discoveries[0].Services[1].Name != "nas-web" || discovered.Discoveries[0].Services[1].State != "configured" || discovered.Discoveries[0].Services[1].FRP.Role != "client" || discovered.Discoveries[0].Services[1].FRP.ServerPort != 7000 || discovered.Discoveries[0].Services[1].FRP.LocalPort != 8080 || discovered.Discoveries[0].Services[1].FRP.RemotePort != 18080 || len(discovered.Discoveries[0].Connections) != 1 || discovered.Discoveries[0].Connections[0].Protocol != "tcp" || discovered.Discoveries[0].Connections[0].RemoteAddress != "192.0.2.8" {
 		t.Fatalf("discovery query: %+v err=%v status=%d", discovered, decodeErr, queryResponse.StatusCode)
 	}
 	failedSnapshot, _ := json.Marshal(map[string]any{"collected_at": time.Now().UTC(), "collector_status": "error", "collector_error": "Docker socket unavailable", "services": []any{}})
@@ -353,7 +382,10 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	var afterFailure struct {
 		Discoveries []struct {
 			CollectorStatus string `json:"collector_status"`
-			Services        []struct {
+			Connections     []struct {
+				ID string `json:"id"`
+			} `json:"connections"`
+			Services []struct {
 				Name    string `json:"name"`
 				Runtime string `json:"runtime"`
 			} `json:"services"`
@@ -361,7 +393,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	decodeErr = json.NewDecoder(queryResponse.Body).Decode(&afterFailure)
 	queryResponse.Body.Close()
-	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 2 || afterFailure.Discoveries[0].Services[1].Runtime != "frp" {
+	if decodeErr != nil || queryResponse.StatusCode != http.StatusOK || len(afterFailure.Discoveries) != 1 || afterFailure.Discoveries[0].CollectorStatus != "error" || len(afterFailure.Discoveries[0].Services) != 2 || afterFailure.Discoveries[0].Services[1].Runtime != "frp" || len(afterFailure.Discoveries[0].Connections) != 1 || afterFailure.Discoveries[0].Connections[0].ID != "net-test" {
 		t.Fatalf("collector error removed last observations: %+v err=%v", afterFailure, decodeErr)
 	}
 
@@ -783,6 +815,20 @@ func TestWorkspaceRuntimeStatusAndDailySnapshotExport(t *testing.T) {
 	}
 	if err = app.publishStatus(false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNetworkSocketsStayOutOfDailySnapshots(t *testing.T) {
+	observedAt := time.Now().UTC()
+	item := storage.ObservedDiscovery{NodeID: "node-1", Host: "host-1", CollectedAt: observedAt, Connections: []discovery.NetworkConnection{{ID: "net-1", Protocol: "tcp", LocalAddress: "127.0.0.1", LocalPort: 22, RemoteAddress: "192.0.2.1", RemotePort: 50000, State: "established", Count: 1}}, NetworkTruncated: true}
+	bundle := statusBundle{ObservedServices: []storage.ObservedDiscovery{item}}
+	runtimeView := observedNetworkSnapshots(bundle.ObservedServices)
+	if len(runtimeView) != 1 || runtimeView[0].Host != "host-1" || len(runtimeView[0].Connections) != 1 || !runtimeView[0].NetworkTruncated {
+		t.Fatalf("runtime network view lost live observations: %+v", runtimeView)
+	}
+	dailyView := compactDailyStatus(bundle)
+	if len(dailyView.ObservedServices) != 1 || len(dailyView.ObservedServices[0].Connections) != 0 || dailyView.ObservedServices[0].NetworkTruncated || len(bundle.ObservedServices[0].Connections) != 1 {
+		t.Fatalf("daily snapshot should omit ephemeral sockets without mutating live status: %+v", dailyView)
 	}
 }
 

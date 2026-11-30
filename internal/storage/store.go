@@ -1087,13 +1087,15 @@ func syncDirectory(path string) error {
 }
 
 type ObservedDiscovery struct {
-	NodeID          string              `json:"node_id"`
-	Host            string              `json:"host"`
-	CollectedAt     time.Time           `json:"collected_at"`
-	LastAttemptAt   time.Time           `json:"last_attempt_at"`
-	CollectorStatus string              `json:"collector_status"`
-	CollectorError  string              `json:"collector_error,omitempty"`
-	Services        []discovery.Service `json:"services"`
+	NodeID           string                        `json:"node_id"`
+	Host             string                        `json:"host"`
+	CollectedAt      time.Time                     `json:"collected_at"`
+	LastAttemptAt    time.Time                     `json:"last_attempt_at"`
+	CollectorStatus  string                        `json:"collector_status"`
+	CollectorError   string                        `json:"collector_error,omitempty"`
+	Services         []discovery.Service           `json:"services"`
+	Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
+	NetworkTruncated bool                          `json:"network_truncated,omitempty"`
 }
 
 type ObservedHealth struct {
@@ -1140,9 +1142,11 @@ func (s *Store) HealthChecks(serviceID string) ([]ObservedHealth, error) {
 
 func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) error {
 	payload, err := json.Marshal(struct {
-		CollectedAt time.Time           `json:"collected_at"`
-		Services    []discovery.Service `json:"services"`
-	}{snapshot.CollectedAt, snapshot.Services})
+		CollectedAt      time.Time                     `json:"collected_at"`
+		Services         []discovery.Service           `json:"services"`
+		Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
+		NetworkTruncated bool                          `json:"network_truncated,omitempty"`
+	}{snapshot.CollectedAt, snapshot.Services, snapshot.Connections, snapshot.NetworkTruncated})
 	if err != nil {
 		return err
 	}
@@ -1184,12 +1188,16 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 		}
 		item.LastAttemptAt, _ = time.Parse(time.RFC3339Nano, attempted)
 		var snapshot struct {
-			Services []discovery.Service `json:"services"`
+			Services         []discovery.Service           `json:"services"`
+			Connections      []discovery.NetworkConnection `json:"connections"`
+			NetworkTruncated bool                          `json:"network_truncated"`
 		}
 		if err = json.Unmarshal([]byte(payload), &snapshot); err != nil {
 			return nil, err
 		}
 		item.Services = snapshot.Services
+		item.Connections = snapshot.Connections
+		item.NetworkTruncated = snapshot.NetworkTruncated
 		out = append(out, item)
 	}
 	return out, rows.Err()
