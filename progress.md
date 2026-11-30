@@ -12,7 +12,7 @@
 - Authenticated host inventory, topology/list views, search/filter, stale/unknown display, theme switch, enrollment and revocation UI.
 - Host CPU, memory, load, uptime, and network metrics over authenticated HTTPS; SQLite minute buckets retained for configurable 1–3650 days (30 by default), latest sample shown separately, and SQL read-time downsampling serves bounded one-hour to ten-year history queries. Host detail charts expose one hour through one year with at most 500 points. Client has a persistent 8 MiB queue with oldest-drop accounting.
 - Optional filesystem capacity metrics from an explicitly configured mount root; host UI shows disk usage and recent CPU/memory history charts.
-- Configured log-file collection from the Client: starts at EOF, tracks durable byte cursors, batches logs over authenticated HTTPS, caps the local offline queue at 8 MiB, deduplicates by stable source offset/content, and reports dropped records.
+- Client log collection supports explicitly configured files and optional Docker stdout/stderr via the Engine API. File byte offsets and Docker timestamp cursors are committed only after durable queueing; Docker container lists rotate in bounded pages, frames are size-limited, replay IDs are persisted, and both sources use the 8 MiB offline queue with drop reporting.
 - Server writes logs into daily JSONL segments with SQLite metadata/indexes, durable fsync-before-ack, duplicate suppression, configurable 1–3650 day retention (30 by default) and configurable 10 GiB default disk quota. Closed segments are compacted into Zstandard frames with per-record random-access offsets; hourly maintenance expires unreferenced segment files. Admin UI and `labctl logs` support host/service/text/time filters and pagination.
 - The authenticated Logs view and `/api/logs/export` stream all matching JSONL records for a selected host, service, text query, and time range using bounded batches. Download does not build the full result in browser memory.
 - Declared inventory editor and separate declared service/connection inventory display.
@@ -27,7 +27,7 @@
 
 - Complete Docker Compose multi-node test environment with Git remote and monitored sample services. Locally, the Server has passed tests with two independent Clients, each SSH alias, SCP/SFTP transfers, and rsync in both directions.
 - PM2/systemd/FRP discovery, host metadata and full service/connection topology.
-- Docker stdout, PM2, systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
+- PM2 and systemd journal collectors; streaming log live tail; configurable log maintenance cadence (currently hourly).
 - Admin SSH workspace, xterm.js browser terminal, full settings/audit pages, PM2/systemd/FRP discovery, and multi-vantage/external-service health checks.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
 

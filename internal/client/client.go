@@ -26,6 +26,7 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
+	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
@@ -43,15 +44,16 @@ type identity struct {
 	Token    string `json:"token"`
 }
 type Client struct {
-	cfg      Config
-	log      *slog.Logger
-	sem      chan struct{}
-	metrics  *metrics.Collector
-	queue    *metricQueue
-	logQueue *logQueue
-	fileLogs *fileCollector
-	docker   *discovery.Docker
-	http     *http.Client
+	cfg        Config
+	log        *slog.Logger
+	sem        chan struct{}
+	metrics    *metrics.Collector
+	queue      *metricQueue
+	logQueue   *logQueue
+	fileLogs   *fileCollector
+	dockerLogs *dockerLogCollector
+	docker     *discovery.Docker
+	http       *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -83,7 +85,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
 	}
-	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, sem: make(chan struct{}, maxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir), logQueue: newLogQueue(cfg.DataDir), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -379,26 +381,52 @@ func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snaps
 }
 
 func (c *Client) collectLogs(ctx context.Context) {
-	if len(c.cfg.LogFiles) == 0 {
+	if len(c.cfg.LogFiles) == 0 && c.cfg.DockerSocket == "" {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		records, err := c.fileLogs.Collect()
-		if err != nil {
-			c.log.Warn("read configured logs failed", "error", err)
-		} else if err = c.logQueue.Enqueue(records); err != nil {
+		var records []logs.Record
+		fileReady, dockerReady := false, false
+		if len(c.cfg.LogFiles) > 0 {
+			fileRecords, err := c.fileLogs.Collect()
+			if err != nil {
+				c.log.Warn("read configured logs failed", "error", err)
+			} else {
+				records = append(records, fileRecords...)
+				fileReady = true
+			}
+		}
+		if c.cfg.DockerSocket != "" {
+			dockerRecords, err := c.dockerLogs.Collect(ctx)
+			if err != nil {
+				c.log.Warn("read Docker logs failed", "error", err)
+			}
+			records = append(records, dockerRecords...)
+			dockerReady = c.dockerLogs.pending != nil
+		}
+		if err := c.logQueue.Enqueue(records); err != nil {
 			c.log.Error("persist offline logs failed", "error", err)
-		} else if err = c.fileLogs.Commit(); err != nil {
-			c.log.Error("persist log cursors failed", "error", err)
-		} else if err = c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
-			c.log.Warn("log upload failed", "error", err)
-		} else if err == nil {
-			if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
-				c.log.Warn("read dropped log count failed", "error", dropErr)
-			} else if dropped > 0 {
-				c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
+		} else {
+			if fileReady {
+				if err := c.fileLogs.Commit(); err != nil {
+					c.log.Error("persist file log cursors failed", "error", err)
+				}
+			}
+			if dockerReady {
+				if err := c.dockerLogs.Commit(); err != nil {
+					c.log.Error("persist Docker log cursors failed", "error", err)
+				}
+			}
+			if err := c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
+				c.log.Warn("log upload failed", "error", err)
+			} else if err == nil {
+				if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
+					c.log.Warn("read dropped log count failed", "error", dropErr)
+				} else if dropped > 0 {
+					c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
+				}
 			}
 		}
 		select {
