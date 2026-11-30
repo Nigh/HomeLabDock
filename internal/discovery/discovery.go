@@ -13,21 +13,23 @@ import (
 )
 
 type Service struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Runtime        string    `json:"runtime"`
-	RuntimeID      string    `json:"runtime_id"`
-	State          string    `json:"state"`
-	Description    string    `json:"description,omitempty"`
-	SubState       string    `json:"sub_state,omitempty"`
-	UnitFileState  string    `json:"unit_file_state,omitempty"`
-	Health         string    `json:"health,omitempty"`
-	Image          string    `json:"image,omitempty"`
-	ComposeProject string    `json:"compose_project,omitempty"`
-	ComposeService string    `json:"compose_service,omitempty"`
-	Ports          []int     `json:"ports,omitempty"`
-	FRP            *FRPProxy `json:"frp,omitempty"`
-	ObservedAt     time.Time `json:"observed_at"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	Runtime        string     `json:"runtime"`
+	RuntimeID      string     `json:"runtime_id"`
+	State          string     `json:"state"`
+	Description    string     `json:"description,omitempty"`
+	SubState       string     `json:"sub_state,omitempty"`
+	UnitFileState  string     `json:"unit_file_state,omitempty"`
+	Health         string     `json:"health,omitempty"`
+	Image          string     `json:"image,omitempty"`
+	ComposeProject string     `json:"compose_project,omitempty"`
+	ComposeService string     `json:"compose_service,omitempty"`
+	RestartCount   *uint64    `json:"restart_count,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	Ports          []int      `json:"ports,omitempty"`
+	FRP            *FRPProxy  `json:"frp,omitempty"`
+	ObservedAt     time.Time  `json:"observed_at"`
 }
 
 type Snapshot struct {
@@ -118,8 +120,11 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] {
+		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp") || len(service.RuntimeID) > 128 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "pm2" || *service.RestartCount > 1<<63-1) {
 			return fmt.Errorf("invalid discovered service at index %d", i)
+		}
+		if service.StartedAt != nil && (service.Runtime != "pm2" || service.StartedAt.After(s.CollectedAt.Add(time.Minute))) {
+			return fmt.Errorf("invalid service start time at index %d", i)
 		}
 		if service.Runtime == "systemd" && (!validSystemdDetail(service.SubState) || !validSystemdDetail(service.UnitFileState)) {
 			return fmt.Errorf("invalid systemd metadata at index %d", i)

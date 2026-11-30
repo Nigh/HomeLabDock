@@ -171,7 +171,7 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	}
 	bin := t.TempDir()
 	script := filepath.Join(bin, "pm2")
-	body := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = jlist ] && [ -n \"$PM2_HOME\" ] || exit 3\nprintf '%s\\n' '[{\"name\":\"api\",\"pm2_env\":{\"status\":\"online\",\"namespace\":\"prod\",\"env\":{\"DB_PASSWORD\":\"never-store-this\"}}}]'\n"
+	body := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = jlist ] && [ -n \"$PM2_HOME\" ] || exit 3\nprintf '%s\\n' '[{\"name\":\"api\",\"monit\":{\"cpu\":12.5,\"memory\":4096},\"pm2_env\":{\"status\":\"online\",\"namespace\":\"prod\",\"restart_time\":3,\"pm_uptime\":1700000000000,\"env\":{\"DB_PASSWORD\":\"never-store-this\"}}}]'\n"
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,9 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	if len(snapshot.Services) != 2 || snapshot.Services[0].ID == snapshot.Services[1].ID {
 		t.Fatalf("PM2 services do not keep separate home identities: %+v", snapshot.Services)
 	}
+	if len(snapshot.ServiceMetrics) != 2 || snapshot.ServiceMetrics[0].CPUPercent == nil || *snapshot.ServiceMetrics[0].CPUPercent != 12.5 || snapshot.ServiceMetrics[0].MemoryUsedBytes != 4096 || snapshot.Services[0].RestartCount == nil || *snapshot.Services[0].RestartCount != 3 || snapshot.Services[0].StartedAt == nil || !snapshot.Services[0].StartedAt.Equal(time.UnixMilli(1700000000000).UTC()) {
+		t.Fatalf("PM2 process resource and lifecycle observations = %+v / %+v", snapshot.ServiceMetrics, snapshot.Services)
+	}
 	if err = snapshot.Validate(snapshot.CollectedAt); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +195,19 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	}
 	if strings.Contains(string(serialized), "never-store-this") {
 		t.Fatal("PM2 environment value leaked into discovery snapshot")
+	}
+}
+
+func TestPM2ResourceSamplesRotatePastBound(t *testing.T) {
+	collector := NewPM2(nil)
+	samples := make([]ServiceMetric, maxPM2MetricSamples+1)
+	for i := range samples {
+		samples[i].ServiceID = fmt.Sprintf("pm2-%d", i)
+	}
+	first := collector.nextMetricBatch(samples)
+	second := collector.nextMetricBatch(samples)
+	if len(first) != maxPM2MetricSamples || first[0].ServiceID != "pm2-0" || first[len(first)-1].ServiceID != "pm2-31" || len(second) != maxPM2MetricSamples || second[0].ServiceID != "pm2-32" || second[1].ServiceID != "pm2-0" {
+		t.Fatalf("PM2 metric batches did not rotate: first=%+v second=%+v", first, second)
 	}
 }
 
@@ -273,5 +289,17 @@ func TestSnapshotRejectsUnboundOrInvalidServiceMetrics(t *testing.T) {
 	tooMany.ServiceMetrics = make([]ServiceMetric, maxDockerMetricSamples+1)
 	if tooMany.Validate(at) == nil {
 		t.Fatal("unbounded service metric batch was accepted")
+	}
+	restartCount := uint64(2)
+	serviceWithPM2Data := base
+	serviceWithPM2Data.Services = []Service{{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", RestartCount: &restartCount, ObservedAt: at}}
+	if serviceWithPM2Data.Validate(at) == nil {
+		t.Fatal("PM2 lifecycle metadata on a Docker candidate was accepted")
+	}
+	futureStart := at.Add(2 * time.Minute)
+	serviceWithFutureStart := base
+	serviceWithFutureStart.Services = []Service{{ID: "pm2-web", Name: "web", Runtime: "pm2", RuntimeID: "default/web", State: "running", StartedAt: &futureStart, ObservedAt: at}}
+	if serviceWithFutureStart.Validate(at) == nil {
+		t.Fatal("future PM2 start time was accepted")
 	}
 }

@@ -368,13 +368,13 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 			snapshot, err := c.systemd.Collect(ctx)
 			results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
 		}
-		if len(c.cfg.PM2Homes) != 0 {
-			snapshot, err := c.pm2.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
-		}
 		if c.cfg.DockerSocket != "" {
 			snapshot, err := c.docker.Collect(ctx)
 			results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
+		}
+		if len(c.cfg.PM2Homes) != 0 {
+			snapshot, err := c.pm2.Collect(ctx)
+			results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
 		}
 		if len(c.cfg.FRPConfigs) != 0 {
 			snapshot, err := c.frp.Collect(ctx)

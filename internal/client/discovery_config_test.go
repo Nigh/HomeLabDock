@@ -132,3 +132,23 @@ func TestCombineDiscoveryResultsCapsMergedServices(t *testing.T) {
 		t.Fatalf("combined discovery was not bounded: status=%s services=%d error=%q", snapshot.CollectorStatus, len(snapshot.Services), snapshot.CollectorError)
 	}
 }
+
+func TestCombineDiscoveryResultsKeepsDockerMetricsBeforePM2WithinUploadBound(t *testing.T) {
+	at := time.Now().UTC()
+	dockerServices := make([]discovery.Service, 128)
+	dockerMetrics := make([]discovery.ServiceMetric, 128)
+	for i := range dockerServices {
+		id := "docker-" + strconv.Itoa(i)
+		dockerServices[i] = discovery.Service{ID: id, Name: id, Runtime: "docker", RuntimeID: id, State: "running"}
+		dockerMetrics[i] = discovery.ServiceMetric{ServiceID: id}
+	}
+	pm2Service := discovery.Service{ID: "pm2-api", Name: "api", Runtime: "pm2", RuntimeID: "default/api", State: "running"}
+	pm2Metric := discovery.ServiceMetric{ServiceID: pm2Service.ID}
+	snapshot := combineDiscoveryResults(at,
+		discoveryResult{runtime: "docker", snapshot: discovery.Snapshot{Services: dockerServices, ServiceMetrics: dockerMetrics}},
+		discoveryResult{runtime: "pm2", snapshot: discovery.Snapshot{Services: []discovery.Service{pm2Service}, ServiceMetrics: []discovery.ServiceMetric{pm2Metric}}},
+	)
+	if len(snapshot.ServiceMetrics) != 128 || snapshot.ServiceMetrics[0].ServiceID != "docker-0" || snapshot.ServiceMetrics[127].ServiceID != "docker-127" || !snapshot.MetricsTruncated {
+		t.Fatalf("combined upload changed Docker's existing metric batch: count=%d first=%q last=%q truncated=%v", len(snapshot.ServiceMetrics), snapshot.ServiceMetrics[0].ServiceID, snapshot.ServiceMetrics[len(snapshot.ServiceMetrics)-1].ServiceID, snapshot.MetricsTruncated)
+	}
+}

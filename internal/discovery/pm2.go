@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,17 +13,29 @@ import (
 	"time"
 )
 
-const maxPM2Output = 4 << 20
+const (
+	maxPM2Output        = 4 << 20
+	maxPM2MetricSamples = 32
+)
 
-type PM2 struct{ homes []string }
+type PM2 struct {
+	homes     []string
+	metricsAt int
+}
 
 func NewPM2(homes []string) *PM2 { return &PM2{homes: append([]string(nil), homes...)} }
 
 type pm2Entry struct {
-	Name   string `json:"name"`
+	Name  string `json:"name"`
+	Monit struct {
+		CPU    *float64 `json:"cpu"`
+		Memory *uint64  `json:"memory"`
+	} `json:"monit"`
 	PM2Env struct {
-		Status    string `json:"status"`
-		Namespace string `json:"namespace"`
+		Status       string `json:"status"`
+		Namespace    string `json:"namespace"`
+		RestartCount uint64 `json:"restart_time"`
+		StartedAtMS  int64  `json:"pm_uptime"`
 	} `json:"pm2_env"`
 }
 
@@ -32,6 +45,7 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 	}
 	at := time.Now().UTC()
 	services := make([]Service, 0)
+	metrics := make([]ServiceMetric, 0)
 	for _, home := range p.homes {
 		if home == "" || len(home) > 4096 {
 			return Snapshot{}, errors.New("invalid PM2_HOME path")
@@ -47,44 +61,90 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 			}
 			return Snapshot{}, fmt.Errorf("PM2 query failed for configured home: %w: %s", err, strings.TrimSpace(stderr.String()))
 		}
-		batch, err := normalizePM2(stdout.Bytes(), home, at)
+		batch, samples, err := normalizePM2(stdout.Bytes(), home, at)
 		if err != nil {
 			return Snapshot{}, err
 		}
 		services = append(services, batch...)
+		metrics = append(metrics, samples...)
 		if len(services) > 2048 {
 			return Snapshot{}, errors.New("PM2 hosts more than 2048 applications")
 		}
 	}
-	return Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services}, nil
+	truncated := len(metrics) > maxPM2MetricSamples
+	metrics = p.nextMetricBatch(metrics)
+	return Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services, ServiceMetrics: metrics, MetricsTruncated: truncated}, nil
 }
 
-func normalizePM2(output []byte, home string, at time.Time) ([]Service, error) {
+func (p *PM2) nextMetricBatch(metrics []ServiceMetric) []ServiceMetric {
+	if len(metrics) <= maxPM2MetricSamples {
+		p.metricsAt = 0
+		return metrics
+	}
+	start := p.metricsAt % len(metrics)
+	count := maxPM2MetricSamples
+	p.metricsAt = (start + count) % len(metrics)
+	selected := make([]ServiceMetric, count)
+	for i := range selected {
+		selected[i] = metrics[(start+i)%len(metrics)]
+	}
+	return selected
+}
+
+func normalizePM2(output []byte, home string, at time.Time) ([]Service, []ServiceMetric, error) {
 	if len(output) > maxPM2Output {
-		return nil, errors.New("PM2 output exceeds 4 MiB")
+		return nil, nil, errors.New("PM2 output exceeds 4 MiB")
 	}
 	var entries []pm2Entry
 	if err := json.Unmarshal(output, &entries); err != nil {
-		return nil, fmt.Errorf("decode PM2 process list: %w", err)
+		return nil, nil, fmt.Errorf("decode PM2 process list: %w", err)
 	}
 	services := make([]Service, 0, len(entries))
+	metrics := make([]ServiceMetric, 0, len(entries))
 	for _, entry := range entries {
 		name := strings.TrimSpace(entry.Name)
 		if name == "" || len(name) > 256 || strings.ContainsRune(name, '\x00') {
-			return nil, errors.New("PM2 returned an invalid application name")
+			return nil, nil, errors.New("PM2 returned an invalid application name")
 		}
 		state, ok := pm2State(entry.PM2Env.Status)
 		if !ok {
-			return nil, fmt.Errorf("PM2 returned unsupported application state %q", entry.PM2Env.Status)
+			return nil, nil, fmt.Errorf("PM2 returned unsupported application state %q", entry.PM2Env.Status)
 		}
 		namespace := strings.TrimSpace(entry.PM2Env.Namespace)
 		if namespace == "" {
 			namespace = "default"
 		}
 		identity := filepath.Clean(home) + "/" + namespace + "/" + name
-		services = append(services, Service{ID: stableRuntimeID("pm2", identity), Name: name, Runtime: "pm2", RuntimeID: namespace + "/" + name, State: state, ObservedAt: at})
+		serviceID := stableRuntimeID("pm2", identity)
+		restartCount := entry.PM2Env.RestartCount
+		service := Service{ID: serviceID, Name: name, Runtime: "pm2", RuntimeID: namespace + "/" + name, State: state, RestartCount: &restartCount, ObservedAt: at}
+		if entry.PM2Env.StartedAtMS > 0 {
+			startedAt := time.UnixMilli(entry.PM2Env.StartedAtMS).UTC()
+			if startedAt.After(at.Add(time.Minute)) {
+				return nil, nil, errors.New("PM2 returned a future application start time")
+			}
+			service.StartedAt = &startedAt
+		}
+		services = append(services, service)
+		if state == "running" && (entry.Monit.CPU != nil || entry.Monit.Memory != nil) {
+			metric := ServiceMetric{ServiceID: serviceID, CollectedAt: at, MemoryLimitBytes: 0}
+			if entry.Monit.CPU != nil {
+				cpu := *entry.Monit.CPU
+				if math.IsNaN(cpu) || math.IsInf(cpu, 0) || cpu < 0 || cpu > 10000 {
+					return nil, nil, errors.New("PM2 returned an invalid CPU observation")
+				}
+				metric.CPUPercent = &cpu
+			}
+			if entry.Monit.Memory != nil {
+				if *entry.Monit.Memory > 1<<63-1 {
+					return nil, nil, errors.New("PM2 returned an invalid memory observation")
+				}
+				metric.MemoryUsedBytes = *entry.Monit.Memory
+			}
+			metrics = append(metrics, metric)
+		}
 	}
-	return services, nil
+	return services, metrics, nil
 }
 
 func pm2State(status string) (string, bool) {
