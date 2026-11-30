@@ -34,8 +34,8 @@
 ## Remaining against the supplied specification
 
 - The Compose sample-service health check from both test Clients and the complete backup/restore workflow were not exercised in the local acceptance run. The local acceptance exercised the administrative workspace SSH listener separately, not the full two-Client stack in one run.
-- Automatic topology layout and observed service-level network edges. FRP and socket candidates do not establish cross-host edges; systemd discovery currently covers system service state only; user-level units and unit-file details remain unsupported. PM2 discovery requires `pm2` on PATH and explicit access to each configured daemon socket.
-- High-rate live tail load/fault benchmarking and visual inspection of the browser UI.
+- Dependency-aware topology layout and observed service-level network edges; current auto arrangement is a deterministic grid with draggable browser-local positions. FRP and socket candidates do not establish cross-host edges; systemd discovery currently covers system service state only; user-level units and unit-file details remain unsupported. PM2 discovery requires `pm2` on PATH and explicit access to each configured daemon socket.
+- High-rate live tail load/fault benchmarking, populated topology visual inspection, and responsive mobile review. A local screenshot confirmed the login screen and empty topology render with the xianii theme; no connected-client visual state was available.
 - Full historical service snapshot export. SOPS encryption/decryption is performed with the standard external CLI; there is no in-app secret editor or automated age identity backup.
 - Full settings page, observed service-level network edges, and additional systemd details such as user-level units and unit-file metadata. Browser terminal needs a verified `access/known_hosts` file; key-based sessions require an optional server-side identity or mounted SSH agent, while password login depends on host SSH policy.
 - Cloudflare/Synology real deployment acceptance, multi-architecture image build verification, and hardening for the above features.
