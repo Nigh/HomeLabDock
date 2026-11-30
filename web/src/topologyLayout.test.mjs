@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dependencyLayers } from './topologyLayout.ts';
+import { dependencyLayers, observedServiceLinks } from './topologyLayout.ts';
 
 test('dependency layers place upstream nodes before their dependants', () => {
   const layers = dependencyLayers(['app', 'database', 'proxy', 'unrelated'], [['database', 'app'], ['app', 'proxy']]);
@@ -17,4 +17,54 @@ test('cycles and the nodes blocked behind them share a stable final layer', () =
   const layers = dependencyLayers(['root', 'loop-a', 'loop-b', 'child'], [['root', 'loop-a'], ['loop-a', 'loop-b'], ['loop-b', 'loop-a'], ['loop-b', 'child']]);
   assert.equal(layers.get('root'), 0);
   assert.deepEqual([layers.get('loop-a'), layers.get('loop-b'), layers.get('child')], [2, 2, 2]);
+});
+
+test('observed TCP sockets link only fresh, unique declared service endpoints', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const links = observedServiceLinks(
+    [{ id: 'cn', name: 'cn-vps' }, { id: 'nas', name: 'home-nas', addresses: ['192.0.2.10'] }],
+    [{ id: 'db', host_id: 'nas', ports: [5432] }, { id: 'ambiguous', host_id: 'nas', ports: [5432] }, { id: 'external', external: true, ports: [443] }],
+    [{ id: 'cn-node', name: 'cn-vps' }],
+    [{ host: 'cn-vps', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
+      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 2 },
+      { protocol: 'udp', state: 'connected', remote_address: '192.0.2.10', remote_port: 5432, count: 1 },
+      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.11', remote_port: 5432, count: 1 },
+    ] }],
+    now,
+  );
+  assert.deepEqual(links, []);
+
+  const unique = observedServiceLinks(
+    [{ id: 'cn', name: 'cn-vps' }, { id: 'nas', name: 'home-nas', addresses: ['192.0.2.10'] }],
+    [{ id: 'db', host_id: 'nas', ports: [5432] }],
+    [{ id: 'cn-node', name: 'cn-vps' }],
+    [{ host: 'cn-vps', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
+      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 2 },
+      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 3 },
+    ] }],
+    now,
+  );
+  assert.deepEqual(unique, [{ sourceHostID: 'cn', sourceName: 'cn-vps', serviceID: 'db', protocol: 'tcp', port: 5432, count: 5, observedAt: '2026-12-01T00:00:00Z' }]);
+});
+
+test('observed links ignore stale, failed and future snapshots', () => {
+  const links = observedServiceLinks(
+    [{ id: 'source', name: 'source' }, { id: 'target', name: 'target', addresses: ['2001:0DB8:0:0:0:0:0:10'] }],
+    [{ id: 'api', host_id: 'target', ports: [443] }],
+    [],
+    ['2026-11-30T23:56:00Z', '2026-12-01T00:02:00Z'].map((collected_at) => ({ host: 'source', collector_status: 'ok', collected_at, connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }))
+      .concat([{ host: 'source', collector_status: 'error', collected_at: '2026-12-01T00:00:00Z', connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }]),
+    Date.parse('2026-12-01T00:00:00Z'),
+  );
+  assert.deepEqual(links, []);
+
+  const ipv6 = observedServiceLinks(
+    [{ id: 'source', name: 'source' }, { id: 'target', name: 'target', addresses: ['2001:0DB8:0:0:0:0:0:10'] }],
+    [{ id: 'api', host_id: 'target', ports: [443] }],
+    [],
+    [{ host: 'source', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }],
+    Date.parse('2026-12-01T00:00:00Z'),
+  );
+  assert.equal(ipv6.length, 1);
+  assert.equal(ipv6[0].serviceID, 'api');
 });

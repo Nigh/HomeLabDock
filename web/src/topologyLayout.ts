@@ -24,3 +24,59 @@ export function dependencyLayers(nodes: string[], links: Array<[string, string]>
   for (const id of ordered) if (incoming.get(id)! > 0) layers.set(id, cycleLayer);
   return layers;
 }
+
+export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
+export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
+export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };
+
+function normalizeIP(address: string): string {
+  try {
+    const hostname = new URL(`http://${address.includes(':') ? `[${address}]` : address}`).hostname.toLowerCase();
+    return hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return address.toLowerCase();
+  }
+}
+
+export function observedServiceLinks(
+  hosts: Array<{ id: string; name: string; addresses?: string[] }>,
+  services: Array<{ id: string; host_id?: string; external?: boolean; ports?: number[] }>,
+  enrolled: Array<{ id: string; name: string }>,
+  snapshots: ObservedSocketSnapshot[],
+  now = Date.now(),
+): ObservedServiceLink[] {
+  const hostByName = new Map(hosts.map((host) => [host.name, host]));
+  const clientByName = new Map(enrolled.map((client) => [client.name, client]));
+  const servicesByEndpoint = new Map<string, Array<{ id: string; hostID: string }>>();
+  for (const host of hosts) {
+    const addresses = host.addresses ?? [];
+    for (const service of services) {
+      if (service.external || service.host_id !== host.id) continue;
+      for (const port of service.ports ?? []) {
+        for (const address of addresses) {
+          const key = `${normalizeIP(address)}\x00${port}`;
+          const matches = servicesByEndpoint.get(key) ?? [];
+          if (!matches.some((match) => match.id === service.id)) servicesByEndpoint.set(key, [...matches, { id: service.id, hostID: host.id }]);
+        }
+      }
+    }
+  }
+
+  const links = new Map<string, ObservedServiceLink>();
+  for (const snapshot of snapshots) {
+    const collected = Date.parse(snapshot.collected_at);
+    if (snapshot.collector_status !== 'ok' || !Number.isFinite(collected) || now - collected > 180_000 || collected - now > 60_000) continue;
+    const source = hostByName.get(snapshot.host) ?? clientByName.get(snapshot.host);
+    if (!source) continue;
+    for (const socket of snapshot.connections ?? []) {
+      if (socket.protocol !== 'tcp' || socket.state !== 'established' || !socket.remote_address || !socket.remote_port) continue;
+      const matches = servicesByEndpoint.get(`${normalizeIP(socket.remote_address)}\x00${socket.remote_port}`) ?? [];
+      if (matches.length !== 1 || matches[0].hostID === source.id || socket.count < 1) continue;
+      const key = `${source.id}\x00${matches[0].id}\x00${socket.remote_port}`;
+      const existing = links.get(key);
+      if (existing) existing.count = Math.min(4096, existing.count + socket.count);
+      else if (links.size < 256) links.set(key, { sourceHostID: source.id, sourceName: snapshot.host, serviceID: matches[0].id, protocol: 'tcp', port: socket.remote_port, count: Math.min(4096, socket.count), observedAt: snapshot.collected_at });
+    }
+  }
+  return [...links.values()].sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.serviceID.localeCompare(b.serviceID) || a.port - b.port);
+}

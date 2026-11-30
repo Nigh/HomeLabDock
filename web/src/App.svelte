@@ -10,7 +10,7 @@
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
-  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
+  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
@@ -422,7 +422,7 @@
     try {
       const response = await fetch('/api/discoveries');
       if (!response.ok) throw new Error('Discovery observations are unavailable.');
-      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[] }[] } = await response.json();
+      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[]; connections?: ObservedConnection[]; network_truncated?: boolean }[] } = await response.json();
       if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
       topologyDiscoveries = body.discoveries ?? [];
       topologyDiscoveriesAt = Date.now();

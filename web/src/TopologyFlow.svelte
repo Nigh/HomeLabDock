@@ -4,14 +4,14 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-  import { dependencyLayers } from './topologyLayout';
+  import { dependencyLayers, observedServiceLinks } from './topologyLayout';
 
-  type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[] };
+  type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
   type Service = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[] } };
   type Connection = { id: string; source: string; destination: string; type: string; protocol?: string; source_port?: number; destination_port?: number; description?: string };
   type RuntimeCandidate = { id: string; name: string; runtime: string; runtime_id: string; state: string; description?: string; sub_state?: string; unit_file_state?: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
-  type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[] };
+  type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[]; connections?: Array<{ protocol: string; remote_address?: string; remote_port?: number; state: string; count: number }>; network_truncated?: boolean };
   type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down'; checked_at: string };
   type Management = { source: string; destination: string; state: string; last_observation: string };
   type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observedAt?: string };
@@ -242,6 +242,13 @@
         graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: online ? 'management · online' : 'management · unknown', style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
       }
     }
+    if (showObserved && showCandidates && showDeclared && (relationshipFilter === 'all' || relationshipFilter === 'observed_network')) {
+      for (const link of observedServiceLinks(hosts, services, enrolled, discoveries)) {
+        const source = hostNodes.get(link.sourceHostID), target = serviceNodes.get(link.serviceID);
+        if (!source || !target) continue;
+        graphEdges.push({ id: `observed-network:${link.sourceHostID}:${link.serviceID}:${link.port}`, source, target, type: 'smoothstep', label: `TCP ${link.port} · ${link.count}`, style: 'stroke: var(--color-warning); stroke-width: 1.6; stroke-dasharray: 3 4', data: { kind: 'observed_network', sourceName: link.sourceName, serviceID: link.serviceID, protocol: link.protocol, port: link.port, count: link.count, observedAt: link.observedAt } });
+      }
+    }
     const visibleNodes = new Set(graphNodes.map((node) => node.id));
     return { nodes: graphNodes, edges: graphEdges.filter((edge) => visibleNodes.has(edge.source) && visibleNodes.has(edge.target)) };
   }
@@ -291,8 +298,8 @@
   <div class="flow-toolbar" aria-label="Topology filters">
     <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
     <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
-    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Discovery candidates <small>(up to 100)</small></label>
-    <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
+    <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Discovery candidates &amp; paths <small>(up to 100)</small></label>
+    <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option><option value="observed_network">Observed network</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
     <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
   </div>
   {#if showObserved && showCandidates}
@@ -318,7 +325,7 @@
           {#if data.kind === 'host'}
             {@const host = hosts.find((item) => item.id === data.refID)}
             {@const client = enrolled.find((item) => item.name === (host?.name ?? data.name))}
-            {#if host}<p>{host.description || host.location || host.hostname || host.id}</p><dl>{#if host.ssh_user}<div><dt>SSH user</dt><dd>{host.ssh_user}</dd></div>{/if}<div><dt>Access routes</dt><dd>{host.access_routes?.join(', ') || 'Not declared'}</dd></div></dl>{/if}
+            {#if host}<p>{host.description || host.location || host.hostname || host.id}</p><dl>{#if host.ssh_user}<div><dt>SSH user</dt><dd>{host.ssh_user}</dd></div>{/if}<div><dt>Addresses</dt><dd>{host.addresses?.join(', ') || 'Not declared'}</dd></div><div><dt>Access routes</dt><dd>{host.access_routes?.join(', ') || 'Not declared'}</dd></div></dl>{/if}
             <dl><div><dt>Management</dt><dd>{client?.connected ? 'Connected' : client ? 'Unknown' : 'No enrolled Client'}</dd></div>{#if client}<div><dt>Last seen</dt><dd>{new Date(client.last_seen).toLocaleString()}</dd></div><div><dt>SSH</dt><dd>{client.name}</dd></div>{/if}</dl>
             {#if client}<button class="text-button" type="button" onclick={() => onSelectHost(client.id)}>Open host details</button>{/if}
           {:else if data.kind === 'candidate' && data.candidate}
@@ -338,10 +345,11 @@
             <p>{data.subtitle}</p>
           {/if}
         {:else if selectedEdge}
-          {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string }}
-          <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : 'DECLARED RELATIONSHIP'}</span>
-          <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
+          {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string; sourceName?: string; serviceID?: string; protocol?: string; port?: number; count?: number; observedAt?: string }}
+          <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : detail.kind === 'observed_network' ? 'UNVERIFIED OBSERVED NETWORK' : 'DECLARED RELATIONSHIP'}</span>
+          <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : detail.kind === 'observed_network' ? `${detail.sourceName} → ${services.find((item) => item.id === detail.serviceID)?.name || detail.serviceID}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
           {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? new Date(detail.lastObservation).toLocaleString() : 'Unknown'}</dd></div></dl>
+          {:else if detail.kind === 'observed_network'}<dl><div><dt>Evidence</dt><dd>Fresh established TCP socket matched to an explicit host IP and unique declared port</dd></div><div><dt>Protocol / port</dt><dd>{detail.protocol?.toUpperCase()} {detail.port}</dd></div><div><dt>Socket count</dt><dd>{detail.count}</dd></div><div><dt>Observed</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This live observation is not verified as a durable dependency and is never saved to inventory.</p>
           {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}<dl><div><dt>Source</dt><dd>{connection.source}</dd></div><div><dt>Destination</dt><dd>{connection.destination}</dd></div><div><dt>Protocol</dt><dd>{connection.protocol || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div></dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
         {/if}
       </aside>

@@ -25,6 +25,7 @@ type Host struct {
 	Location     string   `json:"location,omitempty" yaml:"location,omitempty"`
 	OS           string   `json:"os,omitempty" yaml:"os,omitempty"`
 	Architecture string   `json:"architecture,omitempty" yaml:"architecture,omitempty"`
+	Addresses    []string `json:"addresses,omitempty" yaml:"addresses,omitempty"`
 	Tags         []string `json:"tags,omitempty" yaml:"tags,omitempty"`
 	SSHUser      string   `json:"ssh_user,omitempty" yaml:"ssh_user,omitempty"`
 	AccessRoutes []string `json:"access_routes,omitempty" yaml:"access_routes,omitempty"`
@@ -332,6 +333,17 @@ func validate(inv Inventory) error {
 			return fmt.Errorf("invalid or duplicate host id/name %q", host.ID)
 		}
 		ids[host.ID], names[host.Name] = true, true
+		if len(host.Addresses) > 16 {
+			return fmt.Errorf("host %q has more than 16 addresses", host.ID)
+		}
+		seenAddresses := map[string]bool{}
+		for _, address := range host.Addresses {
+			ip := net.ParseIP(address)
+			if ip == nil || seenAddresses[ip.String()] {
+				return fmt.Errorf("host %q has an invalid or duplicate IP address %q", host.ID, address)
+			}
+			seenAddresses[ip.String()] = true
+		}
 	}
 	serviceIDs := map[string]bool{}
 	checksPerHost := map[string]int{}

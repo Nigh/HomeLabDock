@@ -16,7 +16,7 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(root, "AGENTS.md")); err != nil {
 		t.Fatal("workspace did not generate operator guidance:", err)
 	}
-	hosts := "schema_version: 1\nhosts:\n  - id: nas-home\n    name: home-nas\n    ssh_user: ops\n"
+	hosts := "schema_version: 1\nhosts:\n  - id: nas-home\n    name: home-nas\n    addresses: [192.0.2.10, 2001:db8::10]\n    ssh_user: ops\n"
 	if err = w.Update("hosts.yaml", []byte(hosts)); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,12 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	}
 	if err = w.Update("../AGENTS.md", []byte("owned")); err == nil {
 		t.Fatal("path traversal file name was accepted")
+	}
+	if err = w.Update("hosts.yaml", []byte(strings.Replace(hosts, "192.0.2.10", "example.net", 1))); err == nil {
+		t.Fatal("non-IP host address was accepted")
+	}
+	if err = w.Update("hosts.yaml", []byte(strings.Replace(hosts, "192.0.2.10, 2001:db8::10", "2001:db8::10, 2001:0DB8:0:0:0:0:0:10", 1))); err == nil {
+		t.Fatal("duplicate canonical IP addresses were accepted")
 	}
 	invalidCheck := strings.Replace(services, "https://photos.example.net/health", "file:///etc/passwd", 1)
 	if err = w.Update("services.yaml", []byte(invalidCheck)); err == nil {
