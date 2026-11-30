@@ -33,21 +33,30 @@ type Node struct {
 }
 
 type Store struct {
-	db       *sql.DB
-	logDir   string
-	logQuota int64
-	logsMu   sync.RWMutex
+	db              *sql.DB
+	logDir          string
+	logQuota        int64
+	logRetention    time.Duration
+	metricRetention time.Duration
+	logsMu          sync.RWMutex
 }
 
 var ErrLogQuota = errors.New("log storage quota reached")
 
 func Open(path string) (*Store, error) {
-	return OpenWithLogQuota(path, 10<<30)
+	return OpenWithRetention(path, 10<<30, 30*24*time.Hour, 30*24*time.Hour)
 }
 
 func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
+	return OpenWithRetention(path, logQuota, 30*24*time.Hour, 30*24*time.Hour)
+}
+
+func OpenWithRetention(path string, logQuota int64, logRetention, metricRetention time.Duration) (*Store, error) {
 	if logQuota < 1<<20 {
 		return nil, errors.New("log quota must be at least 1 MiB")
+	}
+	if logRetention < time.Hour || metricRetention < time.Hour || logRetention > 3650*24*time.Hour || metricRetention > 3650*24*time.Hour {
+		return nil, errors.New("log and metric retention must be between one hour and ten years")
 	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -119,7 +128,7 @@ func OpenWithLogQuota(path string, logQuota int64) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, logDir: logDir, logQuota: logQuota}, nil
+	return &Store{db: db, logDir: logDir, logQuota: logQuota, logRetention: logRetention, metricRetention: metricRetention}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -274,7 +283,7 @@ func (s *Store) RecordMetrics(nodeID string, sample metrics.Snapshot) error {
 	if _, err = s.db.Exec(`INSERT OR IGNORE INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, nodeID, bucket, string(payload)); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM metrics WHERE collected_at < ?`, time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339))
+	_, err = s.db.Exec(`DELETE FROM metrics WHERE collected_at < ?`, time.Now().UTC().Add(-s.metricRetention).Format(time.RFC3339))
 	return err
 }
 
@@ -312,7 +321,7 @@ func (s *Store) AddLogs(node Node, records []logs.Record) error {
 	s.logsMu.Lock()
 	defer s.logsMu.Unlock()
 	now := time.Now().UTC()
-	if err := s.expireLogs(now.Add(-30 * 24 * time.Hour)); err != nil {
+	if err := s.expireLogs(now.Add(-s.logRetention)); err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()
@@ -329,7 +338,7 @@ func (s *Store) AddLogs(node Node, records []logs.Record) error {
 		if record.Timestamp.IsZero() || record.Timestamp.After(time.Now().Add(time.Minute)) {
 			return errors.New("log timestamp is outside the accepted retention window")
 		}
-		if record.Timestamp.Before(time.Now().Add(-30 * 24 * time.Hour)) {
+		if record.Timestamp.Before(now.Add(-s.logRetention)) {
 			continue
 		}
 		if seen[record.ID] {
@@ -408,7 +417,7 @@ func (s *Store) AddLogs(node Node, records []logs.Record) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.expireLogs(time.Now().UTC().Add(-30 * 24 * time.Hour))
+	return s.expireLogs(time.Now().UTC().Add(-s.logRetention))
 }
 
 func dirSize(dir string) (int64, error) {
@@ -536,7 +545,7 @@ func (s *Store) MaintainLogs() error {
 	s.logsMu.Lock()
 	defer s.logsMu.Unlock()
 	now := time.Now().UTC()
-	if err := s.expireLogs(now.Add(-30 * 24 * time.Hour)); err != nil {
+	if err := s.expireLogs(now.Add(-s.logRetention)); err != nil {
 		return err
 	}
 	return s.compressClosedLogs(now)

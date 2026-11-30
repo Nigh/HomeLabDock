@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -71,7 +72,15 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		}
 		logQuota = parsed
 	}
-	store, err := storage.OpenWithLogQuota(dbPath, logQuota)
+	logRetention, err := retentionDays("HOMELABDOCK_LOG_RETENTION_DAYS", 30)
+	if err != nil {
+		return nil, err
+	}
+	metricRetention, err := retentionDays("HOMELABDOCK_METRIC_RETENTION_DAYS", 30)
+	if err != nil {
+		return nil, err
+	}
+	store, err := storage.OpenWithRetention(dbPath, logQuota, logRetention, metricRetention)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +99,18 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		return nil, err
 	}
 	return &Server{adminToken: adminToken, secureCookie: secureCookie, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, log: log, sessions: map[string]time.Time{}}, nil
+}
+
+func retentionDays(name string, defaultDays int) (time.Duration, error) {
+	days := defaultDays
+	if configured := os.Getenv(name); configured != "" {
+		parsed, err := strconv.Atoi(configured)
+		if err != nil || parsed < 1 || parsed > 3650 {
+			return 0, fmt.Errorf("%s must be an integer from 1 through 3650", name)
+		}
+		days = parsed
+	}
+	return time.Duration(days) * 24 * time.Hour, nil
 }
 
 func (s *Server) Handler() http.Handler {

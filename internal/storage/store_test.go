@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/logs"
+	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -300,5 +301,38 @@ func TestLogsRespectConfiguredDiskQuota(t *testing.T) {
 	got, err := s.QueryLogs("quota-node", "", "", time.Time{}, 100, 0)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("quota-rejected batch was partially indexed: %d %v", len(got), err)
+	}
+}
+
+func TestConfiguredMetricAndLogRetention(t *testing.T) {
+	s, err := OpenWithRetention(filepath.Join(t.TempDir(), "state.db"), 1<<20, time.Hour, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("retained-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "retained-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.AddLogs(node, []logs.Record{{ID: "too-old", Timestamp: time.Now().Add(-2 * time.Hour), Message: "expired"}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.QueryLogs(node.Name, "", "", time.Time{}, 10, 0)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("log older than configured retention was kept: %+v err=%v", entries, err)
+	}
+	if _, err = s.db.Exec(`INSERT INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, node.ID, time.Now().UTC().Add(-3*time.Hour).Format(time.RFC3339), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordMetrics(node.ID, metrics.Snapshot{CollectedAt: time.Now().UTC(), MemoryTotalBytes: 100, MemoryAvailableBytes: 50, MemoryUsedPercent: 50}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = s.db.QueryRow(`SELECT count(*) FROM metrics WHERE node_id=?`, node.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("metric older than configured retention was kept: count=%d err=%v", count, err)
 	}
 }

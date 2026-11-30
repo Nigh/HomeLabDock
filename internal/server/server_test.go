@@ -23,6 +23,25 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 )
 
+func TestRetentionDaysDefaultsAndRejectsOutOfRangeValues(t *testing.T) {
+	for _, name := range []string{"HOMELABDOCK_LOG_RETENTION_DAYS", "HOMELABDOCK_METRIC_RETENTION_DAYS"} {
+		t.Setenv(name, "")
+		got, err := retentionDays(name, 30)
+		if err != nil || got != 30*24*time.Hour {
+			t.Fatalf("default retention %s = %s err=%v", name, got, err)
+		}
+		t.Setenv(name, "3651")
+		if _, err = retentionDays(name, 30); err == nil {
+			t.Fatalf("out-of-range retention for %s was accepted", name)
+		}
+		t.Setenv(name, "7")
+		got, err = retentionDays(name, 30)
+		if err != nil || got != 7*24*time.Hour {
+			t.Fatalf("configured retention %s = %s err=%v", name, got, err)
+		}
+	}
+}
+
 func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	admin := strings.Repeat("a", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())
