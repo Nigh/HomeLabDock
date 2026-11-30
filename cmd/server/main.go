@@ -26,6 +26,10 @@ func main() {
 	srv := &http.Server{Addr: addr, Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if err = app.StartWorkspaceSSH(stop); err != nil {
+		log.Error("workspace SSH startup failed", "error", err)
+		os.Exit(1)
+	}
 	app.StartStatusExport(stop)
 	app.StartLogMaintenance(stop)
 	app.StartGitSync(stop)

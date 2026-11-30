@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> This repository is an early, working implementation. The current slice includes SSH connectivity, node enrollment, host metrics, configured-file log ingestion, declared inventory, Docker, systemd, and optional PM2 discovery, per-host HTTP/TCP health checks, operational Markdown editing, guarded Git workspace synchronization, SOPS age identity provisioning, and an authenticated browser SSH terminal. FRP discovery and the administrative workspace SSH daemon remain unimplemented. See [progress](progress.md) for the current scope.
+> HomeLabDock is an evolving implementation of the connectivity and operations core. It includes reverse SSH access, observability, a Git-backed workspace, an authenticated browser terminal, and an optional OpenSSH service for the administrative workspace. FRP relationship discovery and other remaining scope are tracked in [progress](progress.md); deployment-specific acceptance still requires the target NAS and network.
 
 ## What works today
 
@@ -108,6 +108,8 @@ The Client example uses host networking so `127.0.0.1:22` reaches the host's Ope
 
 The Client and `labctl` can send Cloudflare Access service-token headers when both `HOMELABDOCK_ACCESS_CLIENT_ID` and `HOMELABDOCK_ACCESS_CLIENT_SECRET` are set. Keep these credentials outside Git. The operator still authenticates separately with the HomeLabDock administrator token or session cookie. Cloudflare Tunnel proxies HTTPS/WSS; it does not create a raw public TCP/22 endpoint. Configure Cloudflare Access policies for both the browser and service-token Client/CLI traffic.
 
+The optional administrative workspace SSH listener uses a separate OpenSSH host key and `authorized_keys` file; it never reuses managed-host credentials. See [workspace SSH](docs/ssh-workspace.md) for Cloudflare Access and direct LAN setup.
+
 ## Client and Server configuration
 
 | Variable | Component | Required | Purpose |
@@ -131,6 +133,8 @@ The Client and `labctl` can send Cloudflare Access service-token headers when bo
 | `HOMELABDOCK_SSH_TARGET` | Client | no | Fixed TCP endpoint; default `127.0.0.1:22`. Requested ports must match this configured port. |
 | `HOMELABDOCK_TERMINAL_IDENTITY` | Server | no | Optional SSH private key for browser terminal sessions; file must be outside Git and mode `0600` or stricter. Interactive password auth also works when enabled on the host. |
 | `HOMELABDOCK_TERMINAL_KNOWN_HOSTS` | Server | no | Verified OpenSSH known_hosts file; default `/data/workspace/access/known_hosts`. Strict checking stays enabled. |
+| `HOMELABDOCK_ADMIN_SSH_KEYS` | Server | no | Authorized public key file for the optional workspace SSH service; default `/data/credentials/admin_authorized_keys`. Missing or empty disables the listener. |
+| `HOMELABDOCK_ADMIN_SSH_PORT` | Server | no | Workspace SSH port; default `2222`, allowed range `1024`–`65535`. |
 | `HOMELABDOCK_ACCESS_CLIENT_ID` | Client, `labctl` | no | Cloudflare Access service-token ID. |
 | `HOMELABDOCK_ACCESS_CLIENT_SECRET` | Client, `labctl` | no | Cloudflare Access service-token secret. |
 | `HOMELABDOCK_PROC_ROOT` | Client | no | Procfs root to sample; default `/proc`, use `/host/proc` for the Compose host mount. |

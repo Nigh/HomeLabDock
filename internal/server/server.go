@@ -47,6 +47,8 @@ type Server struct {
 	logMaintenanceDone   chan struct{}
 	logMaintenanceCancel context.CancelFunc
 	logMaintenanceEvery  time.Duration
+	workspaceSSHCancel   context.CancelFunc
+	workspaceSSHDone     chan error
 	gitSync              *gitsync.Sync
 	gitRunning           atomic.Bool
 	gitCtx               context.Context
@@ -1168,6 +1170,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.logMaintenanceCancel != nil {
 		s.logMaintenanceCancel()
 	}
+	if s.workspaceSSHCancel != nil {
+		s.workspaceSSHCancel()
+	}
 	if s.statusDone != nil {
 		select {
 		case <-s.statusDone:
@@ -1178,6 +1183,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		select {
 		case <-s.logMaintenanceDone:
 		case <-ctx.Done():
+		}
+	}
+	if s.workspaceSSHDone != nil {
+		select {
+		case <-s.workspaceSSHDone:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	if s.gitDone != nil {

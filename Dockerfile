@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 FROM alpine:3.22 AS runtime-base
 RUN apk add --no-cache ca-certificates \
  && addgroup -S -g 10001 homelabdock \
- && adduser -S -D -H -u 10001 -G homelabdock homelabdock \
+ && adduser -S -D -H -u 10001 -G homelabdock -h /data/workspace -s /bin/sh homelabdock \
  && mkdir -p /data \
  && chown 10001:10001 /data
 WORKDIR /app
@@ -29,7 +29,7 @@ FROM runtime-base AS runtime
 USER 10001:10001
 
 FROM runtime-base AS server-runtime
-RUN apk add --no-cache git openssh-client
+RUN apk add --no-cache curl git jq openssh-client openssh-server ripgrep rsync zstd
 USER 10001:10001
 
 FROM server-runtime AS server

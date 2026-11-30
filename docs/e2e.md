@@ -4,15 +4,16 @@ This stack runs one Server, two Clients, two isolated OpenSSH endpoints, a sampl
 
 ## Start
 
-1. Create a local env file and an SSH key. Keep both private files out of Git:
+1. Create a local env file and two distinct SSH keys. Keep private files out of Git:
 
    ```sh
    cp deploy/e2e.env.example .env.e2e
    chmod 600 .env.e2e
-   ssh-keygen -t ed25519 -f ./e2e-operator -N ''
+   ssh-keygen -t ed25519 -f ./e2e-node-operator -N ''
+   ssh-keygen -t ed25519 -f ./e2e-admin -N ''
    ```
 
-   Set `HOMELABDOCK_ADMIN_TOKEN` to at least 32 random characters and `HOMELABDOCK_E2E_PUBLIC_KEY` to the contents of `e2e-operator.pub` in `.env.e2e`.
+   Set `HOMELABDOCK_ADMIN_TOKEN` to at least 32 random characters, `HOMELABDOCK_E2E_PUBLIC_KEY` to `e2e-node-operator.pub`, and `HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY` to `e2e-admin.pub` in `.env.e2e`.
 
 2. Start the Server and local Git remote:
 
@@ -61,17 +62,25 @@ docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory
 Set `HOMELABDOCK_SERVER=http://127.0.0.1:18080` and `HOMELABDOCK_ADMIN_TOKEN` in the workstation environment, then run:
 
 ```sh
-ssh -i ./e2e-operator -o ProxyCommand='labctl dial e2e-cn %p' ops@e2e-cn hostname
-scp -i ./e2e-operator -o ProxyCommand='labctl dial e2e-cn %p' ./docker-compose.yml ops@e2e-cn:/tmp/
+ssh -i ./e2e-node-operator -o ProxyCommand='labctl dial e2e-cn %p' ops@e2e-cn hostname
+scp -i ./e2e-node-operator -o ProxyCommand='labctl dial e2e-cn %p' ./docker-compose.yml ops@e2e-cn:/tmp/
 ```
 
-Edit an inventory file and trigger Git sync. The bare remote lives at `/data/e2e-git-remote.git` on the shared test volume; it is not a GitHub backup.
+To test the optional administrative workspace daemon, verify its generated host key fingerprint, add its public key under the `homelabdock-workspace` alias in `known_hosts`, then connect through the loopback-only test port:
+
+```sh
+docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . exec -T server ssh-keygen -lf /data/credentials/workspace_ssh_host_ed25519_key.pub
+docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . exec -T server cat /data/credentials/workspace_ssh_host_ed25519_key.pub | awk '{print "homelabdock-workspace " $1 " " $2}' >> ~/.ssh/known_hosts
+ssh -i ./e2e-admin -p 2222 -o HostKeyAlias=homelabdock-workspace -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts homelabdock@127.0.0.1 pwd
+```
+
+The command should print `/data/workspace`. Edit an inventory file and trigger Git sync. The bare remote lives at `/data/e2e-git-remote.git` on the shared test volume; it is not a GitHub backup.
 
 ## Reset
 
 ```sh
 docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . down -v
-rm -f .env.e2e e2e-operator e2e-operator.pub
+rm -f .env.e2e e2e-node-operator e2e-node-operator.pub e2e-admin e2e-admin.pub
 ```
 
 Do not mount the host Docker socket. Test SSH containers generate disposable host keys. This local stack does not verify Synology DSM compatibility or Cloudflare behavior.
