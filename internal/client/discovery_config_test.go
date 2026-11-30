@@ -34,9 +34,10 @@ func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *tes
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,
 		discoveryResult{snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "systemd-ssh", Name: "ssh.service", Runtime: "systemd", RuntimeID: "ssh.service", State: "running"}}}},
+		discoveryResult{snapshot: discovery.Snapshot{Services: []discovery.Service{{ID: "systemd-user-app", Name: "user/app.service", Runtime: "systemd", RuntimeID: "user:app.service", State: "running"}}}, err: errors.New("user systemd bus unavailable")},
 		discoveryResult{err: errors.New("PM2 daemon unavailable")},
 	)
-	if snapshot.CollectorStatus != "error" || snapshot.CollectorError != "PM2 daemon unavailable" || len(snapshot.Services) != 1 || !snapshot.Services[0].ObservedAt.Equal(at) {
+	if snapshot.CollectorStatus != "error" || !strings.Contains(snapshot.CollectorError, "PM2 daemon unavailable") || len(snapshot.Services) != 2 || !snapshot.Services[0].ObservedAt.Equal(at) || !snapshot.Services[1].ObservedAt.Equal(at) {
 		t.Fatalf("partial collector result = %+v", snapshot)
 	}
 }
