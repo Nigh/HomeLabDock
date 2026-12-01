@@ -109,6 +109,69 @@ func TestClientHostMetricUploadsHonorConfiguredBatchSize(t *testing.T) {
 	}
 }
 
+func TestDroppedQueueCountIsUploadedAndRestoredWhenRejected(t *testing.T) {
+	t.Run("accepted by server", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/logs" || r.Header.Get("Authorization") != "Bearer node-token" {
+				http.Error(w, "invalid log upload", http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				Records []struct {
+					Service string `json:"service"`
+					Source  string `json:"source"`
+					Message string `json:"message"`
+				} `json:"records"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Records) != 1 || body.Records[0].Service != "homelabdock-client" || body.Records[0].Source != "offline-queue" || !strings.Contains(body.Records[0].Message, "host-metrics queue dropped 5 records") {
+				http.Error(w, "invalid queue loss record", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		defer server.Close()
+		client, err := New(Config{ServerURL: server.URL, Name: "queue-reporter", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "node-token"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue := newMetricQueue(t.TempDir(), defaultOfflineQueueLimit)
+		if err = queue.addDropped(5); err != nil {
+			t.Fatal(err)
+		}
+		count, err := queue.DrainDropped()
+		if err != nil || count != 5 {
+			t.Fatalf("drain dropped count = %d, err=%v", count, err)
+		}
+		client.reportDroppedQueue(context.Background(), "host-metrics", count, queue.addDropped)
+		if count, err = queue.DrainDropped(); err != nil || count != 0 {
+			t.Fatalf("accepted count was not cleared: %d, err=%v", count, err)
+		}
+	})
+
+	t.Run("rejected by server", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		defer server.Close()
+		client, err := New(Config{ServerURL: server.URL, Name: "queue-retry", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "node-token"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue := newLogQueue(t.TempDir(), defaultOfflineQueueLimit)
+		if err = queue.addDropped(7); err != nil {
+			t.Fatal(err)
+		}
+		count, err := queue.DrainDropped()
+		if err != nil || count != 7 {
+			t.Fatalf("drain dropped count = %d, err=%v", count, err)
+		}
+		client.reportDroppedQueue(context.Background(), "logs", count, queue.addDropped)
+		if count, err = queue.DrainDropped(); err != nil || count != 7 {
+			t.Fatalf("rejected count was not retained: %d, err=%v", count, err)
+		}
+	})
+}
+
 func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 	var metricUploads atomic.Int32
 	var discoveryUploads atomic.Int32

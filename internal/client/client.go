@@ -595,7 +595,7 @@ func (c *Client) flushServiceMetricQueue(ctx context.Context) error {
 		if dropped, dropErr := c.serviceMetrics.DrainDropped(); dropErr != nil {
 			c.log.Warn("read dropped service metric count failed", "error", dropErr)
 		} else if dropped > 0 {
-			c.log.Warn("offline service metric buffer filled; oldest samples were dropped", "dropped", dropped)
+			c.reportDroppedQueue(ctx, "service-metrics", dropped, c.serviceMetrics.addDropped)
 		}
 	}
 	return err
@@ -830,7 +830,7 @@ func (c *Client) collectLogsOnce(ctx context.Context) {
 		if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
 			c.log.Warn("read dropped log count failed", "error", dropErr)
 		} else if dropped > 0 {
-			c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
+			c.reportDroppedQueue(ctx, "logs", dropped, c.logQueue.addDropped)
 		}
 	}
 }
@@ -870,7 +870,7 @@ func (c *Client) flushMetricQueue(ctx context.Context) error {
 		if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
 			c.log.Warn("read dropped metrics count failed", "error", dropErr)
 		} else if dropped > 0 {
-			c.log.Warn("offline metrics buffer filled; oldest samples were dropped", "dropped", dropped)
+			c.reportDroppedQueue(ctx, "host-metrics", dropped, c.queue.addDropped)
 		}
 	}
 	return err
