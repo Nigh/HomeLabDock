@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,4 +74,72 @@ func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestRunBuffersConfiguredLogsDuringUnavailableServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/node/connect", "/api/logs":
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		case "/api/node/healthchecks":
+			http.Error(w, "not enrolled", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "service.log")
+	if err := os.WriteFile(logPath, []byte("history before start\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(Config{
+		ServerURL: server.URL, Name: "offline-logs", SSH: "127.0.0.1:22", DataDir: filepath.Join(dir, "data"),
+		Token: "persistent-token", LogFiles: []string{logPath}, ReconnectMin: time.Second, ReconnectMax: time.Second,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { _ = client.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	cursorPath := filepath.Join(client.cfg.DataDir, "log-cursors.json")
+	for {
+		if _, err := os.Stat(cursorPath); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("Client did not initialize its log cursor")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("buffer while offline\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	queuePath := client.logQueue.path()
+	for {
+		data, readErr := os.ReadFile(queuePath)
+		if readErr == nil && strings.Contains(string(data), "buffer while offline") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Client did not queue offline logs: %v", readErr)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }

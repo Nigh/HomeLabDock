@@ -2,10 +2,17 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Nigh/HomeLabDock/internal/logs"
@@ -96,6 +103,76 @@ func TestFileCollectorUsesPerSourceServiceLabels(t *testing.T) {
 	records, err := c.CollectPaths([]string{path}, map[string]string{path: "api"})
 	if err != nil || len(records) != 1 || records[0].Service != "api" || records[0].Severity != "ERROR" {
 		t.Fatalf("PM2 log metadata = %#v, err=%v", records, err)
+	}
+}
+
+func TestCollectLogsPersistsAndReplaysWhileServerIsUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.log")
+	if err := os.WriteFile(path, []byte("historical line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var accepting atomic.Bool
+	var mu sync.Mutex
+	var uploaded []logs.Record
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/logs" || r.Header.Get("Authorization") != "Bearer persistent-token" {
+			http.Error(w, "unexpected request", http.StatusUnauthorized)
+			return
+		}
+		var input struct {
+			Records []logs.Record `json:"records"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if !accepting.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		mu.Lock()
+		uploaded = append(uploaded, input.Records...)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	client, err := New(Config{
+		ServerURL: server.URL, Name: "offline-log-node", SSH: "127.0.0.1:22",
+		DataDir: filepath.Join(dir, "data"), Token: "persistent-token", LogFiles: []string{path},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	client.collectLogsOnce(ctx)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("offline marker\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	client.collectLogsOnce(ctx)
+
+	queued, err := os.ReadFile(client.logQueue.path())
+	if err != nil || !strings.Contains(string(queued), "offline marker") {
+		t.Fatalf("offline log was not durably queued: data=%q err=%v", queued, err)
+	}
+	accepting.Store(true)
+	client.collectLogsOnce(ctx)
+	queued, err = os.ReadFile(client.logQueue.path())
+	if err != nil || len(queued) != 0 {
+		t.Fatalf("acknowledged log queue was not drained: data=%q err=%v", queued, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(uploaded) != 1 || uploaded[0].Message != "offline marker" {
+		t.Fatalf("replayed logs = %#v", uploaded)
 	}
 }
 

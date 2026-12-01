@@ -680,78 +680,82 @@ func (c *Client) collectLogs(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		var records []logs.Record
-		fileReady, pm2Ready, dockerReady, journalReady := false, false, false, false
-		if len(c.cfg.LogFiles) > 0 {
-			fileRecords, err := c.fileLogs.Collect()
-			if err != nil {
-				c.log.Warn("read configured logs failed", "error", err)
-			} else {
-				records = append(records, fileRecords...)
-				fileReady = true
-			}
-		}
-		if len(c.cfg.PM2Homes) > 0 {
-			pm2Records, err := c.pm2Logs.Collect(ctx)
-			if err != nil {
-				c.log.Warn("read PM2 logs failed", "error", err)
-			}
-			records = append(records, pm2Records...)
-			pm2Ready = c.pm2Logs.files.pendingState != nil
-		}
-		if c.cfg.DockerSocket != "" {
-			dockerRecords, err := c.dockerLogs.Collect(ctx)
-			if err != nil {
-				c.log.Warn("read Docker logs failed", "error", err)
-			}
-			records = append(records, dockerRecords...)
-			dockerReady = c.dockerLogs.pending != nil
-		}
-		if c.cfg.JournalLogs {
-			journalRecords, err := c.journalLogs.Collect(ctx)
-			if err != nil {
-				c.log.Warn("read systemd journal failed", "error", err)
-			}
-			records = append(records, journalRecords...)
-			journalReady = c.journalLogs.pending != nil
-		}
-		if err := c.logQueue.Enqueue(records); err != nil {
-			c.log.Error("persist offline logs failed", "error", err)
-		} else {
-			if fileReady {
-				if err := c.fileLogs.Commit(); err != nil {
-					c.log.Error("persist file log cursors failed", "error", err)
-				}
-			}
-			if pm2Ready {
-				if err := c.pm2Logs.Commit(); err != nil {
-					c.log.Error("persist PM2 log cursors failed", "error", err)
-				}
-			}
-			if dockerReady {
-				if err := c.dockerLogs.Commit(); err != nil {
-					c.log.Error("persist Docker log cursors failed", "error", err)
-				}
-			}
-			if journalReady {
-				if err := c.journalLogs.Commit(); err != nil {
-					c.log.Error("persist journal cursor failed", "error", err)
-				}
-			}
-			if err := c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
-				c.log.Warn("log upload failed", "error", err)
-			} else if err == nil {
-				if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
-					c.log.Warn("read dropped log count failed", "error", dropErr)
-				} else if dropped > 0 {
-					c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
-				}
-			}
-		}
+		c.collectLogsOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) collectLogsOnce(ctx context.Context) {
+	var records []logs.Record
+	fileReady, pm2Ready, dockerReady, journalReady := false, false, false, false
+	if len(c.cfg.LogFiles) > 0 {
+		fileRecords, err := c.fileLogs.Collect()
+		if err != nil {
+			c.log.Warn("read configured logs failed", "error", err)
+		} else {
+			records = append(records, fileRecords...)
+			fileReady = true
+		}
+	}
+	if len(c.cfg.PM2Homes) > 0 {
+		pm2Records, err := c.pm2Logs.Collect(ctx)
+		if err != nil {
+			c.log.Warn("read PM2 logs failed", "error", err)
+		}
+		records = append(records, pm2Records...)
+		pm2Ready = c.pm2Logs.files.pendingState != nil
+	}
+	if c.cfg.DockerSocket != "" {
+		dockerRecords, err := c.dockerLogs.Collect(ctx)
+		if err != nil {
+			c.log.Warn("read Docker logs failed", "error", err)
+		}
+		records = append(records, dockerRecords...)
+		dockerReady = c.dockerLogs.pending != nil
+	}
+	if c.cfg.JournalLogs {
+		journalRecords, err := c.journalLogs.Collect(ctx)
+		if err != nil {
+			c.log.Warn("read systemd journal failed", "error", err)
+		}
+		records = append(records, journalRecords...)
+		journalReady = c.journalLogs.pending != nil
+	}
+	if err := c.logQueue.Enqueue(records); err != nil {
+		c.log.Error("persist offline logs failed", "error", err)
+		return
+	}
+	if fileReady {
+		if err := c.fileLogs.Commit(); err != nil {
+			c.log.Error("persist file log cursors failed", "error", err)
+		}
+	}
+	if pm2Ready {
+		if err := c.pm2Logs.Commit(); err != nil {
+			c.log.Error("persist PM2 log cursors failed", "error", err)
+		}
+	}
+	if dockerReady {
+		if err := c.dockerLogs.Commit(); err != nil {
+			c.log.Error("persist Docker log cursors failed", "error", err)
+		}
+	}
+	if journalReady {
+		if err := c.journalLogs.Commit(); err != nil {
+			c.log.Error("persist journal cursor failed", "error", err)
+		}
+	}
+	if err := c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
+		c.log.Warn("log upload failed", "error", err)
+	} else if err == nil {
+		if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
+			c.log.Warn("read dropped log count failed", "error", dropErr)
+		} else if dropped > 0 {
+			c.log.Warn("offline log buffer filled; oldest records were dropped", "dropped", dropped)
 		}
 	}
 }

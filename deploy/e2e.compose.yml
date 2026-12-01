@@ -82,8 +82,10 @@ services:
       HOMELABDOCK_SSH_TARGET: ssh-test-a:22
       HOMELABDOCK_DATA_DIR: /data
       HOMELABDOCK_PROC_ROOT: /proc
+      HOMELABDOCK_LOG_FILES: /e2e.log
     volumes:
       - e2e-cn-data:/data
+      - ${HOMELABDOCK_E2E_CN_LOG:?Set the e2e client log path}:/e2e.log:ro
     depends_on:
       server:
         condition: service_healthy
@@ -102,8 +104,10 @@ services:
       HOMELABDOCK_SSH_TARGET: ssh-test-b:22
       HOMELABDOCK_DATA_DIR: /data
       HOMELABDOCK_PROC_ROOT: /proc
+      HOMELABDOCK_LOG_FILES: /e2e.log
     volumes:
       - e2e-us-data:/data
+      - ${HOMELABDOCK_E2E_US_LOG:?Set the e2e client log path}:/e2e.log:ro
     depends_on:
       server:
         condition: service_healthy

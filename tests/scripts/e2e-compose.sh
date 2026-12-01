@@ -9,13 +9,20 @@ docker compose version >/dev/null
 
 tmp=$(mktemp -d)
 project="homelabdock-e2e-$$"
-port=$((18000 + ($$ % 2000)))
+port=0
 mkdir -p "$tmp/data"
+printf 'seeded before Client startup\n' >"$tmp/cn.log"
+printf 'seeded before Client startup\n' >"$tmp/us.log"
 chmod 0711 "$tmp"
 export HOMELABDOCK_E2E_DATA_DIR="$tmp/data"
 export COMPOSE_PROJECT_NAME=$project
 export COMPOSE_FILE="$root/deploy/e2e.compose.yml:$root/deploy/e2e.backup.compose.yml"
 compose() { docker compose --project-name "$project" --file "$root/deploy/e2e.compose.yml" --file "$root/deploy/e2e.backup.compose.yml" --env-file "$tmp/e2e.env" "$@"; }
+refresh_server_url() {
+	port=${1##*:}
+	base="http://127.0.0.1:$port"
+	export HOMELABDOCK_SERVER=$base
+}
 cleanup() {
 	status=$?
 	compose stop server >/dev/null 2>&1 || true
@@ -35,11 +42,14 @@ HOMELABDOCK_E2E_HTTP_PORT=$port
 HOMELABDOCK_E2E_DATA_DIR=$tmp/data
 HOMELABDOCK_E2E_PUBLIC_KEY='$public_key'
 HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY='$public_key'
+HOMELABDOCK_E2E_CN_LOG=$tmp/cn.log
+HOMELABDOCK_E2E_US_LOG=$tmp/us.log
 EOF
 go build -o "$tmp/labctl" "$root/cmd/labctl"
 
 compose up --detach --build git-remote-init server ssh-test-a ssh-test-b sample-web
-base="http://127.0.0.1:$port"
+mapped_port=$(compose port server 8080)
+refresh_server_url "$mapped_port"
 ready=0
 for _ in $(seq 1 90); do
 	if curl --silent --fail "$base/healthz" >/dev/null; then ready=1; break; fi
@@ -102,7 +112,8 @@ scp_node() {
 		-o "HostKeyAlias=$node" -o "ProxyCommand=$tmp/labctl dial %h %p" "$src" "$dst"
 }
 
-compose up --detach client-cn client-us
+compose build client-cn client-us
+compose up --detach --no-deps client-cn client-us
 node_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
 		jq -e '[.nodes[] | select(.connected)] | map(.name) | sort | . == ["e2e-cn", "e2e-us"]' >/dev/null
@@ -116,7 +127,7 @@ done
 
 checks_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/healthchecks?service_id=sample-web" |
-		jq -e '[.checks[] | select(.state == "healthy") | .probe_node] | unique | sort | . == ["e2e-cn", "e2e-us"]' >/dev/null
+		jq -e '[(.checks // [])[] | select(.state == "healthy") | .probe_node] | unique | sort | . == ["e2e-cn", "e2e-us"]' >/dev/null
 }
 ready=0
 for _ in $(seq 1 90); do
@@ -136,10 +147,65 @@ for node in e2e-cn e2e-us; do
 	ssh_node "$node" "cat /tmp/$node.txt" | grep -Fx "file-transfer-$node" >/dev/null
 done
 
+offline_marker="offline-queue-$(date +%s)-$$"
+cursor_ready=0
+for _ in $(seq 1 30); do
+	if compose exec --no-TTY client-cn grep -F '"/e2e.log"' /data/log-cursors.json >/dev/null 2>&1; then cursor_ready=1; break; fi
+	sleep 1
+done
+[ "$cursor_ready" -eq 1 ] || { echo "Client did not initialize the configured log cursor" >&2; exit 1; }
+compose stop server
+sample_id=$(compose ps -q sample-web)
+[ -n "$sample_id" ] && [ "$(docker inspect --format '{{.State.Running}}' "$sample_id")" = true ] || {
+	echo "managed sample service stopped with the HomeLabDock Server" >&2
+	exit 1
+}
+compose exec --no-TTY client-us wget -qO- http://sample-web/ | grep -q '<title>Welcome to nginx!</title>' || {
+	echo "managed sample service was unavailable while the HomeLabDock Server was offline" >&2
+	exit 1
+}
+printf '%s\n' "$offline_marker" >>"$tmp/cn.log"
+compose restart client-cn
+queued=0
+for _ in $(seq 1 30); do
+	if compose exec --no-TTY client-cn grep -F "$offline_marker" /data/logs.queue.jsonl >/dev/null 2>&1; then queued=1; break; fi
+	sleep 1
+done
+[ "$queued" -eq 1 ] || {
+	echo "Client did not buffer logs while the Server was offline" >&2
+	compose exec --no-TTY client-cn sh -c 'env | grep HOMELABDOCK_LOG_FILES; ls -la /data; ls -l /e2e.log; cat /e2e.log; cat /data/log-cursors.json 2>/dev/null; tail -n 5 /data/logs.queue.jsonl 2>/dev/null' >&2 || true
+	compose logs --no-color client-cn server >&2 || true
+	exit 1
+}
+compose start server
+refresh_server_url "$(compose port server 8080)"
+ready=0
+for _ in $(seq 1 90); do
+	if curl --silent --fail "$base/healthz" >/dev/null && node_ready; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || {
+	echo "Client did not reconnect after short Server outage" >&2
+	curl --silent -H "Authorization: Bearer $admin_token" "$base/api/nodes" >&2 || true
+	compose logs --no-color client-cn server >&2 || true
+	exit 1
+}
+logs_replayed() {
+	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/logs?host=e2e-cn&q=$offline_marker&limit=10" |
+		jq -e --arg marker "$offline_marker" '[(.logs // [])[] | select(.message == $marker)] | length == 1' >/dev/null
+}
+ready=0
+for _ in $(seq 1 90); do
+	if logs_replayed; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "offline Client log was not durably replayed after reconnect" >&2; exit 1; }
+
 HOMELABDOCK_BACKUP_DATA_DIR="$tmp/data" sh "$root/scripts/backup.sh" "$tmp/server-backup.tar.gz"
 docker run --rm --user 0:0 --network none -v "$tmp/data:/data" --entrypoint sh homelabdock/server:e2e \
 	-ec 'printf "created after backup\n" > /data/restore-sentinel'
 HOMELABDOCK_BACKUP_DATA_DIR="$tmp/data" sh "$root/scripts/restore.sh" "$tmp/server-backup.tar.gz"
+refresh_server_url "$(compose port server 8080)"
 [ ! -e "$tmp/data/restore-sentinel" ] || { echo "restore did not replace newer data" >&2; exit 1; }
 
 ready=0
@@ -156,4 +222,4 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, SSH/SCP verified through both reverse streams, and Server backup/restore recovered the workspace and Client connections."
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, and Server backup/restore recovered the workspace and Client connections."
