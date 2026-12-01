@@ -653,13 +653,20 @@ func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *
 				http.Error(w, "bad request", 400)
 				return
 			}
-			_ = json.NewEncoder(w).Encode([]containerSummary{{ID: "abc123", Names: []string{"/web-1"}, Image: "nginx:1.27", State: "running", Status: "Up 3 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "site", "com.docker.compose.service": "web", "com.docker.compose.container-number": "1"}}})
+			_ = json.NewEncoder(w).Encode([]containerSummary{
+				{ID: "abc123", Names: []string{"/web-1"}, Image: "nginx:1.27", State: "running", Status: "Up 3 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "site", "com.docker.compose.service": "web", "com.docker.compose.container-number": "1"}},
+				{ID: "abc456", Names: []string{"/old-worker"}, Image: "worker:1.0", State: "exited", Status: "Exited (17)"},
+			})
 		case "/v1.44/containers/abc123/stats":
 			if r.URL.Query().Get("stream") != "false" {
 				http.Error(w, "bad request", 400)
 				return
 			}
 			_, _ = io.WriteString(w, `{"cpu_stats":{"cpu_usage":{"total_usage":300,"percpu_usage":[1,1]},"system_cpu_usage":1000,"online_cpus":2},"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":900},"memory_stats":{"usage":1000,"limit":2000,"stats":{"total_inactive_file":200}}}`)
+		case "/v1.44/containers/abc123/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"RestartCount": 2, "State": map[string]any{"StartedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), "FinishedAt": "0001-01-01T00:00:00Z", "ExitCode": 0}})
+		case "/v1.44/containers/abc456/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"RestartCount": 3, "State": map[string]any{"StartedAt": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), "FinishedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), "ExitCode": 17}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -670,8 +677,16 @@ func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.CollectorStatus != "ok" || len(snapshot.Services) != 1 || snapshot.Services[0].ComposeService != "web" || snapshot.Services[0].State != "running" {
+	if snapshot.CollectorStatus != "ok" || len(snapshot.Services) != 2 {
 		t.Fatalf("Docker observation: %+v", snapshot)
+	}
+	services := map[string]Service{}
+	for _, service := range snapshot.Services {
+		services[service.RuntimeID] = service
+	}
+	running, exited := services["abc123"], services["abc456"]
+	if running.ComposeService != "web" || running.State != "running" || running.RestartCount == nil || *running.RestartCount != 2 || running.StartedAt == nil || running.ExitCode != nil || exited.State != "exited" || exited.RestartCount == nil || *exited.RestartCount != 3 || exited.StartedAt == nil || exited.ExitCode == nil || *exited.ExitCode != 17 || snapshot.DetailsTruncated {
+		t.Fatalf("Docker inspect metadata: running=%+v exited=%+v truncated=%t", running, exited, snapshot.DetailsTruncated)
 	}
 	if len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].MemoryUsedBytes != 800 || snapshot.ServiceMetrics[0].MemoryLimitBytes != 2000 || snapshot.ServiceMetrics[0].CPUPercent == nil || *snapshot.ServiceMetrics[0].CPUPercent != 400 {
 		t.Fatalf("Docker resource metrics: %+v", snapshot.ServiceMetrics)
@@ -795,10 +810,16 @@ func TestSnapshotRejectsUnboundOrInvalidServiceMetrics(t *testing.T) {
 		t.Fatal("unbounded service metric batch was accepted")
 	}
 	restartCount := uint64(2)
-	serviceWithPM2Data := base
-	serviceWithPM2Data.Services = []Service{{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", RestartCount: &restartCount, ObservedAt: at}}
-	if serviceWithPM2Data.Validate(at) == nil {
-		t.Fatal("PM2 lifecycle metadata on a Docker candidate was accepted")
+	dockerLifecycle := base
+	started := at.Add(-time.Minute)
+	dockerLifecycle.Services = []Service{{ID: "docker-web", Name: "web", Runtime: "docker", RuntimeID: "container-1", State: "running", RestartCount: &restartCount, StartedAt: &started, ObservedAt: at}}
+	if err := dockerLifecycle.Validate(at); err != nil {
+		t.Fatalf("Docker lifecycle metadata was rejected: %v", err)
+	}
+	invalidLifecycle := base
+	invalidLifecycle.Services = []Service{{ID: "docker-web", Name: "web", Runtime: "process", RuntimeID: "nginx", State: "running", RestartCount: &restartCount, ObservedAt: at}}
+	if invalidLifecycle.Validate(at) == nil {
+		t.Fatal("Docker restart metadata on a process candidate was accepted")
 	}
 	futureStart := at.Add(2 * time.Minute)
 	serviceWithFutureStart := base

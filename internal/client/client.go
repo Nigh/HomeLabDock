@@ -654,6 +654,7 @@ func combineDiscoveryResultsAtOffset(at time.Time, metricOffset int, results ...
 			serviceMetrics = append(serviceMetrics, sample)
 		}
 		snapshot.MetricsTruncated = snapshot.MetricsTruncated || result.snapshot.MetricsTruncated
+		snapshot.DetailsTruncated = snapshot.DetailsTruncated || result.snapshot.DetailsTruncated
 		snapshot.Connections = append(snapshot.Connections, result.snapshot.Connections...)
 		snapshot.NetworkTruncated = snapshot.NetworkTruncated || result.snapshot.NetworkTruncated
 	}

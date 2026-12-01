@@ -128,7 +128,7 @@ func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) 
 		cpu := float64((i + 1) * 10)
 		service.ObservedAt = at
 		sample := discovery.ServiceMetric{ServiceID: service.ID, CollectedAt: at, CPUPercent: &cpu, MemoryUsedBytes: uint64((i + 1) * 100), MemoryLimitBytes: 1000}
-		if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: []discovery.Service{service}, ServiceMetrics: []discovery.ServiceMetric{sample}}); err != nil {
+		if err = s.RecordDiscovery(node.ID, discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: []discovery.Service{service}, ServiceMetrics: []discovery.ServiceMetric{sample}, DetailsTruncated: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -137,7 +137,7 @@ func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) 
 		t.Fatalf("downsampled service metrics = %+v, err=%v", points, err)
 	}
 	latest, err := s.Discoveries(node.ID)
-	if err != nil || len(latest) != 1 || len(latest[0].ServiceMetrics) != 1 || latest[0].ServiceMetrics[0].MemoryUsedBytes != 400 {
+	if err != nil || len(latest) != 1 || len(latest[0].ServiceMetrics) != 1 || latest[0].ServiceMetrics[0].MemoryUsedBytes != 400 || !latest[0].DetailsTruncated {
 		t.Fatalf("latest discovery omitted current service metrics: %+v, err=%v", latest, err)
 	}
 	if _, err = s.ServiceMetricHistory(node.ID, service.ID, start, start, 2); err == nil {

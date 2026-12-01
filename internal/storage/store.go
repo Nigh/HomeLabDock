@@ -1308,6 +1308,7 @@ type ObservedDiscovery struct {
 	Services         []discovery.Service           `json:"services"`
 	ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
 	MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
+	DetailsTruncated bool                          `json:"service_details_truncated,omitempty"`
 	Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
 	NetworkTruncated bool                          `json:"network_truncated,omitempty"`
 }
@@ -1396,9 +1397,10 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 		Services         []discovery.Service           `json:"services"`
 		ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
 		MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
+		DetailsTruncated bool                          `json:"service_details_truncated,omitempty"`
 		Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
 		NetworkTruncated bool                          `json:"network_truncated,omitempty"`
-	}{snapshot.CollectedAt, snapshot.Collectors, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
+	}{snapshot.CollectedAt, snapshot.Collectors, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.DetailsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
 	if err != nil {
 		return err
 	}
@@ -1628,6 +1630,7 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 			Services         []discovery.Service           `json:"services"`
 			ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics"`
 			MetricsTruncated bool                          `json:"service_metrics_truncated"`
+			DetailsTruncated bool                          `json:"service_details_truncated"`
 			Connections      []discovery.NetworkConnection `json:"connections"`
 			NetworkTruncated bool                          `json:"network_truncated"`
 		}
@@ -1638,6 +1641,7 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 		item.Collectors = snapshot.Collectors
 		item.ServiceMetrics = snapshot.ServiceMetrics
 		item.MetricsTruncated = snapshot.MetricsTruncated
+		item.DetailsTruncated = snapshot.DetailsTruncated
 		item.Connections = snapshot.Connections
 		item.NetworkTruncated = snapshot.NetworkTruncated
 		out = append(out, item)

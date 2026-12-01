@@ -26,8 +26,9 @@ const (
 )
 
 type Docker struct {
-	socket     string
-	statsStart int
+	socket       string
+	statsStart   int
+	detailsStart int
 }
 
 func NewDocker(socket string) *Docker { return &Docker{socket: socket} }
@@ -122,6 +123,21 @@ type containerSummary struct {
 	} `json:"Ports"`
 }
 
+type dockerServiceDetails struct {
+	startedAt    *time.Time
+	restartCount *uint64
+	exitCode     *int
+}
+
+type dockerInspect struct {
+	RestartCount *int `json:"RestartCount"`
+	State        struct {
+		StartedAt  string `json:"StartedAt"`
+		FinishedAt string `json:"FinishedAt"`
+		ExitCode   *int   `json:"ExitCode"`
+	} `json:"State"`
+}
+
 func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 	client, closeClient, apiVersion, err := d.apiClient(ctx)
 	if err != nil {
@@ -161,11 +177,35 @@ func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 	}
 	snapshot := Normalize(containers, time.Now().UTC())
 	statsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	metrics, truncated, metricErr := d.collectServiceMetrics(statsCtx, client, apiVersion, containers, snapshot.Services, snapshot.CollectedAt)
+	var metrics []ServiceMetric
+	var details map[string]dockerServiceDetails
+	var truncated, detailsTruncated bool
+	var metricErr, detailsErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		metrics, truncated, metricErr = d.collectServiceMetrics(statsCtx, client, apiVersion, containers, snapshot.Services, snapshot.CollectedAt)
+	}()
+	go func() {
+		defer wg.Done()
+		details, detailsTruncated, detailsErr = d.collectServiceDetails(statsCtx, client, apiVersion, containers, snapshot.CollectedAt)
+	}()
+	wg.Wait()
 	cancel()
 	snapshot.ServiceMetrics = metrics
 	snapshot.MetricsTruncated = truncated
-	return snapshot, metricErr
+	snapshot.DetailsTruncated = detailsTruncated
+	for i := range snapshot.Services {
+		if detail, ok := details[snapshot.Services[i].RuntimeID]; ok {
+			snapshot.Services[i].StartedAt = detail.startedAt
+			snapshot.Services[i].RestartCount = detail.restartCount
+			if snapshot.Services[i].State == "exited" || snapshot.Services[i].State == "dead" {
+				snapshot.Services[i].ExitCode = detail.exitCode
+			}
+		}
+	}
+	return snapshot, errors.Join(metricErr, detailsErr)
 }
 
 // ComposeHealth returns the aggregate Docker health state for one Compose project/service pair.
@@ -288,6 +328,110 @@ type dockerStats struct {
 		Limit uint64            `json:"limit"`
 		Stats map[string]uint64 `json:"stats"`
 	} `json:"memory_stats"`
+}
+
+func (d *Docker) collectServiceDetails(ctx context.Context, client *http.Client, apiVersion string, containers []containerSummary, at time.Time) (map[string]dockerServiceDetails, bool, error) {
+	ordered := append([]containerSummary(nil), containers...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	if len(ordered) == 0 {
+		return nil, false, nil
+	}
+	start := d.detailsStart % len(ordered)
+	count := min(len(ordered), maxDockerMetricSamples)
+	d.detailsStart = (start + count) % len(ordered)
+	selected := make([]containerSummary, count)
+	for i := range selected {
+		selected[i] = ordered[(start+i)%len(ordered)]
+	}
+	type result struct {
+		id      string
+		details dockerServiceDetails
+		err     error
+	}
+	jobs := make(chan containerSummary)
+	results := make(chan result, len(selected))
+	workers := min(dockerMetricWorkers, len(selected))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for container := range jobs {
+				detail, err := readDockerServiceDetails(ctx, client, apiVersion, container.ID, at)
+				results <- result{id: container.ID, details: detail, err: err}
+			}
+		}()
+	}
+feedJobs:
+	for _, container := range selected {
+		select {
+		case jobs <- container:
+		case <-ctx.Done():
+			break feedJobs
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+	details := make(map[string]dockerServiceDetails, len(selected))
+	failed := 0
+	for result := range results {
+		if result.err != nil {
+			failed++
+			continue
+		}
+		details[result.id] = result.details
+	}
+	truncated := len(ordered) > maxDockerMetricSamples
+	if ctx.Err() != nil {
+		return details, truncated, ctx.Err()
+	}
+	if failed > 0 {
+		return details, truncated, fmt.Errorf("Docker metadata unavailable for %d containers", failed)
+	}
+	return details, truncated, nil
+}
+
+func readDockerServiceDetails(ctx context.Context, client *http.Client, apiVersion, containerID string, at time.Time) (dockerServiceDetails, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(containerID) + "/json"}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return dockerServiceDetails{}, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return dockerServiceDetails{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return dockerServiceDetails{}, fmt.Errorf("Docker inspect returned %s", response.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+	if err != nil {
+		return dockerServiceDetails{}, err
+	}
+	if len(data) > 1<<20 {
+		return dockerServiceDetails{}, errors.New("Docker inspect response exceeds 1 MiB")
+	}
+	var inspect dockerInspect
+	if err = json.Unmarshal(data, &inspect); err != nil {
+		return dockerServiceDetails{}, fmt.Errorf("decode Docker inspect: %w", err)
+	}
+	detail := dockerServiceDetails{}
+	if inspect.RestartCount != nil && *inspect.RestartCount >= 0 {
+		restarts := uint64(*inspect.RestartCount)
+		detail.restartCount = &restarts
+	}
+	if started, parseErr := time.Parse(time.RFC3339Nano, inspect.State.StartedAt); parseErr == nil && !started.IsZero() && !started.After(at.Add(time.Minute)) {
+		started = started.UTC()
+		detail.startedAt = &started
+	}
+	if finished, parseErr := time.Parse(time.RFC3339Nano, inspect.State.FinishedAt); parseErr == nil && !finished.IsZero() && !finished.After(at.Add(time.Minute)) && inspect.State.ExitCode != nil && *inspect.State.ExitCode >= 0 && *inspect.State.ExitCode <= 255 {
+		exitCode := *inspect.State.ExitCode
+		detail.exitCode = &exitCode
+	}
+	return detail, nil
 }
 
 func (d *Docker) collectServiceMetrics(ctx context.Context, client *http.Client, apiVersion string, containers []containerSummary, services []Service, at time.Time) ([]ServiceMetric, bool, error) {
