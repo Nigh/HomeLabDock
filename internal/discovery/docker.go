@@ -12,13 +12,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	dockerAPIVersion       = "v1.41"
+	dockerAPIVersionMin    = "1.40"
+	dockerAPIVersionMax    = "1.44"
 	maxDockerMetricSamples = 128
 	dockerMetricWorkers    = 8
 )
@@ -30,18 +32,77 @@ type Docker struct {
 
 func NewDocker(socket string) *Docker { return &Docker{socket: socket} }
 
-func (d *Docker) apiClient() (*http.Client, func(), error) {
+func (d *Docker) apiClient(ctx context.Context) (*http.Client, func(), string, error) {
 	if d.socket == "" {
-		return nil, nil, fmt.Errorf("Docker discovery is disabled")
+		return nil, nil, "", fmt.Errorf("Docker discovery is disabled")
 	}
 	path, err := filepath.Abs(d.socket)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", path)
 	}}
-	return &http.Client{Transport: transport, Timeout: 8 * time.Second}, transport.CloseIdleConnections, nil
+	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	version, err := negotiateDockerAPIVersion(ctx, client)
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, nil, "", err
+	}
+	return client, transport.CloseIdleConnections, version, nil
+}
+
+func negotiateDockerAPIVersion(ctx context.Context, client *http.Client) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/version", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Docker Engine version unavailable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("Docker Engine version returned %s", resp.Status)
+	}
+	var daemon struct {
+		APIVersion string `json:"ApiVersion"`
+		MinVersion string `json:"MinAPIVersion"`
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&daemon); err != nil {
+		return "", fmt.Errorf("decode Docker Engine version: %w", err)
+	}
+	serverMax, err := parseDockerAPIVersion(daemon.APIVersion)
+	if err != nil {
+		return "", fmt.Errorf("invalid Docker Engine API version: %w", err)
+	}
+	serverMin := 12
+	if daemon.MinVersion != "" {
+		serverMin, err = parseDockerAPIVersion(daemon.MinVersion)
+		if err != nil {
+			return "", fmt.Errorf("invalid Docker Engine minimum API version: %w", err)
+		}
+	}
+	clientMin, _ := parseDockerAPIVersion(dockerAPIVersionMin)
+	clientMax, _ := parseDockerAPIVersion(dockerAPIVersionMax)
+	selected := min(serverMax, clientMax)
+	if selected < max(serverMin, clientMin) {
+		return "", fmt.Errorf("Docker Engine API range 1.%02d–1.%02d is unsupported", serverMin, serverMax)
+	}
+	return fmt.Sprintf("v1.%02d", selected), nil
+}
+
+func parseDockerAPIVersion(value string) (int, error) {
+	parts := strings.Split(value, ".")
+	if len(parts) != 2 || parts[0] != "1" {
+		return 0, errors.New("expected major.minor version")
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil || minor < 0 || minor > 99 {
+		return 0, errors.New("invalid minor version")
+	}
+	return minor, nil
 }
 
 type containerSummary struct {
@@ -57,12 +118,12 @@ type containerSummary struct {
 }
 
 func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
-	client, closeClient, err := d.apiClient()
+	client, closeClient, apiVersion, err := d.apiClient(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	defer closeClient()
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/json"}
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/json"}
 	q := u.Query()
 	q.Set("all", "1")
 	u.RawQuery = q.Encode()
@@ -95,7 +156,7 @@ func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 	}
 	snapshot := Normalize(containers, time.Now().UTC())
 	statsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	metrics, truncated, metricErr := d.collectServiceMetrics(statsCtx, client, containers, snapshot.Services, snapshot.CollectedAt)
+	metrics, truncated, metricErr := d.collectServiceMetrics(statsCtx, client, apiVersion, containers, snapshot.Services, snapshot.CollectedAt)
 	cancel()
 	snapshot.ServiceMetrics = metrics
 	snapshot.MetricsTruncated = truncated
@@ -107,12 +168,12 @@ func (d *Docker) ComposeHealth(ctx context.Context, project, service string) (st
 	if !dockerLabelValue.MatchString(project) || !dockerLabelValue.MatchString(service) {
 		return "unknown", fmt.Errorf("invalid Docker Compose health selector")
 	}
-	client, closeClient, err := d.apiClient()
+	client, closeClient, apiVersion, err := d.apiClient(ctx)
 	if err != nil {
 		return "unknown", err
 	}
 	defer closeClient()
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/json"}
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/json"}
 	filters, _ := json.Marshal(map[string][]string{"label": {
 		"com.docker.compose.project=" + project,
 		"com.docker.compose.service=" + service,
@@ -150,7 +211,7 @@ func (d *Docker) ComposeHealth(ctx context.Context, project, service string) (st
 		if container.State != "running" {
 			return "down", nil
 		}
-		state, checkErr := readDockerHealth(ctx, client, container.ID)
+		state, checkErr := readDockerHealth(ctx, client, apiVersion, container.ID)
 		if checkErr != nil {
 			unknown = true
 			continue
@@ -171,8 +232,8 @@ func (d *Docker) ComposeHealth(ctx context.Context, project, service string) (st
 
 var dockerLabelValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
-func readDockerHealth(ctx context.Context, client *http.Client, id string) (string, error) {
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/" + url.PathEscape(id) + "/json"}
+func readDockerHealth(ctx context.Context, client *http.Client, apiVersion, id string) (string, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(id) + "/json"}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", err
@@ -224,7 +285,7 @@ type dockerStats struct {
 	} `json:"memory_stats"`
 }
 
-func (d *Docker) collectServiceMetrics(ctx context.Context, client *http.Client, containers []containerSummary, services []Service, at time.Time) ([]ServiceMetric, bool, error) {
+func (d *Docker) collectServiceMetrics(ctx context.Context, client *http.Client, apiVersion string, containers []containerSummary, services []Service, at time.Time) ([]ServiceMetric, bool, error) {
 	byContainer := make(map[string]string, len(services))
 	for _, service := range services {
 		if service.State == "running" {
@@ -255,7 +316,7 @@ func (d *Docker) collectServiceMetrics(ctx context.Context, client *http.Client,
 		go func() {
 			defer wg.Done()
 			for container := range jobs {
-				metric, err := readDockerServiceMetric(ctx, client, container.ID, byContainer[container.ID], at)
+				metric, err := readDockerServiceMetric(ctx, client, apiVersion, container.ID, byContainer[container.ID], at)
 				results <- result{metric, err}
 			}
 		}()
@@ -302,8 +363,8 @@ func (d *Docker) nextStatsBatch(running []containerSummary) ([]containerSummary,
 	return selected, len(running) > maxDockerMetricSamples
 }
 
-func readDockerServiceMetric(ctx context.Context, client *http.Client, containerID, serviceID string, at time.Time) (ServiceMetric, error) {
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerAPIVersion + "/containers/" + url.PathEscape(containerID) + "/stats"}
+func readDockerServiceMetric(ctx context.Context, client *http.Client, apiVersion, containerID, serviceID string, at time.Time) (ServiceMetric, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(containerID) + "/stats"}
 	u.RawQuery = "stream=false"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {

@@ -418,13 +418,15 @@ func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1.41/containers/json":
+		case "/version":
+			_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.52", "MinAPIVersion": "1.44"})
+		case "/v1.44/containers/json":
 			if r.URL.Query().Get("all") != "1" {
 				http.Error(w, "bad request", 400)
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]containerSummary{{ID: "abc123", Names: []string{"/web-1"}, Image: "nginx:1.27", State: "running", Status: "Up 3 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "site", "com.docker.compose.service": "web", "com.docker.compose.container-number": "1"}}})
-		case "/v1.41/containers/abc123/stats":
+		case "/v1.44/containers/abc123/stats":
 			if r.URL.Query().Get("stream") != "false" {
 				http.Error(w, "bad request", 400)
 				return
@@ -464,6 +466,8 @@ func TestDockerComposeHealthUsesEngineHealthAndDistinguishesUnknown(t *testing.T
 	healthByID := map[string]string{}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/version":
+			_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.41", "MinAPIVersion": "1.24"})
 		case "/v1.41/containers/json":
 			if r.URL.Query().Get("all") != "1" || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=site") || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.service=web") {
 				http.Error(w, "bad request", http.StatusBadRequest)
