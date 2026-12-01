@@ -55,6 +55,13 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 	if err != nil || disk.DiskTotalBytes == 0 || disk.DiskAvailableBytes == 0 || disk.DiskUsedPercent == nil {
 		t.Fatalf("optional filesystem metrics unavailable: %+v err=%v", disk, err)
 	}
+	if err = os.Remove(filepath.Join(root, "diskstats")); err != nil {
+		t.Fatal(err)
+	}
+	withoutDiskIO, err := c.Collect()
+	if err != nil || withoutDiskIO.DiskReadBytes != 0 || withoutDiskIO.DiskWriteBytes != 0 {
+		t.Fatalf("missing optional diskstats affected host collection: %+v err=%v", withoutDiskIO, err)
+	}
 }
 
 func TestParseDiskStatsRejectsMalformedCounters(t *testing.T) {

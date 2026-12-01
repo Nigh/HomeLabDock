@@ -2,7 +2,7 @@
 
 ## Implemented and locally verified
 
-- Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser and historical downsampling tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
+- Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser, historical downsampling, and missing-optional-procfs tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
 - `labctl status --json` and offline status snapshots retain the latest host disk I/O counters for agent inspection.
 - GitHub Actions run [46593675053](https://github.com/Nigh/HomeLabDock/actions/runs/46593675053) passed for the disk I/O collector and CLI snapshot changes: Go race tests, frontend checks/tests/build, Compose SSH/log/offline-replay/recovery acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.
 
