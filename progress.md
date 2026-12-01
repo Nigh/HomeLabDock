@@ -4,6 +4,7 @@
 
 - Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser and historical downsampling tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
 - `labctl status --json` and offline status snapshots retain the latest host disk I/O counters for agent inspection.
+- GitHub Actions run [46593675053](https://github.com/Nigh/HomeLabDock/actions/runs/46593675053) passed for the disk I/O collector and CLI snapshot changes: Go race tests, frontend checks/tests/build, Compose SSH/log/offline-replay/recovery acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.
 
 - Go Server, Client, and `labctl` binaries.
 - Svelte 5/Vite app embedded in the Go Server; xianii-theme tokens and license included.
@@ -65,7 +66,7 @@
 - High-rate live tail throughput and network-fault benchmarking and complete screen-reader/physical-device review remain. Slow-reader writes now have a 30-second deadline and an eight-stream cap. The authenticated app rendered at 320px and 390px with no horizontal overflow on all seven primary pages; keyboard focus rings and 44px mobile action targets were measured, and the log filters/pagination were visually checked after correction. Browser-computed contrast scanning found no text below 4.5:1 in either theme. The connected-client topology and host detail were inspected at desktop width; the host detail rendered at 390px without horizontal overflow, including the container resource section. Docker stats arithmetic is covered with a mock Engine response, and local Docker Engine v1.55 collection succeeded; Synology-specific daemon behavior and host hardware calibration remain unverified.
 - Native process candidates provide aggregate RSS and CPU history, but restart counts require systemd or PM2 metadata. Systemd metrics depend on cgroup accounting properties and available `systemctl` access; PM2 metrics depend on `monit` fields in `pm2 jlist`. Docker, PM2, systemd, and configured process collectors share the bounded 128-sample snapshot limit, with Docker metrics retained first when the limit is reached. SOPS encryption/decryption is performed with the standard external CLI; there is no in-app secret editor or unattended off-host age identity backup.
 - Server settings are editable for storage policy, which still requires a restart. Browser terminal needs a verified `access/known_hosts` file; key-based sessions require an optional server-side identity or mounted SSH agent, while password login depends on host SSH policy.
-- Cloudflare/Synology real deployment acceptance, high-rate live-tail and network-fault testing, complete mobile/accessibility review, and host-specific collector behavior/calibration remain. GitHub Actions run [46580283023](https://github.com/Nigh/HomeLabDock/actions/runs/46580283023) passed for `61c9ddb`, including race tests, frontend checks/build, Compose end-to-end recovery/SSH acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.
+- Cloudflare/Synology real deployment acceptance, high-rate live-tail and network-fault testing, complete mobile/accessibility review, and host-specific collector behavior/calibration remain.
 
 ## Boundaries
 
