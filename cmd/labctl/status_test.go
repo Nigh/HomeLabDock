@@ -90,3 +90,45 @@ func TestPartialDiscoveryErrorKeepsSuccessfulSocketObservationFresh(t *testing.T
 		t.Fatalf("partial observations were shown as unavailable:\n%s", output)
 	}
 }
+
+func TestServiceQueriesFilterByHostAndIncludeHealthAndObservations(t *testing.T) {
+	now := time.Now().UTC()
+	status := statusResponse{
+		SchemaVersion: 1,
+		AsOf:          now,
+		Hosts:         []statusHost{{ID: "h1", Name: "nas"}, {ID: "h2", Name: "vps"}},
+		DeclaredServices: []statusService{
+			{ID: "svc-web", Name: "web", HostID: "h1", Type: "web", Runtime: "docker", Purpose: "front end"},
+			{ID: "svc-db", Name: "db", HostID: "h2", Type: "database"},
+			{ID: "svc-ext", Name: "dns", External: true, Type: "external"},
+		},
+		HealthChecks: []statusHealth{{Host: "nas", ServiceID: "svc-web", ProbeNode: "vps", State: "healthy", CheckedAt: now}},
+		ObservedServices: []statusDiscovery{
+			{Host: "nas", CollectedAt: now, CollectorStatus: "ok", Services: []statusObservedSvc{{Name: "web", Runtime: "docker", State: "running"}}},
+			{Host: "vps", CollectedAt: now, CollectorStatus: "ok", Services: []statusObservedSvc{{Name: "db", Runtime: "systemd", State: "running"}}},
+		},
+	}
+	filtered, err := filterServicesByHost(status, "nas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered.DeclaredServices) != 1 || filtered.DeclaredServices[0].ID != "svc-web" || len(filtered.HealthChecks) != 1 || len(filtered.ObservedServices) != 1 {
+		t.Fatalf("host filtered services: %+v", filtered)
+	}
+	details, err := inspectService(status, "svc-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.Host != "nas" || len(details.HealthChecks) != 1 || len(details.Observations) != 1 || details.Observations[0].Service.State != "running" {
+		t.Fatalf("service details: %+v", details)
+	}
+	if output := formatServiceDetails(details); strings.Contains(output, "\x1b") || !strings.Contains(output, "healthy") || !strings.Contains(output, "running") {
+		t.Fatalf("service detail output is unsafe or incomplete: %q", output)
+	}
+	if _, err = filterServicesByHost(status, "missing"); err == nil {
+		t.Fatal("unknown host was accepted")
+	}
+	if _, err = inspectService(status, "missing"); err == nil {
+		t.Fatal("unknown service was accepted")
+	}
+}

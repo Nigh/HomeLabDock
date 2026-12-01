@@ -51,6 +51,11 @@ type statusService struct {
 	External    bool              `json:"external,omitempty"`
 	Type        string            `json:"type"`
 	Runtime     string            `json:"runtime,omitempty"`
+	Purpose     string            `json:"purpose,omitempty"`
+	ConfigFiles []string          `json:"config_files,omitempty"`
+	Endpoints   []string          `json:"endpoints,omitempty"`
+	Ports       []int             `json:"ports,omitempty"`
+	DependsOn   []string          `json:"depends_on,omitempty"`
 	HealthCheck *statusHealthSpec `json:"health_check,omitempty"`
 }
 
@@ -93,6 +98,22 @@ type statusHealth struct {
 	ProbeNode string    `json:"probe_node"`
 	State     string    `json:"state"`
 	CheckedAt time.Time `json:"checked_at"`
+}
+
+type serviceDetails struct {
+	SchemaVersion int                  `json:"schema_version"`
+	AsOf          time.Time            `json:"as_of"`
+	Service       statusService        `json:"service"`
+	Host          string               `json:"host,omitempty"`
+	HealthChecks  []statusHealth       `json:"health_checks"`
+	Observations  []serviceObservation `json:"observations"`
+}
+
+type serviceObservation struct {
+	Host            string            `json:"host"`
+	CollectedAt     time.Time         `json:"collected_at"`
+	CollectorStatus string            `json:"collector_status"`
+	Service         statusObservedSvc `json:"service"`
 }
 
 type statusConnection struct {
@@ -154,6 +175,207 @@ func operatorStatus(args []string, topology bool) {
 		output = "OFFLINE SNAPSHOT — current live state is unavailable\n" + output
 	}
 	_, _ = io.WriteString(os.Stdout, output)
+}
+
+func operatorServices(args []string) {
+	fs := flag.NewFlagSet("services", flag.ExitOnError)
+	hostFilter := fs.String("host", "", "filter by host ID or name")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: labctl services [--host HOST] [--json]")
+		os.Exit(2)
+	}
+	status, err := fetchOperatorStatus()
+	if err == nil && *hostFilter != "" {
+		status, err = filterServicesByHost(status, *hostFilter)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(status)
+		return
+	}
+	_, _ = io.WriteString(os.Stdout, formatServices(status))
+}
+
+func operatorService(args []string) {
+	fs := flag.NewFlagSet("service", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: labctl service [--json] <id>")
+		os.Exit(2)
+	}
+	status, err := fetchOperatorStatus()
+	if err == nil {
+		var details serviceDetails
+		details, err = inspectService(status, fs.Arg(0))
+		if err == nil {
+			if *asJSON {
+				_ = json.NewEncoder(os.Stdout).Encode(details)
+			} else {
+				_, _ = io.WriteString(os.Stdout, formatServiceDetails(details))
+			}
+			return
+		}
+	}
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
+func filterServicesByHost(status statusResponse, query string) (statusResponse, error) {
+	var host *statusHost
+	for i := range status.Hosts {
+		if status.Hosts[i].ID == query || status.Hosts[i].Name == query {
+			host = &status.Hosts[i]
+			break
+		}
+	}
+	if host == nil {
+		return statusResponse{}, fmt.Errorf("unknown host %q", query)
+	}
+	status.Hosts = []statusHost{*host}
+	serviceIDs := make(map[string]bool)
+	services := status.DeclaredServices[:0]
+	for _, service := range status.DeclaredServices {
+		if service.HostID == host.ID {
+			services = append(services, service)
+			serviceIDs[service.ID] = true
+		}
+	}
+	status.DeclaredServices = services
+	health := status.HealthChecks[:0]
+	for _, check := range status.HealthChecks {
+		if serviceIDs[check.ServiceID] {
+			health = append(health, check)
+		}
+	}
+	status.HealthChecks = health
+	observed := status.ObservedServices[:0]
+	for _, snapshot := range status.ObservedServices {
+		if snapshot.Host == host.Name {
+			observed = append(observed, snapshot)
+		}
+	}
+	status.ObservedServices = observed
+	return status, nil
+}
+
+func inspectService(status statusResponse, id string) (serviceDetails, error) {
+	for _, service := range status.DeclaredServices {
+		if service.ID != id {
+			continue
+		}
+		details := serviceDetails{SchemaVersion: 1, AsOf: status.AsOf, Service: service, HealthChecks: []statusHealth{}, Observations: []serviceObservation{}}
+		for _, host := range status.Hosts {
+			if host.ID == service.HostID {
+				details.Host = host.Name
+				break
+			}
+		}
+		for _, check := range status.HealthChecks {
+			if check.ServiceID == service.ID {
+				details.HealthChecks = append(details.HealthChecks, check)
+			}
+		}
+		for _, snapshot := range status.ObservedServices {
+			if snapshot.Host != details.Host {
+				continue
+			}
+			for _, observation := range snapshot.Services {
+				if observation.Name == service.Name && (service.Runtime == "" || observation.Runtime == service.Runtime) {
+					details.Observations = append(details.Observations, serviceObservation{Host: snapshot.Host, CollectedAt: snapshot.CollectedAt, CollectorStatus: snapshot.CollectorStatus, Service: observation})
+				}
+			}
+		}
+		return details, nil
+	}
+	return serviceDetails{}, fmt.Errorf("unknown declared service %q", id)
+}
+
+func formatServices(status statusResponse) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Services as of %s\n", status.AsOf.Format(time.RFC3339))
+	hosts := make(map[string]string, len(status.Hosts))
+	for _, host := range status.Hosts {
+		hosts[host.ID] = host.Name
+	}
+	for _, service := range status.DeclaredServices {
+		location := hosts[service.HostID]
+		if service.External {
+			location = "external"
+		}
+		fmt.Fprintf(&out, "declared %-24s id=%q host=%q type=%q", strconv.Quote(service.Name), service.ID, location, service.Type)
+		for _, check := range latestServiceHealth(status.HealthChecks, service.ID) {
+			state := check.State
+			if time.Since(check.CheckedAt) > 3*time.Minute {
+				state = "stale"
+			}
+			fmt.Fprintf(&out, " health[%q]=%q", check.ProbeNode, state)
+		}
+		if service.HealthCheck != nil && len(latestServiceHealth(status.HealthChecks, service.ID)) == 0 {
+			out.WriteString(" health=unknown")
+		}
+		out.WriteByte('\n')
+	}
+	for _, snapshot := range status.ObservedServices {
+		for _, service := range snapshot.Services {
+			state := service.State
+			if snapshot.CollectorStatus != "ok" || time.Since(snapshot.CollectedAt) > 3*time.Minute {
+				state = "stale/" + state
+			}
+			fmt.Fprintf(&out, "observed %-24s host=%q runtime=%q state=%q\n", strconv.Quote(service.Name), snapshot.Host, service.Runtime, state)
+		}
+	}
+	return out.String()
+}
+
+func formatServiceDetails(details serviceDetails) string {
+	service := details.Service
+	var out strings.Builder
+	fmt.Fprintf(&out, "Service %s\nID: %q\nHost: %q\nType: %q\nRuntime: %q\n", strconv.Quote(service.Name), service.ID, details.Host, service.Type, service.Runtime)
+	if service.Purpose != "" {
+		fmt.Fprintf(&out, "Purpose: %q\n", service.Purpose)
+	}
+	if len(service.ConfigFiles) > 0 {
+		fmt.Fprintf(&out, "Config: %q\n", service.ConfigFiles)
+	}
+	if len(service.Endpoints) > 0 {
+		fmt.Fprintf(&out, "Endpoints: %q\n", service.Endpoints)
+	}
+	if len(service.DependsOn) > 0 {
+		fmt.Fprintf(&out, "Depends on: %q\n", service.DependsOn)
+	}
+	if service.HealthCheck == nil {
+		out.WriteString("Health check: not configured\n")
+	} else {
+		probes := service.HealthCheck.ProbeHostIDs
+		if len(probes) == 0 && service.HealthCheck.ProbeHostID != "" {
+			probes = []string{service.HealthCheck.ProbeHostID}
+		}
+		fmt.Fprintf(&out, "Health check configured for probes %q\n", probes)
+		if len(details.HealthChecks) == 0 {
+			out.WriteString("Health: unknown (no observations)\n")
+		}
+	}
+	for _, check := range details.HealthChecks {
+		state := check.State
+		if time.Since(check.CheckedAt) > 3*time.Minute {
+			state = "stale"
+		}
+		fmt.Fprintf(&out, "Health from %q: %q at %s\n", check.ProbeNode, state, check.CheckedAt.Format(time.RFC3339))
+	}
+	for _, observation := range details.Observations {
+		state := observation.Service.State
+		if observation.CollectorStatus != "ok" || time.Since(observation.CollectedAt) > 3*time.Minute {
+			state = "stale/" + state
+		}
+		fmt.Fprintf(&out, "Observed %q: %q via %q at %s\n", observation.Service.Runtime, state, observation.Host, observation.CollectedAt.Format(time.RFC3339))
+	}
+	return out.String()
 }
 
 func readOfflineStatus(root string) (statusResponse, error) {
