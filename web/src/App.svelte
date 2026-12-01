@@ -11,7 +11,7 @@
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_read_bytes?: number; disk_write_bytes?: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
-  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
+  type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; os?: string; architecture?: string; tags?: string[]; ssh_user?: string; access_routes?: string[]; addresses?: string[]; notes?: string };
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
   type DeclaredConnection = { id: string; source: string; destination: string; type: string; description?: string };
   type InventoryFiles = { 'hosts.yaml': string; 'services.yaml': string; 'connections.yaml': string };
@@ -125,6 +125,7 @@
   const onlineCount = $derived(nodes.filter((node) => node.connected).length);
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
+  const selectedHost = $derived(inventoryHosts.find((host) => host.name === selectedNode?.name));
   const managementLinks = $derived(nodes.map((node) => ({ source: node.name, destination: 'homelabdock-server', state: node.connected ? 'connected' : 'unknown', last_observation: node.last_seen })));
 
   async function refresh() {
@@ -1057,6 +1058,17 @@
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
             <button class="icon-button close-detail" aria-label="Close host details" onclick={() => { selected = null; confirmingRevoke = false; }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
             <dl><div><dt>Connection</dt><dd><i class:online={selectedNode.connected} class:unknown={!selectedNode.connected} class="status-dot"></i>{selectedNode.connected ? 'Connected' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{new Date(selectedNode.last_seen).toLocaleString()}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
+            {#if selectedHost}<section class="declared-host-details" aria-label="Declared host metadata"><h3>Declared metadata</h3><dl>
+              {#if selectedHost.hostname}<div><dt>Hostname</dt><dd>{selectedHost.hostname}</dd></div>{/if}
+              {#if selectedHost.description}<div><dt>Description</dt><dd>{selectedHost.description}</dd></div>{/if}
+              {#if selectedHost.location}<div><dt>Location</dt><dd>{selectedHost.location}</dd></div>{/if}
+              {#if selectedHost.os || selectedHost.architecture}<div><dt>Platform</dt><dd>{[selectedHost.os, selectedHost.architecture].filter(Boolean).join(' · ')}</dd></div>{/if}
+              {#if selectedHost.tags?.length}<div><dt>Tags</dt><dd>{selectedHost.tags.join(', ')}</dd></div>{/if}
+              {#if selectedHost.ssh_user}<div><dt>SSH user</dt><dd>{selectedHost.ssh_user}</dd></div>{/if}
+              {#if selectedHost.addresses?.length}<div><dt>Addresses</dt><dd>{selectedHost.addresses.join(', ')}</dd></div>{/if}
+              {#if selectedHost.access_routes?.length}<div><dt>Access routes</dt><dd>{selectedHost.access_routes.join(', ')}</dd></div>{/if}
+              {#if selectedHost.notes}<div><dt>Notes</dt><dd>{selectedHost.notes}</dd></div>{/if}
+            </dl></section>{/if}
             <section class="metric-section" aria-label="Host metric history">
               <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
