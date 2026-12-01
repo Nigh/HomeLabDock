@@ -101,12 +101,13 @@ type statusHealth struct {
 }
 
 type serviceDetails struct {
-	SchemaVersion int                  `json:"schema_version"`
-	AsOf          time.Time            `json:"as_of"`
-	Service       statusService        `json:"service"`
-	Host          string               `json:"host,omitempty"`
-	HealthChecks  []statusHealth       `json:"health_checks"`
-	Observations  []serviceObservation `json:"observations"`
+	SchemaVersion   int                  `json:"schema_version"`
+	AsOf            time.Time            `json:"as_of"`
+	OfflineSnapshot bool                 `json:"offline_snapshot,omitempty"`
+	Service         statusService        `json:"service"`
+	Host            string               `json:"host,omitempty"`
+	HealthChecks    []statusHealth       `json:"health_checks"`
+	Observations    []serviceObservation `json:"observations"`
 }
 
 type serviceObservation struct {
@@ -147,16 +148,7 @@ func operatorStatus(args []string, topology bool) {
 		fmt.Fprintln(os.Stderr, "unexpected arguments")
 		os.Exit(2)
 	}
-	var status statusResponse
-	var err error
-	if *offline {
-		status, err = readOfflineStatus(*path)
-		status.OfflineSnapshot = err == nil
-	} else if *path != "." {
-		err = errors.New("--path requires --offline")
-	} else {
-		status, err = fetchOperatorStatus()
-	}
+	status, err := loadOperatorStatus(*offline, *path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -177,16 +169,28 @@ func operatorStatus(args []string, topology bool) {
 	_, _ = io.WriteString(os.Stdout, output)
 }
 
+func loadOperatorStatus(offline bool, path string) (statusResponse, error) {
+	if offline {
+		return readOfflineStatus(path)
+	}
+	if path != "." {
+		return statusResponse{}, errors.New("--path requires --offline")
+	}
+	return fetchOperatorStatus()
+}
+
 func operatorServices(args []string) {
 	fs := flag.NewFlagSet("services", flag.ExitOnError)
 	hostFilter := fs.String("host", "", "filter by host ID or name")
 	asJSON := fs.Bool("json", false, "output JSON")
+	offline := fs.Bool("offline", false, "read the latest snapshot without the Server")
+	path := fs.String("path", ".", "infrastructure repository path (with --offline)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: labctl services [--host HOST] [--json]")
+		fmt.Fprintln(os.Stderr, "usage: labctl services [--host HOST] [--json] [--offline --path DIR]")
 		os.Exit(2)
 	}
-	status, err := fetchOperatorStatus()
+	status, err := loadOperatorStatus(*offline, *path)
 	if err == nil && *hostFilter != "" {
 		status, err = filterServicesByHost(status, *hostFilter)
 	}
@@ -204,12 +208,14 @@ func operatorServices(args []string) {
 func operatorService(args []string) {
 	fs := flag.NewFlagSet("service", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "output JSON")
+	offline := fs.Bool("offline", false, "read the latest snapshot without the Server")
+	path := fs.String("path", ".", "infrastructure repository path (with --offline)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: labctl service [--json] <id>")
+		fmt.Fprintln(os.Stderr, "usage: labctl service [--json] [--offline --path DIR] <id>")
 		os.Exit(2)
 	}
-	status, err := fetchOperatorStatus()
+	status, err := loadOperatorStatus(*offline, *path)
 	if err == nil {
 		var details serviceDetails
 		details, err = inspectService(status, fs.Arg(0))
@@ -269,7 +275,7 @@ func inspectService(status statusResponse, id string) (serviceDetails, error) {
 		if service.ID != id {
 			continue
 		}
-		details := serviceDetails{SchemaVersion: 1, AsOf: status.AsOf, Service: service, HealthChecks: []statusHealth{}, Observations: []serviceObservation{}}
+		details := serviceDetails{SchemaVersion: 1, AsOf: status.AsOf, OfflineSnapshot: status.OfflineSnapshot, Service: service, HealthChecks: []statusHealth{}, Observations: []serviceObservation{}}
 		for _, host := range status.Hosts {
 			if host.ID == service.HostID {
 				details.Host = host.Name
@@ -298,6 +304,9 @@ func inspectService(status statusResponse, id string) (serviceDetails, error) {
 
 func formatServices(status statusResponse) string {
 	var out strings.Builder
+	if status.OfflineSnapshot {
+		out.WriteString("OFFLINE SNAPSHOT — current live state is unavailable\n")
+	}
 	fmt.Fprintf(&out, "Services as of %s\n", status.AsOf.Format(time.RFC3339))
 	hosts := make(map[string]string, len(status.Hosts))
 	for _, host := range status.Hosts {
@@ -336,6 +345,9 @@ func formatServices(status statusResponse) string {
 func formatServiceDetails(details serviceDetails) string {
 	service := details.Service
 	var out strings.Builder
+	if details.OfflineSnapshot {
+		out.WriteString("OFFLINE SNAPSHOT — current live state is unavailable\n")
+	}
 	fmt.Fprintf(&out, "Service %s\nID: %q\nHost: %q\nType: %q\nRuntime: %q\n", strconv.Quote(service.Name), service.ID, details.Host, service.Type, service.Runtime)
 	if service.Purpose != "" {
 		fmt.Fprintf(&out, "Purpose: %q\n", service.Purpose)

@@ -63,7 +63,7 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	want := statusResponse{SchemaVersion: 1, AsOf: time.Now().UTC(), Hosts: []statusHost{{ID: "nas", Name: "home-nas", Connected: false}}}
+	want := statusResponse{SchemaVersion: 1, AsOf: time.Now().UTC(), Hosts: []statusHost{{ID: "nas", Name: "home-nas", Connected: false}}, DeclaredServices: []statusService{{ID: "web", Name: "web", HostID: "nas", Type: "http"}}}
 	data, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +74,20 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 	got, err := readOfflineStatus(root)
 	if err != nil || len(got.Hosts) != 1 || got.Hosts[0].Name != "home-nas" || !got.OfflineSnapshot {
 		t.Fatalf("offline status = %+v, err=%v", got, err)
+	}
+	offline, err := loadOperatorStatus(true, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := inspectService(offline, "web")
+	if err != nil || !offline.OfflineSnapshot || !details.OfflineSnapshot || details.Service.Name != "web" {
+		t.Fatalf("offline service inspection = %+v, err=%v", details, err)
+	}
+	if !strings.Contains(formatServices(offline), "OFFLINE SNAPSHOT") || !strings.Contains(formatServiceDetails(details), "OFFLINE SNAPSHOT") {
+		t.Fatal("offline service views did not identify snapshot data")
+	}
+	if _, err = loadOperatorStatus(false, root); err == nil {
+		t.Fatal("online query accepted an offline repository path")
 	}
 }
 
