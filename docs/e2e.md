@@ -62,6 +62,7 @@ docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory
 Set `HOMELABDOCK_SERVER=http://127.0.0.1:18080` and `HOMELABDOCK_ADMIN_TOKEN` in the workstation environment, then run:
 
 ```sh
+labctl refresh e2e-cn
 ssh -i ./e2e-node-operator -o ProxyCommand='labctl dial e2e-cn %p' ops@e2e-cn hostname
 scp -i ./e2e-node-operator -o ProxyCommand='labctl dial e2e-cn %p' ./docker-compose.yml ops@e2e-cn:/tmp/
 ```

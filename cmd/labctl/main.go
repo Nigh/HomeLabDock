@@ -32,6 +32,8 @@ func main() {
 		dial(os.Args[2:])
 	case "hosts":
 		hosts(os.Args[2:])
+	case "refresh":
+		refresh(os.Args[2:])
 	case "status":
 		operatorStatus(os.Args[2:], false)
 	case "topology":
@@ -57,7 +59,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl refresh [--json] <node>               request immediate host and service observations\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity\n\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
 }
 
 func manageSecrets(args []string) {
@@ -416,4 +418,82 @@ func gitSync(args []string) {
 	if status.Error != "" {
 		fmt.Fprintln(os.Stderr, "last error:", status.Error)
 	}
+}
+
+func refresh(args []string) {
+	fs := flag.NewFlagSet("refresh", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: labctl refresh [--json] <node>")
+		os.Exit(2)
+	}
+	nodeName := fs.Arg(0)
+	base := strings.TrimRight(serverURL(), "/")
+	request, _ := http.NewRequest(http.MethodGet, base+"/api/nodes", nil)
+	request.Header.Set("Authorization", "Bearer "+adminToken())
+	accessHeaders(request.Header)
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var nodes struct {
+		Nodes []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Connected bool   `json:"connected"`
+		} `json:"nodes"`
+	}
+	err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&nodes)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || err != nil {
+		fmt.Fprintln(os.Stderr, "could not list nodes:", response.Status)
+		os.Exit(1)
+	}
+	var nodeID string
+	for _, node := range nodes.Nodes {
+		if node.Name == nodeName {
+			if !node.Connected {
+				fmt.Fprintf(os.Stderr, "node %q is offline\n", nodeName)
+				os.Exit(1)
+			}
+			nodeID = node.ID
+			break
+		}
+	}
+	if nodeID == "" {
+		fmt.Fprintf(os.Stderr, "unknown node %q\n", nodeName)
+		os.Exit(1)
+	}
+	endpoint := base + "/api/nodes/" + url.PathEscape(nodeID) + "/refresh"
+	request, _ = http.NewRequest(http.MethodPost, endpoint, nil)
+	request.Header.Set("Authorization", "Bearer "+adminToken())
+	accessHeaders(request.Header)
+	response, err = (&http.Client{Timeout: 15 * time.Second}).Do(request)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		fmt.Fprintf(os.Stderr, "refresh request failed: %s: %s\n", response.Status, strings.TrimSpace(string(message)))
+		os.Exit(1)
+	}
+	var result struct {
+		Schema int       `json:"schema_version"`
+		NodeID string    `json:"node_id"`
+		Status string    `json:"status"`
+		At     time.Time `json:"requested_at"`
+	}
+	if err = json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&result); err != nil {
+		fmt.Fprintln(os.Stderr, "invalid refresh response:", err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(result)
+		return
+	}
+	fmt.Fprintf(os.Stdout, "Observation refresh accepted for %s at %s; use labctl status to inspect updated data.\n", nodeName, result.At.Format(time.RFC3339))
 }

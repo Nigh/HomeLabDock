@@ -2,8 +2,10 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Nigh/HomeLabDock/internal/protocol"
 )
 
 func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
@@ -141,5 +145,58 @@ func TestRunBuffersConfiguredLogsDuringUnavailableServer(t *testing.T) {
 			t.Fatalf("Client did not queue offline logs: %v", readErr)
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+func TestRefreshControlRunsConfiguredObservationCollectors(t *testing.T) {
+	var metrics, discoveries, healthChecks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer persistent-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/observations":
+			metrics.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		case "POST /api/discoveries":
+			discoveries.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		case "GET /api/node/healthchecks":
+			healthChecks.Add(1)
+			_, _ = io.WriteString(w, `{"checks":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(Config{ServerURL: server.URL, Name: "refresh-node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "persistent-token"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	result := make(chan error, 1)
+	go func() { result <- client.handleStream(context.Background(), left) }()
+	if _, err = io.WriteString(right, protocol.CapabilityRefresh+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	var response protocol.ControlResponse
+	if err = json.NewDecoder(right).Decode(&response); err != nil || response.Type != "refresh_accepted" {
+		t.Fatalf("refresh response = %+v, err=%v", response, err)
+	}
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { client.refreshWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("observation refresh did not finish")
+	}
+	if metrics.Load() != 1 || discoveries.Load() != 1 || healthChecks.Load() != 1 {
+		t.Fatalf("refresh uploads: metrics=%d discoveries=%d health checks=%d", metrics.Load(), discoveries.Load(), healthChecks.Load())
 	}
 }

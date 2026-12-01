@@ -57,26 +57,31 @@ type identity struct {
 	PendingToken string `json:"pending_token,omitempty"`
 }
 type Client struct {
-	cfg          Config
-	log          *slog.Logger
-	tokenMu      sync.RWMutex
-	token        string
-	pendingToken string
-	sem          chan struct{}
-	metrics      *metrics.Collector
-	queue        *metricQueue
-	logQueue     *logQueue
-	fileLogs     *fileCollector
-	pm2Logs      *pm2LogCollector
-	dockerLogs   *dockerLogCollector
-	journalLogs  *journalLogCollector
-	docker       *discovery.Docker
-	systemd      *discovery.Systemd
-	pm2          *discovery.PM2
-	process      *discovery.Process
-	frp          *discovery.FRP
-	network      *discovery.Network
-	http         *http.Client
+	cfg           Config
+	log           *slog.Logger
+	tokenMu       sync.RWMutex
+	metricsMu     sync.Mutex
+	discoveryMu   sync.Mutex
+	healthCheckMu sync.Mutex
+	refreshMu     sync.Mutex
+	refreshWG     sync.WaitGroup
+	token         string
+	pendingToken  string
+	sem           chan struct{}
+	metrics       *metrics.Collector
+	queue         *metricQueue
+	logQueue      *logQueue
+	fileLogs      *fileCollector
+	pm2Logs       *pm2LogCollector
+	dockerLogs    *dockerLogCollector
+	journalLogs   *journalLogCollector
+	docker        *discovery.Docker
+	systemd       *discovery.Systemd
+	pm2           *discovery.PM2
+	process       *discovery.Process
+	frp           *discovery.FRP
+	network       *discovery.Network
+	http          *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -175,6 +180,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}()
 	go func() { defer telemetry.Done(); c.rotateCredentials(ctx) }()
+	defer c.refreshWG.Wait()
 	defer telemetry.Wait()
 	delay := c.cfg.ReconnectMin
 	for {
@@ -275,7 +281,7 @@ func (c *Client) connect(ctx context.Context) error {
 	}
 	defer control.Close()
 	_ = control.SetDeadline(time.Now().Add(15 * time.Second))
-	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name})
+	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name, Features: []string{protocol.CapabilityRefresh}})
 	if _, err = control.Write(append(hello, '\n')); err != nil {
 		return err
 	}
@@ -412,6 +418,8 @@ func (c *Client) collectHealthChecks(ctx context.Context) {
 }
 
 func (c *Client) runHealthChecks(ctx context.Context) error {
+	c.healthCheckMu.Lock()
+	defer c.healthCheckMu.Unlock()
 	base, err := url.Parse(c.cfg.ServerURL)
 	if err != nil {
 		return err
@@ -503,60 +511,11 @@ func setAccessHeaders(req *http.Request) {
 }
 
 func (c *Client) collectDiscoveries(ctx context.Context) {
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
-			if err := c.uploadDiscoveries(ctx, snapshot); err != nil && ctx.Err() == nil {
-				c.log.Warn("runtime discovery status upload failed", "error", err)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		collectedAt := time.Now().UTC()
-		results := make([]discoveryResult, 0, 6)
-		if c.cfg.DockerSocket != "" {
-			snapshot, err := c.docker.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
-		}
-		if len(c.cfg.PM2Homes) != 0 {
-			snapshot, err := c.pm2.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
-		}
-		if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery {
-			snapshot, err := c.systemd.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
-		}
-		if len(c.cfg.ProcessNames) != 0 {
-			snapshot, err := c.process.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "process", snapshot: snapshot, err: err})
-		}
-		if len(c.cfg.FRPConfigs) != 0 {
-			snapshot, err := c.frp.Collect(ctx)
-			results = append(results, discoveryResult{runtime: "frp", snapshot: snapshot, err: err})
-		}
-		if c.cfg.NetworkDiscovery {
-			snapshot, err := c.network.Collect(ctx)
-			results = append(results, discoveryResult{snapshot: snapshot, err: err})
-		}
-		snapshot := combineDiscoveryResults(collectedAt, results...)
-		if snapshot.CollectorStatus == "error" {
-			message := "runtime discovery unavailable"
-			if len(snapshot.Services) != 0 || len(snapshot.Connections) != 0 {
-				message = "runtime discovery partially unavailable"
-			}
-			c.log.Warn(message, "error", snapshot.CollectorError)
-		}
-		if uploadErr := c.uploadDiscoveries(ctx, snapshot); uploadErr != nil && ctx.Err() == nil {
-			c.log.Warn("Docker discovery upload failed", "error", uploadErr)
+		if err := c.collectDiscoveriesOnce(ctx); err != nil && ctx.Err() == nil {
+			c.log.Warn("runtime discovery cycle failed", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -564,6 +523,46 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
+	c.discoveryMu.Lock()
+	defer c.discoveryMu.Unlock()
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
+		return c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"})
+	}
+	collectedAt := time.Now().UTC()
+	results := make([]discoveryResult, 0, 6)
+	if c.cfg.DockerSocket != "" {
+		snapshot, err := c.docker.Collect(ctx)
+		results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
+	}
+	if len(c.cfg.PM2Homes) != 0 {
+		snapshot, err := c.pm2.Collect(ctx)
+		results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
+	}
+	if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery {
+		snapshot, err := c.systemd.Collect(ctx)
+		results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
+	}
+	if len(c.cfg.ProcessNames) != 0 {
+		snapshot, err := c.process.Collect(ctx)
+		results = append(results, discoveryResult{runtime: "process", snapshot: snapshot, err: err})
+	}
+	if len(c.cfg.FRPConfigs) != 0 {
+		snapshot, err := c.frp.Collect(ctx)
+		results = append(results, discoveryResult{runtime: "frp", snapshot: snapshot, err: err})
+	}
+	if c.cfg.NetworkDiscovery {
+		snapshot, err := c.network.Collect(ctx)
+		results = append(results, discoveryResult{snapshot: snapshot, err: err})
+	}
+	snapshot := combineDiscoveryResults(collectedAt, results...)
+	var collectErr error
+	if snapshot.CollectorStatus == "error" {
+		collectErr = errors.New(snapshot.CollectorError)
+	}
+	return errors.Join(collectErr, c.uploadDiscoveries(ctx, snapshot))
 }
 
 type discoveryResult struct {
@@ -764,19 +763,8 @@ func (c *Client) collectMetrics(ctx context.Context) {
 	ticker := time.NewTicker(c.cfg.MetricsInterval)
 	defer ticker.Stop()
 	for {
-		if sample, err := c.metrics.Collect(); err != nil {
-			c.log.Warn("host metrics unavailable", "error", err)
-		} else if err = c.queue.Enqueue(sample); err != nil {
-			c.log.Error("persist host metrics failed", "error", err)
-		}
-		if err := c.queue.Flush(ctx, c.uploadMetrics); err != nil && ctx.Err() == nil {
+		if err := c.collectMetricsOnce(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("host metrics upload failed", "error", err)
-		} else if err == nil {
-			if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
-				c.log.Warn("read dropped metrics count failed", "error", dropErr)
-			} else if dropped > 0 {
-				c.log.Warn("offline metrics buffer filled; oldest samples were dropped", "dropped", dropped)
-			}
 		}
 		select {
 		case <-ctx.Done():
@@ -784,6 +772,31 @@ func (c *Client) collectMetrics(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (c *Client) collectMetricsOnce(ctx context.Context) error {
+	c.metricsMu.Lock()
+	defer c.metricsMu.Unlock()
+	sample, err := c.metrics.Collect()
+	var collectErr error
+	if err != nil {
+		collectErr = fmt.Errorf("host metrics unavailable: %w", err)
+	} else if err = c.queue.Enqueue(sample); err != nil {
+		collectErr = fmt.Errorf("persist host metrics failed: %w", err)
+	}
+	flushErr := c.queue.Flush(ctx, c.uploadMetrics)
+	if flushErr == nil {
+		if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
+			c.log.Warn("read dropped metrics count failed", "error", dropErr)
+		} else if dropped > 0 {
+			c.log.Warn("offline metrics buffer filled; oldest samples were dropped", "dropped", dropped)
+		}
+	}
+	return errors.Join(collectErr, flushErr)
+}
+
+func (c *Client) refreshObservations(ctx context.Context) error {
+	return errors.Join(c.collectMetricsOnce(ctx), c.collectDiscoveriesOnce(ctx), c.runHealthChecks(ctx))
 }
 
 func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) error {
@@ -822,8 +835,8 @@ func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) err
 func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 	defer stream.Close()
 	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
-	var portText [5]byte
-	portLength := 0
+	var request [64]byte
+	requestLength := 0
 	for {
 		var next [1]byte
 		if _, err := io.ReadFull(stream, next[:]); err != nil {
@@ -832,13 +845,34 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 		if next[0] == '\n' {
 			break
 		}
-		if portLength == len(portText) {
+		if requestLength == len(request) {
 			return errors.New("invalid SSH port request")
 		}
-		portText[portLength] = next[0]
-		portLength++
+		request[requestLength] = next[0]
+		requestLength++
 	}
-	port, err := strconv.ParseUint(string(portText[:portLength]), 10, 16)
+	line := string(request[:requestLength])
+	if line == protocol.CapabilityRefresh {
+		if !c.refreshMu.TryLock() {
+			return json.NewEncoder(stream).Encode(protocol.ControlResponse{Type: "refresh_rejected", Error: "a refresh is already running"})
+		}
+		if err := json.NewEncoder(stream).Encode(protocol.ControlResponse{Type: "refresh_accepted"}); err != nil {
+			c.refreshMu.Unlock()
+			return err
+		}
+		c.refreshWG.Add(1)
+		go func() {
+			defer c.refreshWG.Done()
+			defer c.refreshMu.Unlock()
+			refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+			if err := c.refreshObservations(refreshCtx); err != nil && ctx.Err() == nil {
+				c.log.Warn("requested observation refresh failed", "error", err)
+			}
+		}()
+		return nil
+	}
+	port, err := strconv.ParseUint(line, 10, 16)
 	if err != nil || port == 0 {
 		return errors.New("invalid SSH port request")
 	}

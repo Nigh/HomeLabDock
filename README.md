@@ -17,7 +17,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
 - HTTP(S) telemetry collection runs independently of the WebSocket; existing enrolled Clients can upload observations, discovery, health checks, and queued logs while persistent WebSocket transport is unavailable. SSH still requires WebSocket.
 - Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
-- `labctl dial`, `labctl hosts`, `labctl status`, `labctl topology`, `labctl inventory`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
+- `labctl dial`, `labctl hosts`, `labctl refresh <node>`, `labctl status`, `labctl topology`, `labctl inventory`, `labctl logs`, `labctl sync`, `labctl ssh-config`, and `labctl generate-token`.
 - Optional Docker Engine API, systemd unit, and PM2 process discovery can run together; observations remain separate candidates and do not rewrite declared inventory. The Docker socket is required for Docker discovery, while systemd and PM2 require native Client access. PM2 reports restart/start metadata and bounded CPU/memory samples when `jlist` provides them; systemd reports restart counts and bounded cgroup CPU/memory samples when properties are available. Partial observations remain available when another configured collector fails. See [discovery details](docs/discovery.md).
 - Optional FRP client/server config candidates from explicitly mounted TOML, YAML, or JSON files. Proxy metadata is extracted without persisting auth fields; a config candidate does not imply an active tunnel. See [discovery details](docs/discovery.md).
 - Optional aggregated Linux `/proc/net` TCP/UDP socket observations in host details and runtime `connections.json`; the topology can correlate fresh TCP sockets to unique declared service ports when destination host IPs are explicitly inventoried. These edges are unverified, ephemeral, bounded, and never written to inventory or Git. See [discovery details](docs/discovery.md).
@@ -168,6 +168,8 @@ To collect host filesystem metrics, mount a host filesystem read-only (for examp
 Query logs from the terminal with `labctl logs --host cn-vps --service app --since 1h --q timeout --json`; use `--limit` and `--offset` for pagination. Text mode quotes messages so terminal control characters are not emitted raw.
 
 Use `labctl status` for current host, service, discovery, and per-probe health state; `labctl topology` prints declared dependencies and live management links. Both commands support `--json` for automation. The live workspace also atomically exports recent audit events to `runtime/audit/events.json` for shell tools and AI agents; runtime data stays out of Git. During an outage, run `labctl status --offline --path <repo>` or `labctl topology --offline --path <repo>` against the latest committed snapshot; `labctl inventory --path <repo>` validates and prints declared YAML without requiring a Server or writing to the repository.
+
+Run `labctl refresh cn-vps` to request an immediate host metrics, service discovery, and health-check cycle from an online Client. The command returns when the authenticated Client accepts the request; inspect `labctl status` for the resulting observations. It does not execute an arbitrary remote command.
 
 ## Storage and recovery
 

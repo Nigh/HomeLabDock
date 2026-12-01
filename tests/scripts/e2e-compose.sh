@@ -136,6 +136,19 @@ for _ in $(seq 1 90); do
 done
 [ "$ready" -eq 1 ] || { echo "sample service did not pass health checks from both Clients" >&2; exit 1; }
 
+before_refresh=$(curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/healthchecks?service_id=sample-web" |
+	jq -er '[.checks[] | select(.probe_node == "e2e-cn") | .checked_at] | max')
+refresh_result=$("$tmp/labctl" refresh --json e2e-cn)
+printf '%s\n' "$refresh_result" | jq -e '.status == "accepted" and .node_id != ""' >/dev/null
+refreshed=0
+for _ in $(seq 1 30); do
+	checked_at=$(curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/healthchecks?service_id=sample-web" |
+		jq -er '[.checks[] | select(.probe_node == "e2e-cn") | .checked_at] | max')
+	if [ "$checked_at" != "$before_refresh" ]; then refreshed=1; break; fi
+	sleep 1
+done
+[ "$refreshed" -eq 1 ] || { echo "labctl refresh was accepted but the Client did not publish a fresh health result" >&2; exit 1; }
+
 for node in e2e-cn e2e-us; do
 	service=ssh-test-a
 	[ "$node" = e2e-cn ] || service=ssh-test-b
@@ -241,4 +254,4 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."

@@ -210,6 +210,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/settings", s.resetSettings)
 	mux.HandleFunc("POST /api/settings/admin-token", s.rotateAdminToken)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
+	mux.HandleFunc("POST /api/nodes/{id}/refresh", s.refreshNode)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
@@ -829,6 +830,32 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 		AsOf   time.Time `json:"as_of"`
 		Nodes  any       `json:"nodes"`
 	}{1, time.Now().UTC(), nodes})
+}
+
+func (s *Server) refreshNode(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" || len(id) > 128 || strings.ContainsAny(id, "\\/\x00\r\n") {
+		http.Error(w, "invalid node id", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.Refresh(r.Context(), id); err != nil {
+		s.recordAudit("observation.refresh.requested", id, "rejected")
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	s.recordAudit("observation.refresh.requested", id, "accepted")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(struct {
+		Schema int       `json:"schema_version"`
+		NodeID string    `json:"node_id"`
+		Status string    `json:"status"`
+		At     time.Time `json:"requested_at"`
+	}{1, id, "accepted", time.Now().UTC()})
 }
 
 func (s *Server) currentStatus(w http.ResponseWriter, r *http.Request) {
