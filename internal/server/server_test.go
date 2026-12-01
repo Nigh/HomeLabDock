@@ -314,6 +314,114 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		t.Fatalf("unexpected streaming log export: status=%d log=%+v", logExportResponse.StatusCode, exportedLog)
 	}
 	logExportResponse.Body.Close()
+	filteredTailRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail?q=needle", nil)
+	filteredTailCtx, cancelFilteredTail := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancelFilteredTail()
+	filteredTailRequest = filteredTailRequest.WithContext(filteredTailCtx)
+	filteredTailResponse, err := adminClient.Do(filteredTailRequest)
+	if err != nil || filteredTailResponse.StatusCode != http.StatusOK {
+		if filteredTailResponse != nil {
+			filteredTailResponse.Body.Close()
+		}
+		t.Fatalf("filtered live tail did not open: response=%v err=%v", filteredTailResponse, err)
+	}
+	filteredTailReader := bufio.NewReader(filteredTailResponse.Body)
+	if line, readErr := filteredTailReader.ReadString('\n'); readErr != nil || line != ": connected\n" {
+		filteredTailResponse.Body.Close()
+		t.Fatalf("filtered live tail did not connect: %q err=%v", line, readErr)
+	}
+	for batch := 0; batch < 5; batch++ {
+		records := make([]map[string]any, 128)
+		for i := range records {
+			index := batch*128 + i
+			records[i] = map[string]any{"id": fmt.Sprintf("irrelevant-%04d", index), "timestamp": time.Now().UTC(), "service": "relay", "source": "test.log", "severity": "INFO", "message": "filtered background event"}
+		}
+		body, marshalErr := json.Marshal(map[string]any{"records": records})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		upload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/logs", strings.NewReader(string(body)))
+		upload.Header.Set("Authorization", "Bearer "+identity.Token)
+		upload.Header.Set("Content-Type", "application/json")
+		uploadResponse, uploadErr := http.DefaultClient.Do(upload)
+		if uploadErr != nil || uploadResponse.StatusCode != http.StatusAccepted {
+			if uploadResponse != nil {
+				uploadResponse.Body.Close()
+			}
+			t.Fatalf("irrelevant log batch %d upload failed: response=%v err=%v", batch, uploadResponse, uploadErr)
+		}
+		uploadResponse.Body.Close()
+	}
+	var checkpoint int64
+	for {
+		line, readErr := filteredTailReader.ReadString('\n')
+		if readErr != nil {
+			filteredTailResponse.Body.Close()
+			t.Fatalf("filtered live tail closed before cursor checkpoint: %v", readErr)
+		}
+		if strings.HasPrefix(line, "id: ") {
+			checkpoint, _ = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "id: ")), 10, 64)
+		}
+		if line == "event: log\n" {
+			filteredTailResponse.Body.Close()
+			t.Fatal("filtered live tail delivered a record that did not match its query")
+		}
+		if line == "event: cursor\n" && checkpoint >= 640 {
+			break
+		}
+	}
+	filteredTailResponse.Body.Close()
+	if checkpoint < 640 {
+		t.Fatalf("filtered live tail checkpoint %d did not advance past the uploaded burst", checkpoint)
+	}
+	resumeRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail?q=needle", nil)
+	resumeRequest.Header.Set("Last-Event-ID", strconv.FormatInt(checkpoint, 10))
+	resumeResponse, err := adminClient.Do(resumeRequest)
+	if err != nil || resumeResponse.StatusCode != http.StatusOK {
+		if resumeResponse != nil {
+			resumeResponse.Body.Close()
+		}
+		t.Fatalf("filtered live tail did not resume: response=%v err=%v", resumeResponse, err)
+	}
+	resumeReader := bufio.NewReader(resumeResponse.Body)
+	if line, readErr := resumeReader.ReadString('\n'); readErr != nil || line != ": connected\n" {
+		resumeResponse.Body.Close()
+		t.Fatalf("resumed live tail did not connect: %q err=%v", line, readErr)
+	}
+	matchingRecord, _ := json.Marshal(map[string]any{"records": []map[string]any{{"id": "needle-after-reconnect", "timestamp": time.Now().UTC(), "service": "relay", "source": "test.log", "severity": "INFO", "message": "needle after reconnect"}}})
+	matchingUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/logs", strings.NewReader(string(matchingRecord)))
+	matchingUpload.Header.Set("Authorization", "Bearer "+identity.Token)
+	matchingUpload.Header.Set("Content-Type", "application/json")
+	matchingResponse, err := http.DefaultClient.Do(matchingUpload)
+	if err != nil || matchingResponse.StatusCode != http.StatusAccepted {
+		if matchingResponse != nil {
+			matchingResponse.Body.Close()
+		}
+		resumeResponse.Body.Close()
+		t.Fatalf("matching log upload after reconnect failed: response=%v err=%v", matchingResponse, err)
+	}
+	matchingResponse.Body.Close()
+	resumed := false
+	for !resumed {
+		line, readErr := resumeReader.ReadString('\n')
+		if readErr != nil {
+			resumeResponse.Body.Close()
+			t.Fatalf("resumed tail closed before matching log: %v", readErr)
+		}
+		if strings.HasPrefix(line, "data: ") {
+			var entry struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &entry) == nil {
+				if entry.ID != "needle-after-reconnect" {
+					resumeResponse.Body.Close()
+					t.Fatalf("resumed tail replayed unexpected filtered record %q", entry.ID)
+				}
+				resumed = true
+			}
+		}
+	}
+	resumeResponse.Body.Close()
 	observedAt := time.Now().UTC()
 	cpuValue := 25.0
 	snapshot, _ := json.Marshal(map[string]any{"collected_at": observedAt, "services": []any{

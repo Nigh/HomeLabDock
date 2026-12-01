@@ -1217,7 +1217,10 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				cursor = next
-				if len(entries) > 0 {
+				if scanned > 0 {
+					if _, err = fmt.Fprintf(w, "id: %d\nevent: cursor\ndata: {}\n\n", cursor); err != nil {
+						return
+					}
 					flusher.Flush()
 				}
 				if scanned < 500 {
