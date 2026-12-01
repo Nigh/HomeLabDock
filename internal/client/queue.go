@@ -205,6 +205,36 @@ func (q *jsonLineQueue[T]) FlushBatch(ctx context.Context, batchSize int, send f
 func (q *jsonLineQueue[T]) DrainDropped() (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	n, err := q.readDroppedLocked()
+	if err != nil {
+		return 0, err
+	}
+	if err = q.writeAtomic(q.droppedPath(), []byte("0\n")); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (q *jsonLineQueue[T]) DroppedCount() (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.readDroppedLocked()
+}
+
+func (q *jsonLineQueue[T]) AckDropped(n int) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	current, err := q.readDroppedLocked()
+	if err != nil {
+		return err
+	}
+	if n < 0 || n > current {
+		return errors.New("invalid offline queue drop acknowledgement")
+	}
+	return q.writeAtomic(q.droppedPath(), []byte(strconv.Itoa(current-n)+"\n"))
+}
+
+func (q *jsonLineQueue[T]) readDroppedLocked() (int, error) {
 	b, err := os.ReadFile(q.droppedPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -214,9 +244,6 @@ func (q *jsonLineQueue[T]) DrainDropped() (int, error) {
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil {
-		return 0, err
-	}
-	if err = q.writeAtomic(q.droppedPath(), []byte("0\n")); err != nil {
 		return 0, err
 	}
 	return n, nil

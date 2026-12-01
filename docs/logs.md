@@ -14,7 +14,7 @@ Journal messages and metadata are untrusted input. HomeLabDock escapes them in t
 
 Configured files start at EOF on first observation, then collect complete lines incrementally. Docker collection requires access to the Docker Engine socket, which grants extensive control over the host daemon; discovery and logs share the daemon-negotiated Docker API version (v1.40–v1.44). It starts at first observation and does not backfill old logs. The local offline queue is bounded to 8 MiB by default and drops oldest records when full, reporting the dropped count after reconnection. Corrupt JSONL rows are counted and skipped so they cannot wedge later uploads.
 
-When a Client queue drops data, it writes a local warning and uploads one authenticated `homelabdock-client` warning record after connectivity returns. The Server acknowledges the log only after durable acceptance; if upload fails, the Client restores the count for a later retry. The Logs view can filter for service `homelabdock-client` and source `offline-queue`.
+When a Client queue drops data, it writes a local warning and uploads one authenticated `homelabdock-client` warning record after connectivity returns. The Client retains the pending count until the Server acknowledges durable acceptance, then subtracts only the acknowledged amount so concurrent drops remain pending. The Logs view can filter for service `homelabdock-client` and source `offline-queue`.
 
 ## PM2 logs
 

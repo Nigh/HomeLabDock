@@ -52,6 +52,26 @@ func TestMetricQueuePersistsRetriesAndReportsDroppedRows(t *testing.T) {
 	}
 }
 
+func TestMetricQueueAcknowledgesOnlyReportedDropCount(t *testing.T) {
+	q := newMetricQueue(t.TempDir(), defaultOfflineQueueLimit)
+	if err := q.addDropped(5); err != nil {
+		t.Fatal(err)
+	}
+	reported, err := q.DroppedCount()
+	if err != nil || reported != 5 {
+		t.Fatalf("pending drop count = %d, err=%v", reported, err)
+	}
+	if err = q.addDropped(2); err != nil {
+		t.Fatal(err)
+	}
+	if err = q.AckDropped(reported); err != nil {
+		t.Fatal(err)
+	}
+	if remaining, err := q.DroppedCount(); err != nil || remaining != 2 {
+		t.Fatalf("unreported drops were lost: %d, err=%v", remaining, err)
+	}
+}
+
 func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
 	q := newMetricQueue(t.TempDir(), 32)
 	first := append(bytes.Repeat([]byte("a"), 16), '\n')

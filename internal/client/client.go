@@ -592,11 +592,7 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 func (c *Client) flushServiceMetricQueue(ctx context.Context) error {
 	err := c.serviceMetrics.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadServiceMetrics)
 	if err == nil {
-		if dropped, dropErr := c.serviceMetrics.DrainDropped(); dropErr != nil {
-			c.log.Warn("read dropped service metric count failed", "error", dropErr)
-		} else if dropped > 0 {
-			c.reportDroppedQueue(ctx, "service-metrics", dropped, c.serviceMetrics.addDropped)
-		}
+		c.reportDroppedQueue(ctx, "service-metrics", c.serviceMetrics.DroppedCount, c.serviceMetrics.AckDropped)
 	}
 	return err
 }
@@ -827,11 +823,7 @@ func (c *Client) collectLogsOnce(ctx context.Context) {
 	if err := c.logQueue.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadLogs); err != nil && ctx.Err() == nil {
 		c.log.Warn("log upload failed", "error", err)
 	} else if err == nil {
-		if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {
-			c.log.Warn("read dropped log count failed", "error", dropErr)
-		} else if dropped > 0 {
-			c.reportDroppedQueue(ctx, "logs", dropped, c.logQueue.addDropped)
-		}
+		c.reportDroppedQueue(ctx, "logs", c.logQueue.DroppedCount, c.logQueue.AckDropped)
 	}
 }
 
@@ -867,11 +859,7 @@ func (c *Client) collectMetricsOnce(ctx context.Context) error {
 func (c *Client) flushMetricQueue(ctx context.Context) error {
 	err := c.queue.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadMetrics)
 	if err == nil {
-		if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
-			c.log.Warn("read dropped metrics count failed", "error", dropErr)
-		} else if dropped > 0 {
-			c.reportDroppedQueue(ctx, "host-metrics", dropped, c.queue.addDropped)
-		}
+		c.reportDroppedQueue(ctx, "host-metrics", c.queue.DroppedCount, c.queue.AckDropped)
 	}
 	return err
 }

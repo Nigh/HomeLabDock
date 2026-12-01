@@ -319,6 +319,26 @@ func TestLogQueueDoesNotDropRowsIfDropCountCannotPersist(t *testing.T) {
 	}
 }
 
+func TestLogQueueAcknowledgesOnlyReportedDropCount(t *testing.T) {
+	q := newLogQueue(t.TempDir(), defaultOfflineQueueLimit)
+	if err := q.addDropped(5); err != nil {
+		t.Fatal(err)
+	}
+	reported, err := q.DroppedCount()
+	if err != nil || reported != 5 {
+		t.Fatalf("pending drop count = %d, err=%v", reported, err)
+	}
+	if err = q.addDropped(2); err != nil {
+		t.Fatal(err)
+	}
+	if err = q.AckDropped(reported); err != nil {
+		t.Fatal(err)
+	}
+	if remaining, err := q.DroppedCount(); err != nil || remaining != 2 {
+		t.Fatalf("unreported drops were lost: %d, err=%v", remaining, err)
+	}
+}
+
 func TestLogQueueSkipsCorruptRowsAndKeepsFollowingRecords(t *testing.T) {
 	q := newLogQueue(t.TempDir(), 1<<20)
 	valid, err := json.Marshal(logs.Record{Message: "survives"})

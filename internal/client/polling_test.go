@@ -138,12 +138,8 @@ func TestDroppedQueueCountIsUploadedAndRestoredWhenRejected(t *testing.T) {
 		if err = queue.addDropped(5); err != nil {
 			t.Fatal(err)
 		}
-		count, err := queue.DrainDropped()
-		if err != nil || count != 5 {
-			t.Fatalf("drain dropped count = %d, err=%v", count, err)
-		}
-		client.reportDroppedQueue(context.Background(), "host-metrics", count, queue.addDropped)
-		if count, err = queue.DrainDropped(); err != nil || count != 0 {
+		client.reportDroppedQueue(context.Background(), "host-metrics", queue.DroppedCount, queue.AckDropped)
+		if count, err := queue.DroppedCount(); err != nil || count != 0 {
 			t.Fatalf("accepted count was not cleared: %d, err=%v", count, err)
 		}
 	})
@@ -161,12 +157,8 @@ func TestDroppedQueueCountIsUploadedAndRestoredWhenRejected(t *testing.T) {
 		if err = queue.addDropped(7); err != nil {
 			t.Fatal(err)
 		}
-		count, err := queue.DrainDropped()
-		if err != nil || count != 7 {
-			t.Fatalf("drain dropped count = %d, err=%v", count, err)
-		}
-		client.reportDroppedQueue(context.Background(), "logs", count, queue.addDropped)
-		if count, err = queue.DrainDropped(); err != nil || count != 7 {
+		client.reportDroppedQueue(context.Background(), "logs", queue.DroppedCount, queue.AckDropped)
+		if count, err := queue.DroppedCount(); err != nil || count != 7 {
 			t.Fatalf("rejected count was not retained: %d, err=%v", count, err)
 		}
 	})
