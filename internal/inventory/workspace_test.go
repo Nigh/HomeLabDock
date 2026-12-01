@@ -142,6 +142,33 @@ func TestDockerHealthCheckRequiresLocalComposeService(t *testing.T) {
 	}
 }
 
+func TestICMPHealthCheckTargetsAreHostnamesOrIPAddresses(t *testing.T) {
+	for _, target := range []string{"192.0.2.1", "2001:db8::1", "nas.lan", "example.net."} {
+		if !ValidICMPTarget(target) {
+			t.Errorf("valid ICMP target %q rejected", target)
+		}
+	}
+	for _, target := range []string{"", "-c", "host:22", "host/path", "bad..host", "has space", strings.Repeat("a", 254)} {
+		if ValidICMPTarget(target) {
+			t.Errorf("invalid ICMP target %q accepted", target)
+		}
+	}
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: probe\n    name: probe\n")); err != nil {
+		t.Fatal(err)
+	}
+	service := "schema_version: 1\nservices:\n  - id: public-host\n    name: Public host\n    external: true\n    type: host\n    health_check:\n      type: icmp\n      target: example.net\n      probe_host_id: probe\n"
+	if err = w.Update("services.yaml", []byte(service)); err != nil {
+		t.Fatalf("valid ICMP health check rejected: %v", err)
+	}
+	if err = w.Update("services.yaml", []byte(strings.Replace(service, "target: example.net", "target: --help", 1))); err == nil {
+		t.Fatal("flag-like ICMP target was accepted")
+	}
+}
+
 func TestReadDirectoryInspectsAWorkspaceWithoutWritingToIt(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(root)

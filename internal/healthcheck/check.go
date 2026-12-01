@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -40,6 +41,34 @@ func Run(ctx context.Context, serviceID, node string, check inventory.HealthChec
 		conn, err = (&net.Dialer{}).DialContext(probeCtx, "tcp", check.Target)
 		if conn != nil {
 			_ = conn.Close()
+		}
+	case "icmp":
+		if !inventory.ValidICMPTarget(check.Target) {
+			result.State = "unknown"
+			result.Detail = "invalid ICMP target"
+			err = errors.New("invalid ICMP target")
+			break
+		}
+		ping, lookupErr := exec.LookPath("ping")
+		if lookupErr != nil {
+			result.State = "unknown"
+			result.Detail = "ICMP utility unavailable"
+			err = lookupErr
+			break
+		}
+		seconds := int((timeout + time.Second - 1) / time.Second)
+		cmd := exec.CommandContext(probeCtx, ping, "-n", "-c", "1", "-W", strconv.Itoa(seconds), check.Target)
+		cmd.Stdout, cmd.Stderr = nil, nil
+		if err = cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+				result.Detail = "timeout"
+			} else if !errors.As(err, &exitErr) || exitErr.ExitCode() > 1 {
+				result.State = "unknown"
+				result.Detail = "ICMP probe unavailable"
+			} else {
+				result.Detail = "no ICMP reply"
+			}
 		}
 	case "http", "https":
 		var req *http.Request

@@ -30,6 +30,39 @@ func TestRunHTTPAndTCP(t *testing.T) {
 	}
 }
 
+func TestICMPHealthCheckUsesPingAndReportsUnavailableSeparately(t *testing.T) {
+	bin := t.TempDir()
+	ping := filepath.Join(bin, "ping")
+	for _, tc := range []struct {
+		exit, state, detail string
+	}{{"0", "healthy", ""}, {"1", "down", "no ICMP reply"}, {"2", "unknown", "ICMP probe unavailable"}} {
+		if err := os.WriteFile(ping, []byte("#!/bin/sh\n[ \"$1\" = \"-n\" ] || exit 2\nexit "+tc.exit+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		got := Run(context.Background(), "web", "probe", inventory.HealthCheck{Type: "icmp", Target: "192.0.2.2", Timeout: 1}, "/proc", "")
+		if got.State != tc.state || got.Detail != tc.detail {
+			t.Fatalf("ICMP exit %s returned %+v", tc.exit, got)
+		}
+	}
+	if err := os.WriteFile(ping, []byte("#!/bin/sh\n/bin/sleep 5\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := Run(context.Background(), "web", "probe", inventory.HealthCheck{Type: "icmp", Target: "192.0.2.2", Timeout: 1}, "/proc", "")
+	if got.State != "down" || got.Detail != "timeout" {
+		t.Fatalf("timed out ICMP probe returned %+v", got)
+	}
+	t.Setenv("PATH", t.TempDir())
+	got = Run(context.Background(), "web", "probe", inventory.HealthCheck{Type: "icmp", Target: "192.0.2.2"}, "/proc", "")
+	if got.State != "unknown" || got.Detail != "ICMP utility unavailable" {
+		t.Fatalf("missing ping utility returned %+v", got)
+	}
+	got = Run(context.Background(), "web", "probe", inventory.HealthCheck{Type: "icmp", Target: "-n"}, "/proc", "")
+	if got.State != "unknown" || got.Detail != "invalid ICMP target" {
+		t.Fatalf("invalid ICMP target returned %+v", got)
+	}
+}
+
 func TestRunTreatsServerErrorsAsDown(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer server.Close()
