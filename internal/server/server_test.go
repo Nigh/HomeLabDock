@@ -66,6 +66,99 @@ func TestLogMaintenanceIntervalConfiguration(t *testing.T) {
 	}
 }
 
+func TestLogTailBoundsConcurrentStreams(t *testing.T) {
+	admin := strings.Repeat("t", 40)
+	app, err := New(t.TempDir(), admin, false, nilLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	origin := httptest.NewServer(app.Handler())
+	defer origin.Close()
+
+	bodies := make([]io.ReadCloser, 0, cap(app.logTailSlots))
+	defer func() {
+		for _, body := range bodies {
+			_ = body.Close()
+		}
+	}()
+	for i := 0; i < cap(app.logTailSlots); i++ {
+		request, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail", nil)
+		request.Header.Set("Authorization", "Bearer "+admin)
+		response, requestErr := http.DefaultClient.Do(request)
+		if requestErr != nil {
+			t.Fatalf("open live tail %d: %v", i, requestErr)
+		}
+		if response.StatusCode != http.StatusOK {
+			response.Body.Close()
+			t.Fatalf("open live tail %d returned %d", i, response.StatusCode)
+		}
+		line, readErr := bufio.NewReader(response.Body).ReadString('\n')
+		if readErr != nil || line != ": connected\n" {
+			response.Body.Close()
+			t.Fatalf("live tail %d did not flush its connection frame: %q err=%v", i, line, readErr)
+		}
+		bodies = append(bodies, response.Body)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail", nil)
+	request.Header.Set("Authorization", "Bearer "+admin)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") != "5" {
+		t.Fatalf("excess live tail returned status=%d retry-after=%q", response.StatusCode, response.Header.Get("Retry-After"))
+	}
+}
+
+type tailDeadlineWriter struct {
+	headers   http.Header
+	deadlines []time.Time
+	flushed   bool
+	writeErr  error
+}
+
+func (w *tailDeadlineWriter) Header() http.Header { return w.headers }
+func (w *tailDeadlineWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return len(p), nil
+}
+func (w *tailDeadlineWriter) WriteHeader(int) {}
+func (w *tailDeadlineWriter) Flush()          { w.flushed = true }
+func (w *tailDeadlineWriter) SetWriteDeadline(d time.Time) error {
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+
+func TestWriteTailFrameBoundsSlowWriters(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		writeErr error
+	}{
+		{name: "flushes and clears deadline"},
+		{name: "returns write failure", writeErr: io.ErrClosedPipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &tailDeadlineWriter{headers: make(http.Header), writeErr: tc.writeErr}
+			err := writeTailFrame(w, "frame")
+			if len(w.deadlines) != 2 || w.deadlines[0].Before(time.Now().Add(29*time.Second)) || !w.deadlines[1].IsZero() {
+				t.Fatalf("write deadlines = %v", w.deadlines)
+			}
+			if tc.writeErr != nil {
+				if err != tc.writeErr {
+					t.Fatalf("write error = %v, want %v", err, tc.writeErr)
+				}
+			} else if err != nil || !w.flushed {
+				t.Fatalf("frame flush failed: err=%v flushed=%v", err, w.flushed)
+			}
+		})
+	}
+}
+
 func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	admin := strings.Repeat("a", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())

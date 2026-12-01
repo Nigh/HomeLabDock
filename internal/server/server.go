@@ -67,6 +67,7 @@ type Server struct {
 	gitDone              chan struct{}
 	gitWG                sync.WaitGroup
 	terminalSlots        chan struct{}
+	logTailSlots         chan struct{}
 	terminalServerURL    string
 	terminalLabctlPath   string
 	log                  *slog.Logger
@@ -148,7 +149,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
+	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), logTailSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABEDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -1165,6 +1166,14 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming is unavailable", http.StatusInternalServerError)
 		return
 	}
+	select {
+	case s.logTailSlots <- struct{}{}:
+		defer func() { <-s.logTailSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "too many live log streams", http.StatusTooManyRequests)
+		return
+	}
 	cursor := int64(0)
 	if last := r.Header.Get("Last-Event-ID"); last != "" {
 		parsed, err := strconv.ParseInt(last, 10, 64)
@@ -1184,9 +1193,9 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
-	flusher := w.(http.Flusher)
-	_, _ = io.WriteString(w, ": connected\n\n")
-	flusher.Flush()
+	if err := writeTailFrame(w, ": connected\n\n"); err != nil {
+		return
+	}
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -1196,10 +1205,9 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
-			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+			if err := writeTailFrame(w, ": keepalive\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
 		case <-poll.C:
 			for {
 				entries, next, scanned, err := s.hub.TailLogs(cursor, host, service, query)
@@ -1207,21 +1215,11 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 					s.log.Warn("live log query failed", "error", err)
 					return
 				}
-				for _, item := range entries {
-					data, marshalErr := json.Marshal(item.Entry)
-					if marshalErr != nil {
-						return
-					}
-					if _, err = fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", item.Cursor, data); err != nil {
-						return
-					}
-				}
 				cursor = next
-				if scanned > 0 {
-					if _, err = fmt.Fprintf(w, "id: %d\nevent: cursor\ndata: {}\n\n", cursor); err != nil {
+				if scanned > 0 || len(entries) > 0 {
+					if err = writeTailPage(w, entries, scanned, cursor); err != nil {
 						return
 					}
-					flusher.Flush()
 				}
 				if scanned < 500 {
 					break
@@ -1234,6 +1232,48 @@ func (s *Server) tailLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func writeTailFrame(w http.ResponseWriter, frame string) error {
+	return withTailWriteDeadline(w, func(controller *http.ResponseController) error {
+		if _, err := io.WriteString(w, frame); err != nil {
+			return err
+		}
+		return controller.Flush()
+	})
+}
+
+func writeTailPage(w http.ResponseWriter, entries []storage.TailLog, scanned int, cursor int64) error {
+	return withTailWriteDeadline(w, func(controller *http.ResponseController) error {
+		for _, item := range entries {
+			data, err := json.Marshal(item.Entry)
+			if err != nil {
+				return err
+			}
+			if _, err = fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", item.Cursor, data); err != nil {
+				return err
+			}
+		}
+		if scanned > 0 {
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: cursor\ndata: {}\n\n", cursor); err != nil {
+				return err
+			}
+		}
+		return controller.Flush()
+	})
+}
+
+func withTailWriteDeadline(w http.ResponseWriter, write func(*http.ResponseController) error) error {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
+	writeErr := write(controller)
+	clearErr := controller.SetWriteDeadline(time.Time{})
+	if writeErr != nil {
+		return writeErr
+	}
+	return clearErr
 }
 
 func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
