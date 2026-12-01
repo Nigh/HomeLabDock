@@ -940,7 +940,7 @@
             {#if logsLoading && logs.length === 0}<div class="logs-empty">Loading log records…</div>
             {:else if logs.length === 0}<div class="logs-empty">No records match this time range and filter. Configure HOMELABDOCK_LOG_FILES on a Client to start collecting.</div>
             {:else}<div class="logs-list">{#each logs as entry (`${entry.host}:${entry.id}`)}<article class="log-entry"><time datetime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString()}</time><span class="log-host">{entry.host}</span><span class="log-service">{entry.service}</span><span class="log-severity" data-severity={entry.severity.toLowerCase()}>{entry.severity || '—'}</span><code>{entry.message}</code><small>{entry.source}</small></article>{/each}</div>{/if}
-            <div class="logs-pagination"><button class="text-button" onclick={() => void loadLogs(Math.max(0, logOffset - 100))} disabled={logOffset === 0 || logsLoading}>Newer</button><span>{logOffset + 1}–{logOffset + logs.length}</span><button class="text-button" onclick={() => void loadLogs(logOffset + 100)} disabled={logs.length < 100 || logsLoading}>Older</button></div>
+            <div class="logs-pagination"><button class="text-button" onclick={() => void loadLogs(Math.max(0, logOffset - 100))} disabled={logOffset === 0 || logsLoading}>Newer</button><span>{logs.length === 0 ? '0 records' : `${logOffset + 1}–${logOffset + logs.length}`}</span><button class="text-button" onclick={() => void loadLogs(logOffset + 100)} disabled={logs.length < 100 || logsLoading}>Older</button></div>
           </section>
         {:else if loading && nodes.length === 0}
           <div class="empty-surface loading-surface"><span class="loading-mark"></span><p>Loading observed host state…</p></div>
