@@ -3,6 +3,7 @@
 ## Implemented and locally verified
 
 - Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser, historical downsampling, and missing-optional-procfs tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
+- Host detail now shows current network receive/transmit rates and history charts from retained counters. Counter resets and missing samples break the line; a frontend test covers reset gaps and range clipping. The detail panel scrolls within viewport bounds on desktop and mobile. `npm run test`, `npm run check`, `npm run build`, `go test ./...`, and `go vet ./...` passed for this change.
 - CPU utilization now excludes Linux `/proc/stat` guest and guest_nice counters from totals because they are already included in user and nice. The two-sample collector test includes guest values and retains the expected 20% calculation.
 - `labctl status --json` and offline status snapshots retain the latest host disk I/O counters for agent inspection.
 - GitHub Actions run [46597440544](https://github.com/Nigh/HomeLabDock/actions/runs/46597440544) passed for disk I/O, optional-procfs fallback, CLI snapshot, guest CPU tick handling, and Docker network-loss e2e: Go race tests, frontend checks/tests/build, Compose SSH/log/offline-replay/recovery acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.

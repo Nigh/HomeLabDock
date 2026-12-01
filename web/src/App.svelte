@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
-  import { counterRate } from './metricRate';
+  import { counterRate, counterRatePath } from './metricRate';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
@@ -611,12 +611,17 @@
     }).join(' ');
   }
 
-  function diskIORate(key: 'disk_read_bytes' | 'disk_write_bytes') {
+  function counterHistoryRate(key: 'disk_read_bytes' | 'disk_write_bytes' | 'network_received_bytes' | 'network_sent_bytes') {
     const samples = metricHistory.filter((sample) => sample[key] != null);
     if (samples.length < 2) return null;
     const previous = samples.at(-2)!;
     const current = samples.at(-1)!;
     return counterRate(previous[key], current[key], previous.collected_at, current.collected_at);
+  }
+
+  function networkRatePath(key: 'network_received_bytes' | 'network_sent_bytes') {
+    const start = Date.now() - metricRangeMs[metricRange];
+    return counterRatePath(metricHistory.map((sample) => ({ collected_at: sample.collected_at, value: sample[key] })), start, metricRangeMs[metricRange]);
   }
 
   function formatRate(bytesPerSecond: number | null) {
@@ -1056,9 +1061,9 @@
               <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
               {:else if latestMetric}
-                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}{#if latestMetric.disk_read_bytes != null && latestMetric.disk_write_bytes != null}<div><span>DISK READ</span><strong>{formatRate(diskIORate('disk_read_bytes'))}</strong></div><div><span>DISK WRITE</span><strong>{formatRate(diskIORate('disk_write_bytes'))}</strong></div>{/if}</div>
-                <div class="metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div></div>
-                <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()}</p>
+                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div><div><span>NETWORK RX</span><strong>{formatRate(counterHistoryRate('network_received_bytes'))}</strong></div><div><span>NETWORK TX</span><strong>{formatRate(counterHistoryRate('network_sent_bytes'))}</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}{#if latestMetric.disk_read_bytes != null && latestMetric.disk_write_bytes != null}<div><span>DISK READ</span><strong>{formatRate(counterHistoryRate('disk_read_bytes'))}</strong></div><div><span>DISK WRITE</span><strong>{formatRate(counterHistoryRate('disk_write_bytes'))}</strong></div>{/if}</div>
+                <div class="metric-charts host-metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div><div><span>Network received · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network receive throughput history"><path d={networkRatePath('network_received_bytes')} /></svg></div><div><span>Network sent · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network transmit throughput history"><path d={networkRatePath('network_sent_bytes')} /></svg></div></div>
+                <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()} · counter resets and gaps break the throughput line.</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
