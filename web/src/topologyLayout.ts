@@ -48,6 +48,17 @@ export function healthProbeNames(
   return ids.map((id) => hosts.find((host) => host.id === id)?.name ?? id);
 }
 
+export function connectionHealthProbeNames(
+  connection: { source: string; health_check?: { probe_host_id?: string; probe_host_ids?: string[] } },
+  hosts: Array<{ id: string; name: string }>,
+  services: Array<{ id: string; host_id?: string; external?: boolean }>,
+): string[] {
+  const sourceHostID = hosts.some((host) => host.id === connection.source)
+    ? connection.source
+    : services.find((service) => service.id === connection.source && !service.external)?.host_id;
+  return healthProbeNames({ host_id: sourceHostID, health_check: connection.health_check }, hosts);
+}
+
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };

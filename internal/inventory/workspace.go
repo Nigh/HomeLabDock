@@ -85,16 +85,51 @@ func (s Service) HealthCheckedFrom(hostID string) bool {
 }
 
 type Connection struct {
-	ID          string `json:"id" yaml:"id"`
-	Source      string `json:"source" yaml:"source"`
-	Destination string `json:"destination" yaml:"destination"`
-	Direction   string `json:"direction,omitempty" yaml:"direction,omitempty"`
-	Type        string `json:"type" yaml:"type"`
-	Protocol    string `json:"protocol,omitempty" yaml:"protocol,omitempty"`
-	SourcePort  int    `json:"source_port,omitempty" yaml:"source_port,omitempty"`
-	DestPort    int    `json:"destination_port,omitempty" yaml:"destination_port,omitempty"`
-	Description string `json:"description,omitempty" yaml:"description,omitempty"`
-	Criticality string `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+	ID                      string       `json:"id" yaml:"id"`
+	Source                  string       `json:"source" yaml:"source"`
+	Destination             string       `json:"destination" yaml:"destination"`
+	Direction               string       `json:"direction,omitempty" yaml:"direction,omitempty"`
+	Type                    string       `json:"type" yaml:"type"`
+	Protocol                string       `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	SourcePort              int          `json:"source_port,omitempty" yaml:"source_port,omitempty"`
+	DestPort                int          `json:"destination_port,omitempty" yaml:"destination_port,omitempty"`
+	LogicalDependency       bool         `json:"logical_dependency,omitempty" yaml:"logical_dependency,omitempty"`
+	UnderlyingTransport     string       `json:"underlying_transport,omitempty" yaml:"underlying_transport,omitempty"`
+	IntermediaryConnections []string     `json:"intermediary_connections,omitempty" yaml:"intermediary_connections,omitempty"`
+	HealthCheck             *HealthCheck `json:"health_check,omitempty" yaml:"health_check,omitempty"`
+	Description             string       `json:"description,omitempty" yaml:"description,omitempty"`
+	Criticality             string       `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+}
+
+func (c Connection) HealthProbeHostIDs(inv Inventory) []string {
+	if c.HealthCheck != nil {
+		if len(c.HealthCheck.ProbeHostIDs) != 0 {
+			return c.HealthCheck.ProbeHostIDs
+		}
+		if c.HealthCheck.ProbeHostID != "" {
+			return []string{c.HealthCheck.ProbeHostID}
+		}
+	}
+	for _, host := range inv.Hosts {
+		if host.ID == c.Source {
+			return []string{host.ID}
+		}
+	}
+	for _, service := range inv.Services {
+		if service.ID == c.Source && !service.External && service.HostID != "" {
+			return []string{service.HostID}
+		}
+	}
+	return nil
+}
+
+func (c Connection) HealthCheckedFrom(inv Inventory, hostID string) bool {
+	for _, id := range c.HealthProbeHostIDs(inv) {
+		if id == hostID {
+			return true
+		}
+	}
+	return false
 }
 
 type Inventory struct {
@@ -469,6 +504,9 @@ func validate(inv Inventory) error {
 		if !safeID.MatchString(connection.ID) || connections[connection.ID] || connection.Source == connection.Destination {
 			return fmt.Errorf("invalid or duplicate connection id %q", connection.ID)
 		}
+		if connection.HealthCheck != nil && serviceIDs[connection.ID] {
+			return fmt.Errorf("connection health check id %q conflicts with a service id", connection.ID)
+		}
 		if !ids[connection.Source] && !serviceIDs[connection.Source] || !ids[connection.Destination] && !serviceIDs[connection.Destination] {
 			return fmt.Errorf("connection %q references unknown source or destination", connection.ID)
 		}
@@ -476,6 +514,74 @@ func validate(inv Inventory) error {
 			return fmt.Errorf("connection %q has invalid port", connection.ID)
 		}
 		connections[connection.ID] = true
+	}
+	for _, connection := range inv.Connections {
+		seen := map[string]bool{}
+		for _, intermediary := range connection.IntermediaryConnections {
+			if !connections[intermediary] || intermediary == connection.ID || seen[intermediary] {
+				return fmt.Errorf("connection %q references an invalid intermediary connection %q", connection.ID, intermediary)
+			}
+			seen[intermediary] = true
+		}
+		if check := connection.HealthCheck; check != nil {
+			if check.Type == "command" {
+				if check.Target != "" || !ValidCustomHealthCommand(check.Command) {
+					return fmt.Errorf("connection %q has invalid custom health check command", connection.ID)
+				}
+			} else if len(check.Command) != 0 {
+				return fmt.Errorf("connection %q health check cannot combine a target and command", connection.ID)
+			}
+			if check.Type == "docker" || check.Type == "process" {
+				return fmt.Errorf("connection %q health check must test a connection", connection.ID)
+			}
+			probeHostIDs := connection.HealthProbeHostIDs(inv)
+			if len(probeHostIDs) == 0 || len(probeHostIDs) > 20 {
+				return fmt.Errorf("connection %q health check requires 1 to 20 managed probe hosts", connection.ID)
+			}
+			if check.ProbeHostID != "" && len(check.ProbeHostIDs) > 0 {
+				return fmt.Errorf("connection %q health check cannot set both probe_host_id and probe_host_ids", connection.ID)
+			}
+			seenProbes := map[string]bool{}
+			for _, probeHostID := range probeHostIDs {
+				if !ids[probeHostID] || seenProbes[probeHostID] {
+					return fmt.Errorf("connection %q health check references unknown probe host %q", connection.ID, probeHostID)
+				}
+				seenProbes[probeHostID] = true
+				checksPerHost[probeHostID]++
+				if checksPerHost[probeHostID] > 128 {
+					return fmt.Errorf("host %q has more than 128 health checks", probeHostID)
+				}
+			}
+			if check.Timeout < 0 || check.Timeout > 10 {
+				return fmt.Errorf("connection %q health check timeout must be zero (default) or at most 10 seconds", connection.ID)
+			}
+			switch check.Type {
+			case "tcp":
+				host, portText, err := net.SplitHostPort(check.Target)
+				port, portErr := strconv.Atoi(portText)
+				if err != nil || host == "" || portErr != nil || port < 1 || port > 65535 {
+					return fmt.Errorf("connection %q has invalid TCP health check target", connection.ID)
+				}
+			case "http", "https":
+				target, err := url.ParseRequestURI(check.Target)
+				valid := err == nil && target.Scheme == check.Type && target.Hostname() != "" && target.User == nil && target.Fragment == ""
+				if valid {
+					portText := target.Port()
+					port, portErr := strconv.Atoi(portText)
+					valid = portText == "" || portErr == nil && port >= 1 && port <= 65535
+				}
+				if !valid {
+					return fmt.Errorf("connection %q has invalid HTTP health check target", connection.ID)
+				}
+			case "icmp":
+				if !ValidICMPTarget(check.Target) {
+					return fmt.Errorf("connection %q has invalid ICMP health check target", connection.ID)
+				}
+			case "command":
+			default:
+				return fmt.Errorf("connection %q has unsupported health check type", connection.ID)
+			}
+		}
 	}
 	return nil
 }

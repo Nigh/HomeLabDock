@@ -336,6 +336,14 @@ func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
 				}{service.ID, *service.HealthCheck})
 			}
 		}
+		for _, connection := range view.Inventory.Connections {
+			if connection.HealthCheck != nil && connection.HealthCheckedFrom(view.Inventory, hostID) {
+				checks = append(checks, struct {
+					ServiceID string                `json:"service_id"`
+					Check     inventory.HealthCheck `json:"check"`
+				}{connection.ID, *connection.HealthCheck})
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
@@ -432,6 +440,11 @@ func (s *Server) ingestHealthChecks(w http.ResponseWriter, r *http.Request) {
 	for _, service := range view.Inventory.Services {
 		if service.HealthCheck != nil && service.HealthCheckedFrom(probeHostID) {
 			checks[service.ID] = *service.HealthCheck
+		}
+	}
+	for _, connection := range view.Inventory.Connections {
+		if connection.HealthCheck != nil && connection.HealthCheckedFrom(view.Inventory, probeHostID) {
+			checks[connection.ID] = *connection.HealthCheck
 		}
 	}
 	now := time.Now().UTC()

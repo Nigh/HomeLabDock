@@ -1449,6 +1449,7 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 	for _, item := range []struct{ name, body string }{
 		{"hosts.yaml", "schema_version: 1\nhosts:\n  - id: service-host\n    name: service-host\n  - id: health-node\n    name: health-node\n  - id: health-node-2\n    name: health-node-2\n"},
 		{"services.yaml", fmt.Sprintf("schema_version: 1\nservices:\n  - id: web\n    name: Web\n    host_id: service-host\n    type: web\n    health_check:\n      type: http\n      target: %s\n      probe_host_ids: [health-node, health-node-2]\n", probe.URL)},
+		{"connections.yaml", fmt.Sprintf("schema_version: 1\nconnections:\n  - id: web-path\n    source: web\n    destination: service-host\n    direction: outbound\n    type: generic_tcp\n    health_check:\n      type: http\n      target: %s\n      probe_host_id: health-node\n", probe.URL)},
 	} {
 		name, body := item.name, item.body
 		req, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/inventory/"+name, strings.NewReader(body))
@@ -1553,6 +1554,28 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 		}
 		return probes["health-node"] && probes["health-node-2"]
 	})
+	waitFor(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/healthchecks?service_id=web-path", nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			return false
+		}
+		defer response.Body.Close()
+		var observed struct {
+			Checks []struct {
+				Host      string `json:"host"`
+				ServiceID string `json:"service_id"`
+				ProbeNode string `json:"probe_node"`
+				State     string `json:"state"`
+			} `json:"checks"`
+		}
+		if json.NewDecoder(response.Body).Decode(&observed) != nil || response.StatusCode != http.StatusOK || len(observed.Checks) != 1 {
+			return false
+		}
+		check := observed.Checks[0]
+		return check.Host == "health-node" && check.ServiceID == "web-path" && check.ProbeNode == "health-node" && check.State == "healthy"
+	})
 	identityBytes, err := os.ReadFile(filepath.Join(clientData, "identity.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -1580,6 +1603,17 @@ func TestNodeHealthCheckRoundTrip(t *testing.T) {
 	}
 	if err = json.Unmarshal(identityBytes, &identity); err != nil {
 		t.Fatal(err)
+	}
+	wrongConnectionProbe, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/healthchecks/results", strings.NewReader(`{"results":[{"service_id":"web-path","probe_node":"health-node-2","state":"healthy","checked_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","duration_ms":1}]}`))
+	wrongConnectionProbe.Header.Set("Authorization", "Bearer "+identity.Token)
+	wrongConnectionProbe.Header.Set("Content-Type", "application/json")
+	wrongProbeResponse, err := http.DefaultClient.Do(wrongConnectionProbe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongProbeResponse.Body.Close()
+	if wrongProbeResponse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("connection health result from an unassigned probe host status=%d", wrongProbeResponse.StatusCode)
 	}
 	unknown, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/healthchecks/results", strings.NewReader(`{"results":[{"service_id":"web","probe_node":"health-node-2","state":"unknown","checked_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","duration_ms":0,"detail":"process scan unavailable"}]}`))
 	unknown.Header.Set("Authorization", "Bearer "+identity.Token)

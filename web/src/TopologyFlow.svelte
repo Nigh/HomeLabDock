@@ -4,15 +4,15 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-import { dependencyLayers, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout';
+import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
   type Service = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; description?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; tags?: string[]; criticality?: string; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
-  type Connection = { id: string; source: string; destination: string; type: string; protocol?: string; source_port?: number; destination_port?: number; description?: string };
+  type Connection = { id: string; source: string; destination: string; direction?: string; type: string; protocol?: string; source_port?: number; destination_port?: number; logical_dependency?: boolean; underlying_transport?: string; intermediary_connections?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number }; description?: string; criticality?: string };
   type RuntimeCandidate = { id: string; name: string; runtime: string; runtime_id: string; state: string; description?: string; sub_state?: string; unit_file_state?: string; restart_count?: number; started_at?: string; health?: string; image?: string; compose_project?: string; compose_service?: string; ports?: number[]; frp?: { role: 'client' | 'server'; proxy_type?: string; server_address?: string; server_port?: number; local_address?: string; local_port?: number; remote_port?: number; bind_address?: string; domains?: string[] }; observed_at: string };
   type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[]; connections?: Array<{ protocol: string; remote_address?: string; remote_port?: number; state: string; count: number }>; network_truncated?: boolean };
-  type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string };
+  type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string; detail?: string };
   type Management = { source: string; destination: string; state: string; last_observation: string };
   type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observedAt?: string };
   type GraphNode = Node<GraphData>;
@@ -218,7 +218,9 @@ import { dependencyLayers, healthProbeNames, healthState, nodeState, observedSer
         if (!source || !target || source === target) continue;
         const key = `${source}\x00${target}`;
         edgeKeys.add(key);
-        graphEdges.push({ id: `declared:${connection.id}`, source, target, type: 'smoothstep', label: connection.type.replaceAll('_', ' '), animated: false, style: 'stroke: var(--color-secondary); stroke-width: 1.6', data: { kind: 'declared', refID: connection.id } });
+        const state = connectionHealthState(connection);
+        const color = state === 'healthy' ? '--color-success' : state === 'down' ? '--color-error' : state === 'degraded' || state === 'stale' ? '--color-warning' : state === 'unknown' ? '--color-info' : '--color-secondary';
+        graphEdges.push({ id: `declared:${connection.id}`, source, target, type: 'smoothstep', label: `${connection.type.replaceAll('_', ' ')}${state ? ` · ${prettyState(state)}` : ''}`, animated: false, style: `stroke: var(${color}); stroke-width: 1.6${state === 'stale' || state === 'unknown' ? '; stroke-dasharray: 5 4' : ''}`, data: { kind: 'declared', refID: connection.id } });
       }
       for (const service of services) {
         for (const dependency of service.depends_on ?? []) {
@@ -256,6 +258,16 @@ import { dependencyLayers, healthProbeNames, healthState, nodeState, observedSer
     const probeNames = healthProbeNames(service, hosts);
     const results = checks.filter((item) => item.service_id === service.id && probeNames.includes(item.probe_node));
     return healthState(results, !!service.health_check);
+  }
+
+  function connectionHealthResults(connection: Connection) {
+    if (!connection.health_check) return [];
+    const probeNames = connectionHealthProbeNames(connection, hosts, services);
+    return health.filter((item) => item.service_id === connection.id && probeNames.includes(item.probe_node));
+  }
+
+  function connectionHealthState(connection: Connection) {
+    return healthState(connectionHealthResults(connection), !!connection.health_check);
   }
 
   function toggleHost(id: string) {
@@ -345,7 +357,7 @@ import { dependencyLayers, healthProbeNames, healthState, nodeState, observedSer
           <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : detail.kind === 'observed_network' ? `${detail.sourceName} → ${services.find((item) => item.id === detail.serviceID)?.name || detail.serviceID}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
           {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? new Date(detail.lastObservation).toLocaleString() : 'Unknown'}</dd></div></dl>
           {:else if detail.kind === 'observed_network'}<dl><div><dt>Evidence</dt><dd>Fresh established TCP socket matched to an explicit host IP and unique declared port</dd></div><div><dt>Protocol / port</dt><dd>{detail.protocol?.toUpperCase()} {detail.port}</dd></div><div><dt>Socket count</dt><dd>{detail.count}</dd></div><div><dt>Observed</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This live observation is not verified as a durable dependency and is never saved to inventory.</p>
-          {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}<dl><div><dt>Source</dt><dd>{connection.source}</dd></div><div><dt>Destination</dt><dd>{connection.destination}</dd></div><div><dt>Protocol</dt><dd>{connection.protocol || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div></dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
+          {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}{@const connectionResults = connectionHealthResults(connection)}{@const probeNames = connection.health_check ? connectionHealthProbeNames(connection, hosts, services) : []}{@const lastVerified = connectionResults.reduce((latest, item) => !latest || Date.parse(item.checked_at) > Date.parse(latest) ? item.checked_at : latest, '')}<dl><div><dt>Connection ID</dt><dd>{connection.id}</dd></div><div><dt>Source</dt><dd>{services.find((item) => item.id === connection.source)?.name || hosts.find((item) => item.id === connection.source)?.name || connection.source}</dd></div><div><dt>Destination</dt><dd>{services.find((item) => item.id === connection.destination)?.name || hosts.find((item) => item.id === connection.destination)?.name || connection.destination}</dd></div><div><dt>Direction</dt><dd>{connection.direction || 'Not declared'}</dd></div><div><dt>Protocol / ports</dt><dd>{connection.protocol || 'Not declared'} · {connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Logical dependency</dt><dd>{connection.logical_dependency ? 'Yes' : 'No'}</dd></div><div><dt>Underlying transport</dt><dd>{connection.underlying_transport || 'Not declared'}</dd></div><div><dt>Intermediary links</dt><dd>{connection.intermediary_connections?.join(', ') || 'None declared'}</dd></div><div><dt>Criticality</dt><dd>{connection.criticality || 'Not declared'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div>{#if connection.health_check}<div><dt>Health check</dt><dd>{connection.health_check.type} · {connection.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{connection.health_check.timeout_seconds ? `${connection.health_check.timeout_seconds}s` : '5s default'}</dd></div><div><dt>Health</dt><dd>{prettyState(connectionHealthState(connection))}</dd></div><div><dt>Last verified</dt><dd>{lastVerified ? new Date(lastVerified).toLocaleString() : 'Never'}</dd></div>{#each connectionResults as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}{result.detail ? ` · ${result.detail}` : ''}</dd></div>{/each}{:else}<div><dt>Health</dt><dd>Not monitored</dd></div>{/if}</dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
         {/if}
       </aside>
     {/if}

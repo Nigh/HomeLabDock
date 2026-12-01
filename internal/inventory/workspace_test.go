@@ -24,13 +24,23 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	if err = w.Update("services.yaml", []byte(services)); err != nil {
 		t.Fatal(err)
 	}
-	connections := "schema_version: 1\nconnections:\n  - id: web-to-dns\n    source: web-app\n    destination: public-dns\n    type: service_dependency\n    protocol: udp\n    destination_port: 53\n"
+	connections := "schema_version: 1\nconnections:\n  - id: web-to-dns\n    source: web-app\n    destination: public-dns\n    direction: outbound\n    type: service_dependency\n    protocol: udp\n    destination_port: 53\n    logical_dependency: true\n    underlying_transport: wireguard\n    intermediary_connections: [dns-relay]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n  - id: dns-relay\n    source: public-dns\n    destination: nas-home\n    type: reverse_proxy\n"
 	if err = w.Update("connections.yaml", []byte(connections)); err != nil {
 		t.Fatal(err)
 	}
 	view, err := w.Read()
-	if err != nil || len(view.Inventory.Hosts) != 1 || len(view.Inventory.Services) != 2 || len(view.Inventory.Connections) != 1 {
+	if err != nil || len(view.Inventory.Hosts) != 1 || len(view.Inventory.Services) != 2 || len(view.Inventory.Connections) != 2 {
 		t.Fatalf("unexpected parsed inventory: %+v err=%v", view.Inventory, err)
+	}
+	connection := view.Inventory.Connections[0]
+	if !connection.LogicalDependency || connection.UnderlyingTransport != "wireguard" || len(connection.IntermediaryConnections) != 1 || connection.IntermediaryConnections[0] != "dns-relay" || len(connection.HealthProbeHostIDs(view.Inventory)) != 1 || connection.HealthProbeHostIDs(view.Inventory)[0] != "nas-home" {
+		t.Fatalf("connection metadata or source-host probe resolution = %+v", connection)
+	}
+	if err = w.Update("connections.yaml", []byte(strings.Replace(connections, "[dns-relay]", "[missing-relay]", 1))); err == nil {
+		t.Fatal("unknown intermediary connection was accepted")
+	}
+	if err = w.Update("connections.yaml", []byte(strings.Replace(connections, "https://photos.example.net/health", "file:///etc/passwd", 1))); err == nil {
+		t.Fatal("unsafe connection health-check URL was accepted")
 	}
 	invalid := strings.Replace(services, "host_id: nas-home", "host_id: missing", 1)
 	if err = w.Update("services.yaml", []byte(invalid)); err == nil {
@@ -96,6 +106,38 @@ func TestHealthCheckCanProbeFromAnotherManagedHostOrExternalService(t *testing.T
 	}
 	if err = w.Update("services.yaml", []byte(strings.Replace(services, "probe_host_ids: [probe, app]", "probe_host_ids: [probe, probe]", 1))); err == nil {
 		t.Fatal("duplicate health probe host was accepted")
+	}
+}
+
+func TestConnectionHealthCheckRequiresManagedProbeForExternalSource(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: probe\n    name: probe\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("services.yaml", []byte("schema_version: 1\nservices:\n  - id: external-api\n    name: External API\n    external: true\n    type: api\n")); err != nil {
+		t.Fatal(err)
+	}
+	connection := "schema_version: 1\nconnections:\n  - id: external-path\n    source: external-api\n    destination: probe\n    type: generic_tcp\n    health_check:\n      type: tcp\n      target: api.example.net:443\n"
+	if err = w.Update("connections.yaml", []byte(connection)); err == nil {
+		t.Fatal("external connection without a managed probe host was accepted")
+	}
+	connection = strings.Replace(connection, "      type: tcp", "      probe_host_id: probe\n      type: tcp", 1)
+	if err = w.Update("connections.yaml", []byte(connection)); err != nil {
+		t.Fatalf("connection with an explicit probe host rejected: %v", err)
+	}
+	collidingID := strings.Replace(connection, "id: external-path", "id: external-api", 1)
+	withoutCheck := strings.Split(collidingID, "    health_check:")[0]
+	if err = w.Update("connections.yaml", []byte(withoutCheck)); err != nil {
+		t.Fatalf("legacy connection ID collision without a probe was rejected: %v", err)
+	}
+	if err = w.Update("connections.yaml", []byte(collidingID)); err == nil {
+		t.Fatal("connection health check with a service ID collision was accepted")
+	}
+	if err = w.Update("connections.yaml", []byte(strings.Replace(connection, "type: tcp", "type: process", 1))); err == nil {
+		t.Fatal("process-presence check was accepted for a connection")
 	}
 }
 
