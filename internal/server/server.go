@@ -38,41 +38,45 @@ import (
 )
 
 type Server struct {
-	dataDir              string
-	adminToken           string
-	secureCookie         bool
-	logQuotaBytes        int64
-	logRetention         time.Duration
-	metricRetention      time.Duration
-	settingsPath         string
-	settingsMu           sync.RWMutex
-	environmentSettings  runtimeSettings
-	activeSettings       runtimeSettings
-	pendingSettings      runtimeSettings
-	settingsSource       string
-	hub                  *hub.Hub
-	workspace            *inventory.Workspace
-	workspacePath        string
-	statusDone           chan struct{}
-	statusCancel         context.CancelFunc
-	logMaintenanceDone   chan struct{}
-	logMaintenanceCancel context.CancelFunc
-	logMaintenanceEvery  time.Duration
-	workspaceSSHCancel   context.CancelFunc
-	workspaceSSHDone     chan error
-	gitSync              *gitsync.Sync
-	gitRunning           atomic.Bool
-	gitCtx               context.Context
-	gitCancel            context.CancelFunc
-	gitDone              chan struct{}
-	gitWG                sync.WaitGroup
-	terminalSlots        chan struct{}
-	logTailSlots         chan struct{}
-	terminalServerURL    string
-	terminalLabctlPath   string
-	log                  *slog.Logger
-	mu                   sync.RWMutex
-	sessions             map[string]time.Time
+	dataDir                string
+	adminToken             string
+	secureCookie           bool
+	logQuotaBytes          int64
+	logRetention           time.Duration
+	metricRetention        time.Duration
+	settingsPath           string
+	settingsMu             sync.RWMutex
+	environmentSettings    runtimeSettings
+	activeSettings         runtimeSettings
+	pendingSettings        runtimeSettings
+	settingsSource         string
+	environmentGitSettings gitWorkspaceSettings
+	activeGitSettings      gitWorkspaceSettings
+	pendingGitSettings     gitWorkspaceSettings
+	gitSettingsSource      string
+	hub                    *hub.Hub
+	workspace              *inventory.Workspace
+	workspacePath          string
+	statusDone             chan struct{}
+	statusCancel           context.CancelFunc
+	logMaintenanceDone     chan struct{}
+	logMaintenanceCancel   context.CancelFunc
+	logMaintenanceEvery    time.Duration
+	workspaceSSHCancel     context.CancelFunc
+	workspaceSSHDone       chan error
+	gitSync                *gitsync.Sync
+	gitRunning             atomic.Bool
+	gitCtx                 context.Context
+	gitCancel              context.CancelFunc
+	gitDone                chan struct{}
+	gitWG                  sync.WaitGroup
+	terminalSlots          chan struct{}
+	logTailSlots           chan struct{}
+	terminalServerURL      string
+	terminalLabctlPath     string
+	log                    *slog.Logger
+	mu                     sync.RWMutex
+	sessions               map[string]time.Time
 }
 
 func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Server, error) {
@@ -131,6 +135,17 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		logMaintenanceEvery = settingsMaintenanceDuration(saved.LogMaintenanceSecs)
 		settingsSource = "saved configuration"
 	}
+	environmentGitSettings := effectiveGitSettings(os.Getenv("HOMELABDOCK_GIT_REMOTE"), os.Getenv("HOMELABDOCK_GIT_BRANCH"))
+	activeGitSettings := environmentGitSettings
+	gitSettingsSource := "environment"
+	savedGitSettings, hasSavedGitSettings, err := loadGitWorkspaceSettings(gitSettingsPath(dataDir))
+	if err != nil {
+		return nil, fmt.Errorf("load saved Git settings: %w", err)
+	}
+	if hasSavedGitSettings {
+		activeGitSettings = savedGitSettings
+		gitSettingsSource = "saved configuration"
+	}
 	store, err := storage.OpenWithRetention(dbPath, logQuota, logRetention, metricRetention)
 	if err != nil {
 		return nil, err
@@ -142,14 +157,14 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 	}
 	gitSync, err := gitsync.New(gitsync.Config{
 		Workspace: filepath.Join(dataDir, "workspace"), DataDir: dataDir,
-		Remote: os.Getenv("HOMELABDOCK_GIT_REMOTE"), Branch: os.Getenv("HOMELABDOCK_GIT_BRANCH"),
+		Remote: activeGitSettings.Remote, Branch: activeGitSettings.Branch,
 		SSHKey: os.Getenv("HOMELABDOCK_GIT_SSH_KEY"), KnownHosts: os.Getenv("HOMELABDOCK_GIT_KNOWN_HOSTS"),
 	})
 	if err != nil {
 		store.Close()
 		return nil, err
 	}
-	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), logTailSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABEDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
+	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, environmentGitSettings: environmentGitSettings, activeGitSettings: activeGitSettings, pendingGitSettings: activeGitSettings, gitSettingsSource: gitSettingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), logTailSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABEDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -208,6 +223,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.settings)
 	mux.HandleFunc("PUT /api/settings", s.updateSettings)
 	mux.HandleFunc("DELETE /api/settings", s.resetSettings)
+	mux.HandleFunc("PUT /api/settings/git", s.updateGitSettings)
+	mux.HandleFunc("DELETE /api/settings/git", s.resetGitSettings)
 	mux.HandleFunc("POST /api/settings/admin-token", s.rotateAdminToken)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("POST /api/nodes/{id}/refresh", s.refreshNode)
@@ -259,6 +276,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	s.settingsMu.RLock()
 	pending := s.pendingSettings
 	source := s.settingsSource
+	activeGit := s.activeGitSettings
+	pendingGit := s.pendingGitSettings
+	gitSource := s.gitSettingsSource
 	s.settingsMu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
@@ -268,6 +288,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		WorkspacePath            string          `json:"workspace_path"`
 		GitRemoteConfigured      bool            `json:"git_remote_configured"`
 		GitBranch                string          `json:"git_branch"`
+		GitRemote                string          `json:"git_remote"`
+		GitSettingsSource        string          `json:"git_settings_source"`
+		PendingGitRestart        bool            `json:"pending_git_restart"`
+		PendingGitRemote         string          `json:"pending_git_remote"`
+		PendingGitBranch         string          `json:"pending_git_branch"`
 		LogRetentionDays         int             `json:"log_retention_days"`
 		MetricRetentionDays      int             `json:"metric_retention_days"`
 		LogQuotaBytes            int64           `json:"log_quota_bytes"`
@@ -277,7 +302,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		PendingRestart           bool            `json:"pending_restart"`
 		PendingSettings          runtimeSettings `json:"pending_settings"`
 		SettingsSource           string          `json:"settings_source"`
-	}{SchemaVersion: 1, SecureCookie: s.secureCookie, SessionLifetimeSeconds: 86400, WorkspacePath: s.workspacePath, GitRemoteConfigured: gitStatus.Remote != "", GitBranch: gitStatus.Branch, LogRetentionDays: int(s.logRetention.Hours() / 24), MetricRetentionDays: int(s.metricRetention.Hours() / 24), LogQuotaBytes: s.logQuotaBytes, LogMaintenanceSeconds: int(s.logMaintenanceEvery.Seconds()), SecretsConfigured: secretErr == nil && secretStatus.Configured, SecretsStatusUnavailable: secretErr != nil, PendingRestart: !pending.same(s.activeSettings), PendingSettings: pending, SettingsSource: source})
+	}{SchemaVersion: 1, SecureCookie: s.secureCookie, SessionLifetimeSeconds: 86400, WorkspacePath: s.workspacePath, GitRemoteConfigured: gitStatus.Remote != "", GitBranch: gitStatus.Branch, GitRemote: activeGit.Remote, GitSettingsSource: gitSource, PendingGitRestart: !pendingGit.same(activeGit), PendingGitRemote: pendingGit.Remote, PendingGitBranch: pendingGit.Branch, LogRetentionDays: int(s.logRetention.Hours() / 24), MetricRetentionDays: int(s.metricRetention.Hours() / 24), LogQuotaBytes: s.logQuotaBytes, LogMaintenanceSeconds: int(s.logMaintenanceEvery.Seconds()), SecretsConfigured: secretErr == nil && secretStatus.Configured, SecretsStatusUnavailable: secretErr != nil, PendingRestart: !pending.same(s.activeSettings), PendingSettings: pending, SettingsSource: source})
 }
 
 func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {

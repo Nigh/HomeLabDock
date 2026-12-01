@@ -55,14 +55,8 @@ func New(cfg Config) (*Sync, error) {
 	if cfg.Branch == "" {
 		cfg.Branch = "main"
 	}
-	if !branchPattern.MatchString(cfg.Branch) || strings.Contains(cfg.Branch, "..") || strings.HasSuffix(cfg.Branch, ".") || strings.Contains(cfg.Branch, "//") {
-		return nil, errors.New("invalid Git branch name")
-	}
-	if cfg.Remote != "" && !strings.HasPrefix(cfg.Remote, "git@") && !strings.HasPrefix(cfg.Remote, "ssh://") && !strings.HasPrefix(cfg.Remote, "file://") {
-		return nil, errors.New("infrastructure Git remote must use SSH and a repository-scoped deploy key")
-	}
-	if len(cfg.Remote) > 512 || strings.ContainsAny(cfg.Remote, "\r\n\t ") {
-		return nil, errors.New("invalid Git remote URL")
+	if err := ValidateTarget(cfg.Remote, cfg.Branch); err != nil {
+		return nil, err
 	}
 	if cfg.SSHKey == "" {
 		cfg.SSHKey = filepath.Join(cfg.DataDir, "credentials", "github_deploy_key")
@@ -98,6 +92,24 @@ func New(cfg Config) (*Sync, error) {
 		}
 	}
 	return s, nil
+}
+
+func ValidateTarget(remote, branch string) error {
+	if branch != "" && (!branchPattern.MatchString(branch) || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") || strings.Contains(branch, "//")) {
+		return errors.New("invalid Git branch name")
+	}
+	for _, component := range strings.Split(branch, "/") {
+		if strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") {
+			return errors.New("invalid Git branch name")
+		}
+	}
+	if remote != "" && !strings.HasPrefix(remote, "git@") && !strings.HasPrefix(remote, "ssh://") && !strings.HasPrefix(remote, "file://") {
+		return errors.New("infrastructure Git remote must use SSH and a repository-scoped deploy key")
+	}
+	if len(remote) > 512 || strings.ContainsAny(remote, "\r\n\t ") {
+		return errors.New("invalid Git remote URL")
+	}
+	return nil
 }
 
 func (s *Sync) HasRemote() bool { return s.cfg.Remote != "" }

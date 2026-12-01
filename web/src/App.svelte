@@ -20,7 +20,7 @@
   type ObservedConnection = { id: string; protocol: 'tcp' | 'udp'; local_address: string; local_port: number; remote_address?: string; remote_port?: number; state: string; count: number };
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type RuntimeSettings = { schema_version: number; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number };
-  type SettingsStatus = RuntimeSettings & { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_branch: string; secrets_configured: boolean; secrets_status_unavailable?: boolean; pending_restart: boolean; pending_settings: RuntimeSettings; settings_source: string };
+  type SettingsStatus = RuntimeSettings & { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_remote: string; git_branch: string; git_settings_source: string; pending_git_restart: boolean; pending_git_remote: string; pending_git_branch: string; secrets_configured: boolean; secrets_status_unavailable?: boolean; pending_restart: boolean; pending_settings: RuntimeSettings; settings_source: string };
   type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
@@ -71,11 +71,15 @@
   let settingsSaving = $state(false);
   let settingsError = $state('');
   let settingsMessage = $state('');
+  let gitSettingsSaving = $state(false);
+  let gitSettingsError = $state('');
+  let gitSettingsMessage = $state('');
   let adminTokenError = $state('');
   let adminTokenMessage = $state('');
   let currentAdminToken = $state('');
   let rotatedAdminToken = $state('');
   let settingsDraft = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
+  let gitSettingsDraft = $state({ remote: '', branch: 'main' });
   let observedServices = $state<ObservedService[]>([]);
   let observedServiceHistory = $state<ObservedServiceHistory[]>([]);
   let observedServiceMetrics = $state<ServiceMetric[]>([]);
@@ -154,9 +158,11 @@
       const response = await fetch('/api/settings');
       if (response.status === 401) { authenticated = false; return; }
       if (!response.ok) throw new Error('Server settings are unavailable.');
-      settingsStatus = await response.json();
-      const pending = settingsStatus?.pending_settings;
+      const loadedSettings: SettingsStatus = await response.json();
+      settingsStatus = loadedSettings;
+      const pending = loadedSettings.pending_settings;
       if (pending) settingsDraft = { logRetentionDays: pending.log_retention_days, metricRetentionDays: pending.metric_retention_days, logQuotaMiB: Math.round(pending.log_quota_bytes / 1024 ** 2), logMaintenanceMinutes: Math.round(pending.log_maintenance_interval_seconds / 60) };
+      gitSettingsDraft = { remote: loadedSettings.pending_git_remote, branch: loadedSettings.pending_git_branch || 'main' };
     } catch (cause) {
       settingsError = cause instanceof Error ? cause.message : 'Server settings are unavailable.';
       settingsStatus = null;
@@ -209,6 +215,33 @@
       await loadSettings();
     } catch (cause) { settingsError = cause instanceof Error ? cause.message : 'Saved settings could not be removed.'; }
     finally { settingsSaving = false; }
+  }
+
+  async function saveGitWorkspaceSettings(event: SubmitEvent) {
+    event.preventDefault();
+    gitSettingsSaving = true;
+    gitSettingsError = '';
+    gitSettingsMessage = '';
+    try {
+      const response = await fetch('/api/settings/git', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schema_version: 1, remote: gitSettingsDraft.remote.trim(), branch: gitSettingsDraft.branch.trim() }) });
+      if (!response.ok) throw new Error(await response.text() || 'Git settings could not be saved.');
+      gitSettingsMessage = 'Git remote and branch saved for the next Server start.';
+      await loadSettings();
+    } catch (cause) { gitSettingsError = cause instanceof Error ? cause.message : 'Git settings could not be saved.'; }
+    finally { gitSettingsSaving = false; }
+  }
+
+  async function resetGitWorkspaceSettings() {
+    gitSettingsSaving = true;
+    gitSettingsError = '';
+    gitSettingsMessage = '';
+    try {
+      const response = await fetch('/api/settings/git', { method: 'DELETE' });
+      if (!response.ok) throw new Error(await response.text() || 'Saved Git settings could not be removed.');
+      gitSettingsMessage = 'Environment Git settings will apply after restart.';
+      await loadSettings();
+    } catch (cause) { gitSettingsError = cause instanceof Error ? cause.message : 'Saved Git settings could not be removed.'; }
+    finally { gitSettingsSaving = false; }
   }
 
   async function loadHealthChecks() {
@@ -878,8 +911,16 @@
               </section>
 
               <section class="settings-group" aria-labelledby="settings-workspace">
-                <header><div><h2 id="settings-workspace">Workspace and recovery</h2><p>Declared infrastructure lives in a normal Git working tree and remains usable when this Server is offline.</p></div><span class:settings-state={settingsStatus.git_remote_configured} class:settings-warning={!settingsStatus.git_remote_configured}>{settingsStatus.git_remote_configured ? 'Remote configured' : 'No remote'}</span></header>
-                <dl><div><dt>Workspace</dt><dd class="settings-path">{settingsStatus.workspace_path}</dd></div><div><dt>Git branch</dt><dd>{settingsStatus.git_branch}</dd></div><div><dt>Encrypted secrets</dt><dd>{settingsStatus.secrets_status_unavailable ? 'Identity status unavailable' : settingsStatus.secrets_configured ? 'age identity and SOPS rule configured' : 'Not configured'}</dd></div></dl>
+                <header><div><h2 id="settings-workspace">Workspace and recovery</h2><p>Declared infrastructure lives in a normal Git working tree and remains usable when this Server is offline.</p></div><span class:settings-state={!settingsStatus.pending_git_restart && settingsStatus.git_remote_configured} class:settings-warning={settingsStatus.pending_git_restart || !settingsStatus.git_remote_configured}>{settingsStatus.pending_git_restart ? 'Restart required' : settingsStatus.git_remote_configured ? 'Remote configured' : 'Local only'}</span></header>
+                <dl><div><dt>Workspace</dt><dd class="settings-path">{settingsStatus.workspace_path}</dd></div><div><dt>Active remote</dt><dd class="settings-path">{settingsStatus.git_remote || 'Local only'}</dd></div><div><dt>Active branch</dt><dd>{settingsStatus.git_branch}</dd></div><div><dt>Encrypted secrets</dt><dd>{settingsStatus.secrets_status_unavailable ? 'Identity status unavailable' : settingsStatus.secrets_configured ? 'age identity and SOPS rule configured' : 'Not configured'}</dd></div></dl>
+                <form class="settings-form" onsubmit={saveGitWorkspaceSettings}>
+                  <label>Private GitHub repository SSH URL<input type="text" autocomplete="url" spellcheck="false" placeholder="git@github.com:OWNER/PRIVATE_REPO.git" pattern="^(git@github\.com:|ssh://git@github\.com/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$" bind:value={gitSettingsDraft.remote} aria-describedby="git-remote-help" /></label>
+                  <label>Branch<input type="text" autocomplete="off" spellcheck="false" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" bind:value={gitSettingsDraft.branch} required /></label>
+                  <p id="git-remote-help" class="settings-form-note">Only the GitHub SSH URL and branch are stored here. Install the repository Deploy Key and a verified GitHub host key in the Server data directory. Leave the URL empty for a local-only workspace.</p>
+                  <div class="settings-actions"><button class="primary-button" type="submit" disabled={gitSettingsSaving || settingsLoading}>{gitSettingsSaving ? 'Saving…' : 'Save for next restart'}</button>{#if settingsStatus.git_settings_source !== 'environment' && settingsStatus.git_settings_source !== 'environment on next start'}<button class="text-button" type="button" onclick={() => void resetGitWorkspaceSettings()} disabled={gitSettingsSaving}>Use environment values</button>{/if}</div>
+                  {#if gitSettingsMessage}<p class="settings-feedback" role="status">{gitSettingsMessage}</p>{/if}{#if gitSettingsError}<p class="settings-feedback settings-feedback-error" role="alert">{gitSettingsError}</p>{/if}
+                </form>
+                {#if settingsStatus.pending_git_restart}<p class="settings-form-note">Pending remote: {settingsStatus.pending_git_remote || 'local only'} · branch: {settingsStatus.pending_git_branch}. Restart the Server to apply it.</p>{/if}
                 <div class="settings-actions"><button class="text-button" onclick={() => { view = 'git'; void loadGitStatus(); }}>Open Git synchronization</button><a class="text-button" href="https://github.com/Nigh/HomeLabDock/blob/main/docs/recovery.md" target="_blank" rel="noreferrer">Read recovery guide</a></div>
               </section>
               <p class="settings-note">Credential values are never returned by status views. The administrator token is stored outside the synchronized workspace; Git credentials and the age identity stay private to the Server.</p>

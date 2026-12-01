@@ -9,6 +9,17 @@ import (
 	"testing"
 )
 
+func TestValidateTargetRejectsGitRefComponentsGitCannotUse(t *testing.T) {
+	for _, branch := range []string{"topic/.hidden", "release.lock", "main.lock/next"} {
+		if err := ValidateTarget("", branch); err == nil {
+			t.Errorf("invalid Git branch %q was accepted", branch)
+		}
+	}
+	if err := ValidateTarget("", "feature/ops-2026"); err != nil {
+		t.Fatalf("valid nested branch rejected: %v", err)
+	}
+}
+
 func gitAt(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

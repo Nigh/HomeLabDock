@@ -126,8 +126,8 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_LOG_RETENTION_DAYS` | Server | no | Log retention; default 30 days, allowed range 1–3650 days. |
 | `HOMELABDOCK_LOG_MAINTENANCE_INTERVAL` | Server | no | Log segment compaction and retention interval; default `1h`, allowed range `1m`–`24h`. |
 | `HOMELABDOCK_METRIC_RETENTION_DAYS` | Server | no | Metric retention; default 30 days, allowed range 1–3650 days. |
-| `HOMELABDOCK_GIT_REMOTE` | Server | no | Optional infrastructure Git SSH remote. Use a repository-scoped Deploy Key; leave empty to keep a local-only Git workspace. |
-| `HOMELABDOCK_GIT_BRANCH` | Server | no | Workspace branch; default `main`. |
+| `HOMELABDOCK_GIT_REMOTE` | Server | no | Optional infrastructure Git SSH remote. Use a repository-scoped Deploy Key; leave empty to keep a local-only Git workspace. A saved Settings value overrides this at startup. |
+| `HOMELABDOCK_GIT_BRANCH` | Server | no | Workspace branch; default `main`. A saved Settings value overrides this at startup. |
 | `HOMELABDOCK_GIT_SSH_KEY` | Server | no | Deploy Key private-key path; default `/data/credentials/github_deploy_key`; mode must be `0600` or stricter. |
 | `HOMELABDOCK_GIT_KNOWN_HOSTS` | Server | no | Pre-verified Git SSH host keys; default `/data/credentials/github_known_hosts`. Host keys are checked strictly. |
 | `HOMELABDOCK_SERVER` | Client, `labctl` | yes | Server base URL using `https://` in production or `http://` locally. |
