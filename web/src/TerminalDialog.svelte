@@ -35,6 +35,7 @@
         cursorBlink: true,
         fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, monospace',
         fontSize: 13,
+        screenReaderMode: true,
         scrollback: 3000,
         theme: { foreground: style.color, background: style.backgroundColor, cursor: style.color, selectionBackground: 'rgba(231, 131, 162, .35)' },
       });
@@ -117,7 +118,7 @@
 
 <dialog class="terminal-dialog" bind:this={dialog} aria-labelledby="terminal-title" onclose={onClose}>
   <header class="terminal-header">
-    <div><h2 id="terminal-title">SSH terminal</h2><p><span class:connected={status === 'Connected'} class="terminal-state"></span>{status} <span aria-hidden="true">·</span> {host}</p></div>
+    <div><h2 id="terminal-title">SSH terminal</h2><p role="status" aria-live="polite"><span class:connected={status === 'Connected'} class="terminal-state" aria-hidden="true"></span>{status} <span aria-hidden="true">·</span> {host}</p></div>
     <button class="icon-button" type="button" aria-label="Close terminal" onclick={close}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
   </header>
   <form class="terminal-connect" onsubmit={connect}>
@@ -127,6 +128,6 @@
     {#if status === 'Connected'}<button class="text-button terminal-disconnect" type="button" onclick={close}>End session</button>{/if}
   </form>
   {#if error}<p class="terminal-error" role="alert">{error}</p>{/if}
-  <div class="terminal-surface" bind:this={surface} aria-label="Interactive SSH terminal"></div>
+  <div class="terminal-surface" bind:this={surface} role="region" aria-label={`Interactive SSH terminal for ${host}`}></div>
   <footer class="terminal-footer">Uses the host's verified SSH identity over the reverse tunnel. Terminal input and output are not recorded.</footer>
 </dialog>
