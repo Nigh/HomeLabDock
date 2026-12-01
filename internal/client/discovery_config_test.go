@@ -1,7 +1,10 @@
 package client
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +34,32 @@ func TestNewAllowsConcurrentRuntimeCollectors(t *testing.T) {
 	}
 	if len(c.sem) != 0 || cap(c.sem) != maxStreams {
 		t.Fatalf("default stream limit = %d, want %d", cap(c.sem), maxStreams)
+	}
+}
+
+func TestNewUsesPM2SnapshotInsteadOfLocalHomes(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := filepath.Join(dir, "pm2.json")
+	if err := os.WriteFile(snapshot, []byte(`{"schema_version":1,"collected_at":"`+time.Now().UTC().Format(time.RFC3339)+`","applications":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{ServerURL: "https://ops.example.com", Name: "snapshot-host", SSH: "127.0.0.1:22", DataDir: filepath.Join(dir, "data"), Token: "enrollment-token", PM2Snapshot: snapshot}, nil)
+	if err != nil {
+		t.Fatalf("New rejected PM2 snapshot source: %v", err)
+	}
+	if c.pm2 == nil {
+		t.Fatal("PM2 snapshot collector was not initialized")
+	}
+	if _, err = c.pm2.Collect(context.Background()); err != nil {
+		t.Fatalf("PM2 snapshot collector was not selected: %v", err)
+	}
+	_, err = New(Config{ServerURL: "https://ops.example.com", Name: "mixed-host", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "enrollment-token", PM2Homes: []string{"/home/ops/.pm2"}, PM2Snapshot: "/run/homelabdock/pm2.json"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "either PM2 homes or a PM2 snapshot") {
+		t.Fatalf("ambiguous PM2 source configuration error = %v", err)
+	}
+	_, err = New(Config{ServerURL: "https://ops.example.com", Name: "relative-host", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "enrollment-token", PM2Snapshot: "pm2.json"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("relative PM2 snapshot path error = %v", err)
 	}
 }
 

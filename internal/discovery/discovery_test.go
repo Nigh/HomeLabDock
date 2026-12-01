@@ -339,6 +339,54 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	}
 }
 
+func TestPM2SnapshotSupportsSanitizedMultiUserStateAndRejectsStaleFiles(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	var applications []pm2Entry
+	for _, user := range []string{"alice", "bob"} {
+		home := filepath.Join(t.TempDir(), user, ".pm2")
+		logs := filepath.Join(home, "logs")
+		if err := os.MkdirAll(logs, 0700); err != nil {
+			t.Fatal(err)
+		}
+		logPath := filepath.Join(logs, "api-out.log")
+		if err := os.WriteFile(logPath, []byte("log\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		entry := pm2Entry{PM2Home: home, Name: "api"}
+		entry.PM2Env.Status = "online"
+		entry.PM2Env.OutLogPath = logPath
+		applications = append(applications, entry)
+	}
+	path := filepath.Join(t.TempDir(), "pm2.json")
+	write := func(collected time.Time) {
+		t.Helper()
+		data, err := json.Marshal(pm2Snapshot{SchemaVersion: 1, CollectedAt: collected, Applications: applications})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(now)
+	collector := NewPM2Snapshot(path)
+	snapshot, err := collector.Collect(context.Background())
+	if err != nil || len(snapshot.Services) != 2 || snapshot.Services[0].ID == snapshot.Services[1].ID {
+		t.Fatalf("multi-user PM2 snapshot = %+v, err=%v", snapshot, err)
+	}
+	if !snapshot.Services[0].ObservedAt.Equal(now) {
+		t.Fatalf("PM2 service timestamp = %s, want host collection time %s", snapshot.Services[0].ObservedAt, now)
+	}
+	files, err := collector.LogFiles(context.Background())
+	if err != nil || len(files) != 2 {
+		t.Fatalf("PM2 snapshot log paths = %#v, err=%v", files, err)
+	}
+	write(now.Add(-4 * time.Minute))
+	if _, err = collector.Collect(context.Background()); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("stale PM2 snapshot error = %v", err)
+	}
+}
+
 func TestPM2CollectorPreservesReachableHomesWhenAnotherHomeFails(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PM2 collector test uses a Linux command shim")

@@ -19,6 +19,7 @@ services:
       HOMELABDOCK_SYSTEMD_DISCOVERY: ${HOMELABDOCK_SYSTEMD_DISCOVERY:-false}
       HOMELABDOCK_SYSTEMD_USER_DISCOVERY: ${HOMELABDOCK_SYSTEMD_USER_DISCOVERY:-false}
       HOMELABDOCK_PM2_HOMES: ${HOMELABDOCK_PM2_HOMES:-}
+      HOMELABDOCK_PM2_SNAPSHOT: ${HOMELABDOCK_PM2_SNAPSHOT:-}
       HOMELABDOCK_PROCESS_NAMES: ${HOMELABDOCK_PROCESS_NAMES:-}
       HOMELABDOCK_FRP_CONFIGS: ${HOMELABDOCK_FRP_CONFIGS:-}
       HOMELABDOCK_NETWORK_DISCOVERY: ${HOMELABDOCK_NETWORK_DISCOVERY:-false}
@@ -39,3 +40,5 @@ services:
       # Optional: mount only the FRP config files listed by HOMELABDOCK_FRP_CONFIGS.
       # - /etc/frp/frpc.toml:/host/etc/frp/frpc.toml:ro
       # - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro
+      # Optional: mount a sanitized host-side PM2 snapshot at HOMELABDOCK_PM2_SNAPSHOT.
+      # - /run/homelabdock/pm2.json:/run/homelabdock/pm2.json:ro

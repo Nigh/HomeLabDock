@@ -22,14 +22,18 @@ const (
 
 type PM2 struct {
 	homes     []string
+	snapshot  string
 	metricsAt int
 }
 
 func NewPM2(homes []string) *PM2 { return &PM2{homes: append([]string(nil), homes...)} }
 
+func NewPM2Snapshot(path string) *PM2 { return &PM2{snapshot: path} }
+
 type pm2Entry struct {
-	Name  string `json:"name"`
-	Monit struct {
+	PM2Home string `json:"homelabdock_pm2_home,omitempty"`
+	Name    string `json:"name"`
+	Monit   struct {
 		CPU    *float64 `json:"cpu"`
 		Memory *uint64  `json:"memory"`
 	} `json:"monit"`
@@ -44,7 +48,7 @@ type pm2Entry struct {
 }
 
 func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
-	if len(p.homes) == 0 {
+	if len(p.homes) == 0 && p.snapshot == "" {
 		return Snapshot{}, errors.New("PM2 discovery requires at least one PM2_HOME")
 	}
 	at := time.Now().UTC()
@@ -52,13 +56,28 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 	metrics := make([]ServiceMetric, 0)
 	var failures []string
 	serviceLimitReached := false
-	for i, home := range p.homes {
-		entries, err := readPM2Home(ctx, home)
+	homes, err := p.readHomes(ctx, at)
+	if err != nil {
+		return Snapshot{CollectedAt: at, CollectorStatus: "error", CollectorError: truncatePM2Error(err.Error())}, err
+	}
+	for i, item := range homes {
+		home, entries := item.home, item.entries
+		if home == "" || len(home) > 4096 {
+			failures = append(failures, fmt.Sprintf("PM2 home %d: invalid PM2_HOME path", i+1))
+			continue
+		}
+		if entries == nil {
+			entries, err = readPM2Home(ctx, home)
+		}
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
 			continue
 		}
-		batch, samples, err := normalizePM2Entries(entries, home, at)
+		observedAt := item.collectedAt
+		if observedAt.IsZero() {
+			observedAt = at
+		}
+		batch, samples, err := normalizePM2Entries(entries, home, observedAt)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
 			continue
@@ -99,8 +118,19 @@ func (p *PM2) LogFiles(ctx context.Context) (map[string]string, error) {
 	files := make(map[string]string)
 	var failures []string
 	fileLimitReached := false
-	for i, home := range p.homes {
-		entries, err := readPM2Home(ctx, home)
+	homes, err := p.readHomes(ctx, time.Now().UTC())
+	if err != nil {
+		return files, err
+	}
+	for i, item := range homes {
+		home, entries := item.home, item.entries
+		if home == "" || len(home) > 4096 {
+			failures = append(failures, fmt.Sprintf("PM2 home %d: invalid PM2_HOME path", i+1))
+			continue
+		}
+		if entries == nil {
+			entries, err = readPM2Home(ctx, home)
+		}
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
 			continue
@@ -135,6 +165,67 @@ func (p *PM2) LogFiles(ctx context.Context) (map[string]string, error) {
 		return files, errors.New(truncatePM2Error(strings.Join(failures, "; ")))
 	}
 	return files, nil
+}
+
+type pm2Home struct {
+	home        string
+	entries     []pm2Entry
+	collectedAt time.Time
+}
+
+type pm2Snapshot struct {
+	SchemaVersion int        `json:"schema_version"`
+	CollectedAt   time.Time  `json:"collected_at"`
+	Applications  []pm2Entry `json:"applications"`
+}
+
+func (p *PM2) readHomes(ctx context.Context, now time.Time) ([]pm2Home, error) {
+	if p.snapshot == "" {
+		homes := make([]pm2Home, len(p.homes))
+		for i, home := range p.homes {
+			homes[i].home = home
+		}
+		return homes, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(p.snapshot)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxPM2Output {
+		return nil, errors.New("PM2 snapshot is missing, not a regular file, or exceeds 4 MiB")
+	}
+	data, err := os.ReadFile(p.snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("read PM2 snapshot: %w", err)
+	}
+	var snapshot pm2Snapshot
+	if err = json.Unmarshal(data, &snapshot); err != nil || snapshot.SchemaVersion != 1 || snapshot.CollectedAt.IsZero() {
+		return nil, errors.New("PM2 snapshot has an unsupported or invalid schema")
+	}
+	if snapshot.CollectedAt.After(now.Add(time.Minute)) || now.Sub(snapshot.CollectedAt) > 3*time.Minute {
+		return nil, errors.New("PM2 snapshot is stale")
+	}
+	byHome := make(map[string][]pm2Entry)
+	order := make([]string, 0)
+	for _, entry := range snapshot.Applications {
+		home := entry.PM2Home
+		entry.PM2Home = ""
+		if home == "" || len(home) > 4096 {
+			return nil, errors.New("PM2 snapshot contains an invalid home path")
+		}
+		if _, ok := byHome[home]; !ok {
+			order = append(order, home)
+		}
+		byHome[home] = append(byHome[home], entry)
+	}
+	if len(snapshot.Applications) > 2048 {
+		return nil, errors.New("PM2 snapshot contains more than 2048 applications")
+	}
+	homes := make([]pm2Home, 0, len(order))
+	for _, home := range order {
+		homes = append(homes, pm2Home{home: home, entries: byHome[home], collectedAt: snapshot.CollectedAt})
+	}
+	return homes, nil
 }
 
 func truncatePM2Error(message string) string {

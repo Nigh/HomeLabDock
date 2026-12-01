@@ -35,9 +35,80 @@ Set `HOMELABDOCK_PM2_HOMES` to a comma-separated list of PM2 home directories on
 
 Each configured home is queried independently. An inaccessible daemon or malformed response marks the PM2 collector as partial/error while preserving services and log sources from the other homes. PM2 runs locally on the Client host; querying the same host over SSH would add another key, host-key, and network dependency, so it is not the default collection path. Use SSH only when the Client intentionally cannot access a PM2 control socket and the operator has separately configured a verified SSH route and identity.
 
-PM2 collection can run alongside systemd and Docker. The default Docker Client image does not include PM2 or mount host PM2 sockets, so use a native Client where possible. Docker and PM2 share the Client's bounded 128-sample upload limit. A failed collector reports an error while retaining successful observations from other configured collectors. If every configured collector fails, the Server retains the last successful snapshot and marks the latest attempt as failed. The PM2 collector only observes existing processes and never restarts, installs, or changes applications.
+PM2 collection can run alongside systemd and Docker. A native Client can query its configured PM2 homes directly; the stock Docker Client can read a sanitized host-side snapshot for multi-user PM2 state. Docker and PM2 share the Client's bounded 128-sample upload limit. A failed collector reports an error while retaining successful observations from other configured collectors. If every configured collector fails, the Server retains the last successful snapshot and marks the latest attempt as failed. The PM2 collector only observes existing processes and never restarts, installs, or changes applications.
 
 The same `PM2_HOME` settings enable PM2 stdout/stderr log collection. The Client accepts only regular log files resolving under that home's `logs/` directory, starts at EOF, and uses independent durable cursors. See [log collection](logs.md).
+
+### Docker Client and multiple PM2 users
+
+The stock Client image intentionally contains no Node.js or PM2 CLI. For a Docker Client, run the host helper `scripts/pm2-snapshot.sh` as a root-owned timer or cron job every minute. It executes only `pm2 jlist` as the configured users, filters the response to application name, namespace, state, restart/start metadata, CPU/memory, and log paths, then atomically replaces the snapshot. Process environment, arguments, and executable paths never enter the snapshot. The raw PM2 response is held briefly in a mode-`0600` temporary file that is removed on exit; keep the output directory under `/run` (normally tmpfs). A failed query leaves the previous file intact; the Client reports it stale after three minutes.
+
+Install `jq` and `runuser` on the managed host. Install the helper and create its config directory with restrictive ownership; keep the config root-owned and mode `0600`. Each line is `user|PM2_HOME|absolute-path-to-that-user's-pm2-binary`:
+
+```text
+alice|/home/alice/.pm2|/home/alice/.nvm/versions/node/v22.0.0/bin/pm2
+bob|/home/bob/.pm2|/home/bob/.local/bin/pm2
+```
+
+```sh
+install -o root -g root -m 0755 scripts/pm2-snapshot.sh /usr/local/sbin/homelabdock-pm2-snapshot
+install -d -o root -g root -m 0700 /etc/homelabdock
+install -o root -g root -m 0600 pm2-homes.conf /etc/homelabdock/pm2-homes.conf
+```
+
+Create a root-owned output directory and run:
+
+```sh
+install -d -o root -g root -m 0755 /run/homelabdock
+scripts/pm2-snapshot.sh /etc/homelabdock/pm2-homes.conf /run/homelabdock/pm2.json
+```
+
+For automatic refresh, install the script as `/usr/local/sbin/homelabdock-pm2-snapshot`, then create these systemd units (adjust the repository/config paths):
+
+```ini
+# /etc/systemd/system/homelabdock-pm2-snapshot.service
+[Unit]
+Description=Write sanitized HomeLabDock PM2 observations
+
+[Service]
+Type=oneshot
+User=root
+RuntimeDirectory=homelabdock
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/homelabdock
+TimeoutStartSec=60s
+ExecStart=/usr/local/sbin/homelabdock-pm2-snapshot /etc/homelabdock/pm2-homes.conf /run/homelabdock/pm2.json
+```
+
+```ini
+# /etc/systemd/system/homelabdock-pm2-snapshot.timer
+[Unit]
+Description=Refresh HomeLabDock PM2 observations
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+```
+
+Then enable the timer with `systemctl enable --now homelabdock-pm2-snapshot.timer`. Keep the helper and config root-owned. The helper's config is an explicit root-to-user execution boundary; use only approved host accounts and their PM2 binary paths.
+
+Set `HOMELABDOCK_PM2_SNAPSHOT=/run/homelabdock/pm2.json` and mount the directory read-only into the Client:
+
+```yaml
+environment:
+  HOMELABDOCK_PM2_SNAPSHOT: /run/homelabdock/pm2.json
+volumes:
+  - /run/homelabdock:/run/homelabdock:ro
+```
+
+This helper runs a fixed read-only PM2 query as each listed account, but its root-owned config controls which user and binary are queried; protect it accordingly. To collect PM2 log files too, mount each configured home's `logs/` directory read-only at the same absolute path inside the Client. Snapshot metadata collection does not need those mounts. `HOMELABDOCK_PM2_SNAPSHOT` and `HOMELABDOCK_PM2_HOMES` are mutually exclusive.
 
 ## Optional standalone process candidates
 
