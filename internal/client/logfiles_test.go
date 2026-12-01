@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 )
 
@@ -103,6 +105,47 @@ func TestFileCollectorUsesPerSourceServiceLabels(t *testing.T) {
 	records, err := c.CollectPaths([]string{path}, map[string]string{path: "api"})
 	if err != nil || len(records) != 1 || records[0].Service != "api" || records[0].Severity != "ERROR" {
 		t.Fatalf("PM2 log metadata = %#v, err=%v", records, err)
+	}
+}
+
+func TestPM2LogCollectorKeepsReachableHomesWhenAnotherHomeFails(t *testing.T) {
+	home := t.TempDir()
+	logsDir := filepath.Join(home, "logs")
+	if err := os.Mkdir(logsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logsDir, "api-out.log")
+	if err := os.WriteFile(logPath, []byte("existing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	command := filepath.Join(bin, "pm2")
+	body := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = jlist ] || exit 3\nif [ \"$PM2_HOME\" = \"%s\" ]; then printf '%%s\\n' '[{\"name\":\"api\",\"pm2_env\":{\"status\":\"online\",\"pm_out_log_path\":\"%s\"}}]'; else exit 2; fi\n", home, logPath)
+	if err := os.WriteFile(command, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	collector := newPM2LogCollector(discovery.NewPM2([]string{home, filepath.Join(t.TempDir(), "inaccessible")}), t.TempDir())
+	if records, err := collector.Collect(context.Background()); err == nil || len(records) != 0 {
+		t.Fatalf("initial partial PM2 scan = %#v, err=%v", records, err)
+	}
+	if err := collector.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString("ERROR request failed\n"); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	records, err := collector.Collect(context.Background())
+	if err == nil || len(records) != 1 || records[0].Service != "api" || records[0].Message != "ERROR request failed" {
+		t.Fatalf("PM2 log from reachable home was lost: records=%#v err=%v", records, err)
 	}
 }
 

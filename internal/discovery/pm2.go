@@ -50,33 +50,60 @@ func (p *PM2) Collect(ctx context.Context) (Snapshot, error) {
 	at := time.Now().UTC()
 	services := make([]Service, 0)
 	metrics := make([]ServiceMetric, 0)
-	for _, home := range p.homes {
+	var failures []string
+	serviceLimitReached := false
+	for i, home := range p.homes {
 		entries, err := readPM2Home(ctx, home)
 		if err != nil {
-			return Snapshot{}, err
+			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
+			continue
 		}
 		batch, samples, err := normalizePM2Entries(entries, home, at)
 		if err != nil {
-			return Snapshot{}, err
+			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
+			continue
+		}
+		remaining := 2048 - len(services)
+		if len(batch) > remaining {
+			batch = batch[:remaining]
+			failures = append(failures, "PM2 hosts more than 2048 applications")
+			serviceLimitReached = true
+		}
+		accepted := make(map[string]bool, len(batch))
+		for _, service := range batch {
+			accepted[service.ID] = true
 		}
 		services = append(services, batch...)
-		metrics = append(metrics, samples...)
-		if len(services) > 2048 {
-			return Snapshot{}, errors.New("PM2 hosts more than 2048 applications")
+		for _, sample := range samples {
+			if accepted[sample.ServiceID] {
+				metrics = append(metrics, sample)
+			}
+		}
+		if serviceLimitReached {
+			break
 		}
 	}
 	truncated := len(metrics) > maxPM2MetricSamples
 	metrics = p.nextMetricBatch(metrics)
-	return Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services, ServiceMetrics: metrics, MetricsTruncated: truncated}, nil
+	snapshot := Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services, ServiceMetrics: metrics, MetricsTruncated: truncated}
+	if len(failures) != 0 {
+		snapshot.CollectorStatus = "error"
+		snapshot.CollectorError = truncatePM2Error(strings.Join(failures, "; "))
+		return snapshot, errors.New(snapshot.CollectorError)
+	}
+	return snapshot, nil
 }
 
 // LogFiles returns PM2 output/error files that resolve inside each configured PM2_HOME/logs.
 func (p *PM2) LogFiles(ctx context.Context) (map[string]string, error) {
 	files := make(map[string]string)
-	for _, home := range p.homes {
+	var failures []string
+	fileLimitReached := false
+	for i, home := range p.homes {
 		entries, err := readPM2Home(ctx, home)
 		if err != nil {
-			return nil, err
+			failures = append(failures, fmt.Sprintf("PM2 home %d: %v", i+1, err))
+			continue
 		}
 		for _, entry := range entries {
 			if entry.Name == "" || len(entry.Name) > 256 {
@@ -88,15 +115,33 @@ func (p *PM2) LogFiles(ctx context.Context) (map[string]string, error) {
 				}
 				resolved, ok := pm2LogPath(home, path)
 				if ok {
+					if _, exists := files[resolved]; !exists && len(files) == maxPM2LogFiles {
+						failures = append(failures, "PM2 has more than 4096 log files")
+						fileLimitReached = true
+						break
+					}
 					files[resolved] = entry.Name
 				}
 			}
-			if len(files) > maxPM2LogFiles {
-				return nil, errors.New("PM2 has more than 4096 log files")
+			if fileLimitReached {
+				break
 			}
 		}
+		if fileLimitReached {
+			break
+		}
+	}
+	if len(failures) != 0 {
+		return files, errors.New(truncatePM2Error(strings.Join(failures, "; ")))
 	}
 	return files, nil
+}
+
+func truncatePM2Error(message string) string {
+	if len(message) > 256 {
+		return message[:256]
+	}
+	return message
 }
 
 func readPM2Home(ctx context.Context, home string) ([]pm2Entry, error) {

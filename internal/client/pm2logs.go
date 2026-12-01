@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
@@ -20,16 +21,14 @@ func newPM2LogCollector(pm2 *discovery.PM2, dataDir string) *pm2LogCollector {
 }
 
 func (c *pm2LogCollector) Collect(ctx context.Context) ([]logs.Record, error) {
-	sources, err := c.pm2.LogFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
+	sources, queryErr := c.pm2.LogFiles(ctx)
 	paths := make([]string, 0, len(sources))
 	for path := range sources {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	return c.files.CollectPaths(paths, sources)
+	records, err := c.files.CollectPaths(paths, sources)
+	return records, errors.Join(queryErr, err)
 }
 
 func (c *pm2LogCollector) Commit() error { return c.files.Commit() }

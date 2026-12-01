@@ -339,6 +339,26 @@ func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testin
 	}
 }
 
+func TestPM2CollectorPreservesReachableHomesWhenAnotherHomeFails(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PM2 collector test uses a Linux command shim")
+	}
+	bin := t.TempDir()
+	command := filepath.Join(bin, "pm2")
+	body := "#!/bin/sh\n[ \"$1\" = jlist ] || exit 3\nif [ \"$PM2_HOME\" = /home/alice/.pm2 ]; then printf '%s\\n' '[{\"name\":\"api\",\"pm2_env\":{\"status\":\"online\"}}]'; else echo inaccessible >&2; exit 2; fi\n"
+	if err := os.WriteFile(command, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	snapshot, err := NewPM2([]string{"/home/alice/.pm2", "/home/bob/.pm2"}).Collect(context.Background())
+	if err == nil || snapshot.CollectorStatus != "error" || len(snapshot.Services) != 1 || snapshot.Services[0].Name != "api" || !strings.Contains(snapshot.CollectorError, "PM2 home 2") {
+		t.Fatalf("partial PM2 observation = %+v, err=%v", snapshot, err)
+	}
+	if err = snapshot.Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("partial PM2 observation is invalid: %v", err)
+	}
+}
+
 func TestPM2ResourceSamplesRotatePastBound(t *testing.T) {
 	collector := NewPM2(nil)
 	samples := make([]ServiceMetric, maxPM2MetricSamples+1)
@@ -393,6 +413,32 @@ func TestPM2LogFilesStayInsideConfiguredHomeLogs(t *testing.T) {
 	files, err := NewPM2([]string{home}).LogFiles(context.Background())
 	if err != nil || len(files) != 2 || files[outPath] != "api" || files[errPath] != "api" {
 		t.Fatalf("PM2 log paths = %#v, err=%v", files, err)
+	}
+}
+
+func TestPM2LogFilesPreserveReachableHomesWhenAnotherHomeFails(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PM2 collector test uses a Linux command shim")
+	}
+	home := t.TempDir()
+	logsDir := filepath.Join(home, "logs")
+	if err := os.Mkdir(logsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logsDir, "api-out.log")
+	if err := os.WriteFile(logPath, []byte("existing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	command := filepath.Join(bin, "pm2")
+	body := "#!/bin/sh\n[ \"$1\" = jlist ] || exit 3\nif [ \"$PM2_HOME\" = \"" + home + "\" ]; then printf '%s\\n' '[{\"name\":\"api\",\"pm2_env\":{\"status\":\"online\",\"pm_out_log_path\":\"" + logPath + "\"}}]'; else exit 2; fi\n"
+	if err := os.WriteFile(command, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	files, err := NewPM2([]string{home, filepath.Join(t.TempDir(), "inaccessible")}).LogFiles(context.Background())
+	if err == nil || len(files) != 1 || files[logPath] != "api" {
+		t.Fatalf("partial PM2 log sources = %#v, err=%v", files, err)
 	}
 }
 
