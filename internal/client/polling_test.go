@@ -15,8 +15,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 )
+
+func TestServiceMetricBatchUploadUsesNodeCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/node/service-metrics" || r.Header.Get("Authorization") != "Bearer node-token" || r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "invalid service metric upload", http.StatusBadRequest)
+			return
+		}
+		var batch discovery.ServiceMetricBatch
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || len(batch.Metrics) != 1 || batch.Metrics[0].ServiceID != "docker-web" {
+			http.Error(w, "invalid batch", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	client, err := New(Config{ServerURL: server.URL, Name: "test-node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "node-token"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = client.uploadServiceMetrics(context.Background(), []discovery.ServiceMetric{{ServiceID: "docker-web", CollectedAt: time.Now().UTC()}}); err != nil {
+		t.Fatalf("upload service metrics: %v", err)
+	}
+}
 
 func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 	var metricUploads atomic.Int32

@@ -1313,6 +1313,33 @@ func (s *Store) RecordHealthCheck(nodeID string, result healthcheck.Result) erro
 	return err
 }
 
+func (s *Store) RecordServiceMetrics(nodeID string, batch discovery.ServiceMetricBatch) error {
+	now := time.Now().UTC()
+	if err := batch.Validate(now); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, sample := range batch.Metrics {
+		sample.CollectedAt = sample.CollectedAt.UTC()
+		payload, marshalErr := json.Marshal(sample)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if _, err = tx.Exec(`INSERT INTO service_metrics(node_id,service_id,collected_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id,collected_at) DO UPDATE SET payload=excluded.payload WHERE julianday(json_extract(excluded.payload,'$.collected_at'))>=julianday(json_extract(service_metrics.payload,'$.collected_at'))`, nodeID, sample.ServiceID, logTimeKey(sample.CollectedAt.Truncate(time.Minute)), string(payload)); err != nil {
+			return err
+		}
+	}
+	cutoff := logTimeKey(now.Add(-s.metricRetention))
+	if _, err = tx.Exec(`DELETE FROM service_metrics WHERE collected_at < ?`, cutoff); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) HealthChecks(serviceID string) ([]ObservedHealth, error) {
 	query := `SELECT n.name,h.payload FROM service_health h JOIN nodes n ON n.id=h.node_id`
 	args := []any{}
@@ -1440,13 +1467,13 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 		}
 	}
 	for _, sample := range snapshot.ServiceMetrics {
-		sample.CollectedAt = sample.CollectedAt.UTC().Truncate(time.Minute)
+		sample.CollectedAt = sample.CollectedAt.UTC()
 		metricPayload, marshalErr := json.Marshal(sample)
 		if marshalErr != nil {
 			return marshalErr
 		}
-		bucket := logTimeKey(sample.CollectedAt)
-		if _, err = tx.Exec(`INSERT INTO service_metrics(node_id,service_id,collected_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id,collected_at) DO UPDATE SET payload=excluded.payload`, nodeID, sample.ServiceID, bucket, string(metricPayload)); err != nil {
+		bucket := logTimeKey(sample.CollectedAt.Truncate(time.Minute))
+		if _, err = tx.Exec(`INSERT INTO service_metrics(node_id,service_id,collected_at,payload) VALUES(?,?,?,?) ON CONFLICT(node_id,service_id,collected_at) DO UPDATE SET payload=excluded.payload WHERE julianday(json_extract(excluded.payload,'$.collected_at'))>=julianday(json_extract(service_metrics.payload,'$.collected_at'))`, nodeID, sample.ServiceID, bucket, string(metricPayload)); err != nil {
 			return err
 		}
 	}

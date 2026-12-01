@@ -14,22 +14,41 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
 
 const defaultOfflineQueueLimit = 8 << 20
 
-type metricQueue struct {
-	dir   string
-	limit int
-	mu    sync.Mutex
+type jsonLineQueue[T any] struct {
+	dir, filename, droppedFilename string
+	limit                          int
+	mu                             sync.Mutex
 }
 
-func newMetricQueue(dir string, limit int) *metricQueue { return &metricQueue{dir: dir, limit: limit} }
-func (q *metricQueue) path() string                     { return filepath.Join(q.dir, "metrics.queue.jsonl") }
-func (q *metricQueue) droppedPath() string              { return filepath.Join(q.dir, "metrics.queue.dropped") }
+func newJSONLineQueue[T any](dir, filename, droppedFilename string, limit int) *jsonLineQueue[T] {
+	return &jsonLineQueue[T]{dir: dir, filename: filename, droppedFilename: droppedFilename, limit: limit}
+}
 
-func (q *metricQueue) Enqueue(sample metrics.Snapshot) error {
+type metricQueue struct {
+	*jsonLineQueue[metrics.Snapshot]
+}
+type serviceMetricQueue struct {
+	*jsonLineQueue[discovery.ServiceMetric]
+}
+
+func newMetricQueue(dir string, limit int) *metricQueue {
+	return &metricQueue{newJSONLineQueue[metrics.Snapshot](dir, "metrics.queue.jsonl", "metrics.queue.dropped", limit)}
+}
+
+func newServiceMetricQueue(dir string, limit int) *serviceMetricQueue {
+	return &serviceMetricQueue{newJSONLineQueue[discovery.ServiceMetric](dir, "service-metrics.queue.jsonl", "service-metrics.queue.dropped", limit)}
+}
+
+func (q *jsonLineQueue[T]) path() string        { return filepath.Join(q.dir, q.filename) }
+func (q *jsonLineQueue[T]) droppedPath() string { return filepath.Join(q.dir, q.droppedFilename) }
+
+func (q *jsonLineQueue[T]) Enqueue(sample T) error {
 	line, err := json.Marshal(sample)
 	if err != nil {
 		return err
@@ -60,7 +79,7 @@ func (q *metricQueue) Enqueue(sample metrics.Snapshot) error {
 	return q.trim()
 }
 
-func (q *metricQueue) trim() error {
+func (q *jsonLineQueue[T]) trim() error {
 	data, err := os.ReadFile(q.path())
 	if err != nil {
 		return err
@@ -85,7 +104,21 @@ func (q *metricQueue) trim() error {
 	return q.addDropped(drop)
 }
 
-func (q *metricQueue) Flush(ctx context.Context, send func(context.Context, metrics.Snapshot) error) error {
+func (q *jsonLineQueue[T]) Flush(ctx context.Context, send func(context.Context, T) error) error {
+	return q.FlushBatch(ctx, 1, func(ctx context.Context, batch []T) error {
+		for _, item := range batch {
+			if err := send(ctx, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (q *jsonLineQueue[T]) FlushBatch(ctx context.Context, batchSize int, send func(context.Context, []T) error) error {
+	if batchSize < 1 {
+		return errors.New("queue batch size must be positive")
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	f, err := os.Open(q.path())
@@ -97,19 +130,39 @@ func (q *metricQueue) Flush(ctx context.Context, send func(context.Context, metr
 	}
 	reader := bufio.NewReader(f)
 	remaining := make([]byte, 0)
+	batch := make([]T, 0, batchSize)
+	batchLines := make([][]byte, 0, batchSize)
 	failed := false
 	var sendErr error
+	flush := func() {
+		if len(batch) == 0 || failed {
+			return
+		}
+		if err := send(ctx, batch); err != nil {
+			failed, sendErr = true, err
+			for _, pending := range batchLines {
+				remaining = append(remaining, pending...)
+			}
+		}
+		batch = batch[:0]
+		batchLines = batchLines[:0]
+	}
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			if !failed {
-				var sample metrics.Snapshot
+				var sample T
 				if err = json.Unmarshal(line, &sample); err == nil {
-					err = send(ctx, sample)
-				}
-				if err != nil {
-					failed = true
-					sendErr = err
+					batch = append(batch, sample)
+					batchLines = append(batchLines, append([]byte(nil), line...))
+					if len(batch) == batchSize {
+						flush()
+					}
+				} else {
+					flush()
+					if !failed {
+						failed, sendErr = true, err
+					}
 					remaining = append(remaining, line...)
 				}
 			} else {
@@ -124,6 +177,12 @@ func (q *metricQueue) Flush(ctx context.Context, send func(context.Context, metr
 			return readErr
 		}
 	}
+	flush()
+	if failed && len(batchLines) != 0 {
+		for _, pending := range batchLines {
+			remaining = append(remaining, pending...)
+		}
+	}
 	if err = f.Close(); err != nil {
 		return err
 	}
@@ -136,7 +195,7 @@ func (q *metricQueue) Flush(ctx context.Context, send func(context.Context, metr
 	return sendErr
 }
 
-func (q *metricQueue) DrainDropped() (int, error) {
+func (q *jsonLineQueue[T]) DrainDropped() (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	b, err := os.ReadFile(q.droppedPath())
@@ -156,7 +215,7 @@ func (q *metricQueue) DrainDropped() (int, error) {
 	return n, nil
 }
 
-func (q *metricQueue) addDropped(n int) error {
+func (q *jsonLineQueue[T]) addDropped(n int) error {
 	current := 0
 	if b, err := os.ReadFile(q.droppedPath()); err == nil {
 		current, _ = strconv.Atoi(strings.TrimSpace(string(b)))
@@ -166,7 +225,7 @@ func (q *metricQueue) addDropped(n int) error {
 	return q.writeAtomic(q.droppedPath(), []byte(fmt.Sprintf("%d\n", current+n)))
 }
 
-func (q *metricQueue) writeAtomic(path string, data []byte) error {
+func (q *jsonLineQueue[T]) writeAtomic(path string, data []byte) error {
 	if err := os.MkdirAll(q.dir, 0700); err != nil {
 		return err
 	}

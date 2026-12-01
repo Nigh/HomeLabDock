@@ -625,3 +625,31 @@ func TestSnapshotRejectsUnboundOrInvalidServiceMetrics(t *testing.T) {
 		t.Fatal("future PM2 start time was accepted")
 	}
 }
+
+func TestServiceMetricBatchValidatesHistoricalReplayAndBounds(t *testing.T) {
+	now := time.Now().UTC()
+	cpu := 25.0
+	batch := ServiceMetricBatch{Metrics: []ServiceMetric{
+		{ServiceID: "docker-web", CollectedAt: now.Add(-2 * time.Hour), MemoryUsedBytes: 5},
+		{ServiceID: "pm2-worker", CollectedAt: now.Add(-time.Hour), CPUPercent: &cpu},
+	}}
+	if err := batch.Validate(now); err != nil {
+		t.Fatalf("valid offline samples were rejected: %v", err)
+	}
+	sameBucket := ServiceMetricBatch{Metrics: []ServiceMetric{{ServiceID: "docker-web", CollectedAt: now}, {ServiceID: "docker-web", CollectedAt: now.Add(20 * time.Second)}}}
+	if err := sameBucket.Validate(now); err != nil {
+		t.Fatalf("samples in one storage bucket should be safely deduplicated: %v", err)
+	}
+	future := ServiceMetricBatch{Metrics: []ServiceMetric{{ServiceID: "docker-web", CollectedAt: now.Add(2 * time.Minute)}}}
+	if future.Validate(now) == nil {
+		t.Fatal("future service metrics were accepted")
+	}
+	tooMany := ServiceMetricBatch{Metrics: make([]ServiceMetric, 129)}
+	if tooMany.Validate(now) == nil {
+		t.Fatal("oversized service metric batch was accepted")
+	}
+	invalidMemory := ServiceMetricBatch{Metrics: []ServiceMetric{{ServiceID: "docker-web", CollectedAt: now, MemoryUsedBytes: 2, MemoryLimitBytes: 1}}}
+	if invalidMemory.Validate(now) == nil {
+		t.Fatal("service memory above its limit was accepted")
+	}
+}

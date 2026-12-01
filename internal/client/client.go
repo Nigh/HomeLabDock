@@ -57,31 +57,32 @@ type identity struct {
 	PendingToken string `json:"pending_token,omitempty"`
 }
 type Client struct {
-	cfg           Config
-	log           *slog.Logger
-	tokenMu       sync.RWMutex
-	metricsMu     sync.Mutex
-	discoveryMu   sync.Mutex
-	healthCheckMu sync.Mutex
-	refreshMu     sync.Mutex
-	refreshWG     sync.WaitGroup
-	token         string
-	pendingToken  string
-	sem           chan struct{}
-	metrics       *metrics.Collector
-	queue         *metricQueue
-	logQueue      *logQueue
-	fileLogs      *fileCollector
-	pm2Logs       *pm2LogCollector
-	dockerLogs    *dockerLogCollector
-	journalLogs   *journalLogCollector
-	docker        *discovery.Docker
-	systemd       *discovery.Systemd
-	pm2           *discovery.PM2
-	process       *discovery.Process
-	frp           *discovery.FRP
-	network       *discovery.Network
-	http          *http.Client
+	cfg            Config
+	log            *slog.Logger
+	tokenMu        sync.RWMutex
+	metricsMu      sync.Mutex
+	discoveryMu    sync.Mutex
+	healthCheckMu  sync.Mutex
+	refreshMu      sync.Mutex
+	refreshWG      sync.WaitGroup
+	token          string
+	pendingToken   string
+	sem            chan struct{}
+	metrics        *metrics.Collector
+	queue          *metricQueue
+	serviceMetrics *serviceMetricQueue
+	logQueue       *logQueue
+	fileLogs       *fileCollector
+	pm2Logs        *pm2LogCollector
+	dockerLogs     *dockerLogCollector
+	journalLogs    *journalLogCollector
+	docker         *discovery.Docker
+	systemd        *discovery.Systemd
+	pm2            *discovery.PM2
+	process        *discovery.Process
+	frp            *discovery.FRP
+	network        *discovery.Network
+	http           *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -149,7 +150,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	queueLimit := cfg.OfflineQueueMB << 20
 	pm2 := discovery.NewPM2(cfg.PM2Homes)
-	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), serviceMetrics: newServiceMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) authToken() string {
@@ -529,7 +530,7 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 	c.discoveryMu.Lock()
 	defer c.discoveryMu.Unlock()
 	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && len(c.cfg.PM2Homes) == 0 && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
-		return c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"})
+		return errors.Join(c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}), c.flushServiceMetricQueue(ctx))
 	}
 	collectedAt := time.Now().UTC()
 	results := make([]discoveryResult, 0, 6)
@@ -562,7 +563,28 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 	if snapshot.CollectorStatus == "error" {
 		collectErr = errors.New(snapshot.CollectorError)
 	}
-	return errors.Join(collectErr, c.uploadDiscoveries(ctx, snapshot))
+	serviceMetrics := snapshot.ServiceMetrics
+	var queueErr error
+	for _, sample := range serviceMetrics {
+		if err := c.serviceMetrics.Enqueue(sample); err != nil {
+			queueErr = err
+			break
+		}
+	}
+	discoveryErr := c.uploadDiscoveries(ctx, snapshot)
+	return errors.Join(collectErr, queueErr, discoveryErr, c.flushServiceMetricQueue(ctx))
+}
+
+func (c *Client) flushServiceMetricQueue(ctx context.Context) error {
+	err := c.serviceMetrics.FlushBatch(ctx, 128, c.uploadServiceMetrics)
+	if err == nil {
+		if dropped, dropErr := c.serviceMetrics.DrainDropped(); dropErr != nil {
+			c.log.Warn("read dropped service metric count failed", "error", dropErr)
+		} else if dropped > 0 {
+			c.log.Warn("offline service metric buffer filled; oldest samples were dropped", "dropped", dropped)
+		}
+	}
+	return err
 }
 
 type discoveryResult struct {
@@ -668,6 +690,34 @@ func (c *Client) uploadDiscoveries(ctx context.Context, snapshot discovery.Snaps
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
 		return fmt.Errorf("discovery upload returned %s", resp.Status)
+	}
+	return nil
+}
+
+func (c *Client) uploadServiceMetrics(ctx context.Context, samples []discovery.ServiceMetric) error {
+	u, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/node/service-metrics"
+	body, err := json.Marshal(discovery.ServiceMetricBatch{Metrics: samples})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
+	req.Header.Set("Content-Type", "application/json")
+	setAccessHeaders(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("service metric upload returned %s", resp.Status)
 	}
 	return nil
 }

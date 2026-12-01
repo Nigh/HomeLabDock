@@ -233,6 +233,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
 	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
+	mux.HandleFunc("POST /api/node/service-metrics", s.ingestServiceMetrics)
 	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
 	mux.HandleFunc("GET /api/discoveries/history", s.queryDiscoveryHistory)
 	mux.HandleFunc("GET /api/node/healthchecks", s.nodeHealthChecks)
@@ -976,6 +977,27 @@ func (s *Server) ingestDiscoveries(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.hub.RecordDiscovery(token, snapshot); err != nil {
 		http.Error(w, "discovery rejected", http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) ingestServiceMetrics(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	if token == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var batch discovery.ServiceMetricBatch
+	if err := decoder.Decode(&batch); err != nil || decoder.Decode(new(any)) != io.EOF || batch.Validate(time.Now()) != nil {
+		http.Error(w, "invalid service metric batch", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.RecordServiceMetrics(token, batch); err != nil {
+		http.Error(w, "service metrics rejected", http.StatusUnauthorized)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)

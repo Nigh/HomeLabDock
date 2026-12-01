@@ -102,6 +102,35 @@ func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) 
 	}
 }
 
+func TestServiceMetricBatchPersistsHistoricalSamplesIdempotently(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "service-metric-replay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("service-metric-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "service-metric-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Hour)
+	cpu, staleCPU := 20.0, 10.0
+	batch := discovery.ServiceMetricBatch{Metrics: []discovery.ServiceMetric{
+		{ServiceID: "docker-web", CollectedAt: at.Add(30 * time.Second), CPUPercent: &cpu, MemoryUsedBytes: 20},
+		{ServiceID: "docker-web", CollectedAt: at.Add(10 * time.Second), CPUPercent: &staleCPU, MemoryUsedBytes: 10},
+	}}
+	if err = s.RecordServiceMetrics(node.ID, batch); err != nil {
+		t.Fatal(err)
+	}
+	points, err := s.ServiceMetricHistory(node.ID, "docker-web", at.Add(-time.Minute), at.Add(time.Minute), 10)
+	if err != nil || len(points) != 1 || points[0].CPUPercent == nil || *points[0].CPUPercent != 20 {
+		t.Fatalf("replayed service metric was not durably deduplicated: points=%+v err=%v", points, err)
+	}
+}
+
 func TestHostMetricUploadPrunesExpiredServiceMetricAndObservationRows(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "service-retention.db"))
 	if err != nil {

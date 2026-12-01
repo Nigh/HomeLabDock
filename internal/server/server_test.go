@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -379,6 +380,44 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	if err = json.Unmarshal(identityBytes, &identity); err != nil {
 		t.Fatal(err)
+	}
+	serviceMetricAt := time.Now().UTC().Add(-2 * time.Hour)
+	serviceCPU := 37.5
+	serviceMetricPayload, _ := json.Marshal(discovery.ServiceMetricBatch{Metrics: []discovery.ServiceMetric{{ServiceID: "docker-replayed", CollectedAt: serviceMetricAt, CPUPercent: &serviceCPU, MemoryUsedBytes: 4096}}})
+	unauthenticatedMetricUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/service-metrics", bytes.NewReader(serviceMetricPayload))
+	unauthenticatedMetricResponse, err := http.DefaultClient.Do(unauthenticatedMetricUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthenticatedMetricResponse.Body.Close()
+	if unauthenticatedMetricResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated service metrics returned %d", unauthenticatedMetricResponse.StatusCode)
+	}
+	serviceMetricUpload, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/service-metrics", bytes.NewReader(serviceMetricPayload))
+	serviceMetricUpload.Header.Set("Authorization", "Bearer "+identity.Token)
+	serviceMetricUpload.Header.Set("Content-Type", "application/json")
+	replayUploadResponse, err := http.DefaultClient.Do(serviceMetricUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayUploadResponse.Body.Close()
+	if replayUploadResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("authenticated historical service metric upload returned %d", replayUploadResponse.StatusCode)
+	}
+	serviceMetricQuery := url.Values{"node_id": {nodeID}, "service_id": {"docker-replayed"}, "from": {serviceMetricAt.Add(-time.Minute).Format(time.RFC3339Nano)}, "until": {serviceMetricAt.Add(time.Minute).Format(time.RFC3339Nano)}}
+	serviceMetricHistoryRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/service-metrics?"+serviceMetricQuery.Encode(), nil)
+	serviceMetricHistoryRequest.Header.Set("Authorization", "Bearer "+admin)
+	replayHistoryResponse, err := http.DefaultClient.Do(serviceMetricHistoryRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replayedServiceMetrics struct {
+		Points []discovery.ServiceMetric `json:"points"`
+	}
+	replayDecodeErr := json.NewDecoder(replayHistoryResponse.Body).Decode(&replayedServiceMetrics)
+	replayHistoryResponse.Body.Close()
+	if replayDecodeErr != nil || replayHistoryResponse.StatusCode != http.StatusOK || len(replayedServiceMetrics.Points) != 1 || replayedServiceMetrics.Points[0].CPUPercent == nil || *replayedServiceMetrics.Points[0].CPUPercent != serviceCPU {
+		t.Fatalf("replayed service metrics were not queryable: status=%d points=%+v err=%v", replayHistoryResponse.StatusCode, replayedServiceMetrics.Points, replayDecodeErr)
 	}
 	logAt := time.Now().UTC()
 	logBatch, _ := json.Marshal(map[string]any{"records": []map[string]any{{"id": "integration-log", "timestamp": logAt, "service": "relay", "source": "test.log", "severity": "INFO", "message": "streamed export works"}}})

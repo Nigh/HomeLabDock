@@ -3,11 +3,15 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 )
 
@@ -68,5 +72,43 @@ func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
 	dropped, err := q.DrainDropped()
 	if err != nil || dropped != 1 {
 		t.Fatalf("dropped count=%d err=%v", dropped, err)
+	}
+}
+
+func TestServiceMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
+	q := newServiceMetricQueue(t.TempDir(), 1<<20)
+	for index := range 3 {
+		if err := q.Enqueue(discovery.ServiceMetric{ServiceID: fmt.Sprintf("docker-%d", index), CollectedAt: time.Now().UTC().Add(time.Duration(index) * time.Minute), MemoryUsedBytes: uint64(index + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var accepted []string
+	err := q.FlushBatch(context.Background(), 2, func(_ context.Context, batch []discovery.ServiceMetric) error {
+		if len(batch) == 2 {
+			accepted = append(accepted, batch[0].ServiceID, batch[1].ServiceID)
+			return nil
+		}
+		return errors.New("server unavailable")
+	})
+	if err == nil || !bytes.Equal([]byte(strings.Join(accepted, ",")), []byte("docker-0,docker-1")) {
+		t.Fatalf("first acknowledged batch = %v, err=%v", accepted, err)
+	}
+	restarted := newServiceMetricQueue(q.dir, 1<<20)
+	data, err := os.ReadFile(restarted.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remaining discovery.ServiceMetric
+	if err = json.Unmarshal(bytes.TrimSpace(data), &remaining); err != nil || remaining.ServiceID != "docker-2" {
+		t.Fatalf("unacknowledged queue contents = %s, metric=%+v err=%v", data, remaining, err)
+	}
+	var replayed []string
+	if err = restarted.FlushBatch(context.Background(), 2, func(_ context.Context, batch []discovery.ServiceMetric) error {
+		for _, sample := range batch {
+			replayed = append(replayed, sample.ServiceID)
+		}
+		return nil
+	}); err != nil || strings.Join(replayed, ",") != "docker-2" {
+		t.Fatalf("offline metric replay = %v err=%v", replayed, err)
 	}
 }

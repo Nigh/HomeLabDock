@@ -178,6 +178,14 @@ func (h *Hub) RecordDiscovery(token string, snapshot discovery.Snapshot) error {
 	return h.store.RecordDiscovery(node.ID, snapshot)
 }
 
+func (h *Hub) RecordServiceMetrics(token string, batch discovery.ServiceMetricBatch) error {
+	node, err := h.store.Authenticate(token)
+	if err != nil {
+		return err
+	}
+	return h.store.RecordServiceMetrics(node.ID, batch)
+}
+
 func (h *Hub) RecordHealthCheck(token string, result healthcheck.Result) error {
 	node, err := h.store.Authenticate(token)
 	if err != nil {

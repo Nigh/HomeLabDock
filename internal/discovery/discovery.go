@@ -52,6 +52,29 @@ type ServiceMetric struct {
 	MemoryLimitBytes uint64    `json:"memory_limit_bytes"`
 }
 
+type ServiceMetricBatch struct {
+	Metrics []ServiceMetric `json:"metrics"`
+}
+
+func (b ServiceMetricBatch) Validate(now time.Time) error {
+	if len(b.Metrics) == 0 || len(b.Metrics) > 128 {
+		return errors.New("service metric batch must contain 1 to 128 samples")
+	}
+	for i, sample := range b.Metrics {
+		at := sample.CollectedAt
+		if !safeIdentity.MatchString(sample.ServiceID) || strings.Contains(sample.ServiceID, "..") || at.IsZero() || at.Before(now.Add(-3650*24*time.Hour)) || at.After(now.Add(time.Minute)) {
+			return fmt.Errorf("invalid service metric at index %d", i)
+		}
+		if sample.CPUPercent != nil && (math.IsNaN(*sample.CPUPercent) || math.IsInf(*sample.CPUPercent, 0) || *sample.CPUPercent < 0 || *sample.CPUPercent > 10000) {
+			return fmt.Errorf("invalid CPU value at index %d", i)
+		}
+		if sample.MemoryUsedBytes > 1<<63-1 || sample.MemoryLimitBytes > 1<<63-1 || sample.MemoryLimitBytes > 0 && sample.MemoryUsedBytes > sample.MemoryLimitBytes {
+			return fmt.Errorf("invalid memory values at index %d", i)
+		}
+	}
+	return nil
+}
+
 var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
 var allowedStates = map[string]bool{"running": true, "created": true, "restarting": true, "paused": true, "exited": true, "dead": true, "removing": true, "configured": true}
 
@@ -176,6 +199,9 @@ func (s Snapshot) Validate(now time.Time) error {
 		}
 		if sample.MemoryUsedBytes > 1<<63-1 || sample.MemoryLimitBytes > 1<<63-1 || sample.MemoryLimitBytes > 0 && sample.MemoryUsedBytes > sample.MemoryLimitBytes {
 			return fmt.Errorf("invalid memory values for service metric at index %d", i)
+		}
+		if err := (ServiceMetricBatch{Metrics: []ServiceMetric{sample}}).Validate(now); err != nil {
+			return fmt.Errorf("invalid service metric at index %d: %w", i, err)
 		}
 	}
 	return nil
