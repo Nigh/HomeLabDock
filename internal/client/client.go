@@ -57,32 +57,33 @@ type identity struct {
 	PendingToken string `json:"pending_token,omitempty"`
 }
 type Client struct {
-	cfg            Config
-	log            *slog.Logger
-	tokenMu        sync.RWMutex
-	metricsMu      sync.Mutex
-	discoveryMu    sync.Mutex
-	healthCheckMu  sync.Mutex
-	refreshMu      sync.Mutex
-	refreshWG      sync.WaitGroup
-	token          string
-	pendingToken   string
-	sem            chan struct{}
-	metrics        *metrics.Collector
-	queue          *metricQueue
-	serviceMetrics *serviceMetricQueue
-	logQueue       *logQueue
-	fileLogs       *fileCollector
-	pm2Logs        *pm2LogCollector
-	dockerLogs     *dockerLogCollector
-	journalLogs    *journalLogCollector
-	docker         *discovery.Docker
-	systemd        *discovery.Systemd
-	pm2            *discovery.PM2
-	process        *discovery.Process
-	frp            *discovery.FRP
-	network        *discovery.Network
-	http           *http.Client
+	cfg                   Config
+	log                   *slog.Logger
+	tokenMu               sync.RWMutex
+	metricsMu             sync.Mutex
+	discoveryMu           sync.Mutex
+	healthCheckMu         sync.Mutex
+	refreshMu             sync.Mutex
+	refreshWG             sync.WaitGroup
+	token                 string
+	pendingToken          string
+	discoveryMetricOffset int
+	sem                   chan struct{}
+	metrics               *metrics.Collector
+	queue                 *metricQueue
+	serviceMetrics        *serviceMetricQueue
+	logQueue              *logQueue
+	fileLogs              *fileCollector
+	pm2Logs               *pm2LogCollector
+	dockerLogs            *dockerLogCollector
+	journalLogs           *journalLogCollector
+	docker                *discovery.Docker
+	systemd               *discovery.Systemd
+	pm2                   *discovery.PM2
+	process               *discovery.Process
+	frp                   *discovery.FRP
+	network               *discovery.Network
+	http                  *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -558,7 +559,7 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 		snapshot, err := c.network.Collect(ctx)
 		results = append(results, discoveryResult{snapshot: snapshot, err: err})
 	}
-	snapshot := combineDiscoveryResults(collectedAt, results...)
+	snapshot, nextMetricOffset := combineDiscoveryResultsAtOffset(collectedAt, c.discoveryMetricOffset, results...)
 	var collectErr error
 	if snapshot.CollectorStatus == "error" {
 		collectErr = errors.New(snapshot.CollectorError)
@@ -570,6 +571,9 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 			queueErr = err
 			break
 		}
+	}
+	if queueErr == nil {
+		c.discoveryMetricOffset = nextMetricOffset
 	}
 	discoveryErr := c.uploadDiscoveries(ctx, snapshot)
 	return errors.Join(collectErr, queueErr, discoveryErr, c.flushServiceMetricQueue(ctx))
@@ -594,8 +598,14 @@ type discoveryResult struct {
 }
 
 func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery.Snapshot {
+	snapshot, _ := combineDiscoveryResultsAtOffset(at, 0, results...)
+	return snapshot
+}
+
+func combineDiscoveryResultsAtOffset(at time.Time, metricOffset int, results ...discoveryResult) (discovery.Snapshot, int) {
 	snapshot := discovery.Snapshot{CollectedAt: at, CollectorStatus: "ok", Collectors: make(map[string]string), Services: make([]discovery.Service, 0), Connections: make([]discovery.NetworkConnection, 0)}
 	var failures []string
+	var serviceMetrics []discovery.ServiceMetric
 	servicesTruncated := false
 	for _, result := range results {
 		if result.runtime != "" {
@@ -617,12 +627,8 @@ func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery
 			snapshot.Services = append(snapshot.Services, service)
 		}
 		for _, sample := range result.snapshot.ServiceMetrics {
-			if len(snapshot.ServiceMetrics) == 128 {
-				snapshot.MetricsTruncated = true
-				break
-			}
 			sample.CollectedAt = at
-			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, sample)
+			serviceMetrics = append(serviceMetrics, sample)
 		}
 		snapshot.MetricsTruncated = snapshot.MetricsTruncated || result.snapshot.MetricsTruncated
 		snapshot.Connections = append(snapshot.Connections, result.snapshot.Connections...)
@@ -632,15 +638,25 @@ func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery
 	for _, service := range snapshot.Services {
 		serviceIDs[service.ID] = true
 	}
-	filteredMetrics := snapshot.ServiceMetrics[:0]
-	for _, sample := range snapshot.ServiceMetrics {
+	filteredMetrics := serviceMetrics[:0]
+	for _, sample := range serviceMetrics {
 		if serviceIDs[sample.ServiceID] {
 			filteredMetrics = append(filteredMetrics, sample)
 		} else {
 			snapshot.MetricsTruncated = true
 		}
 	}
-	snapshot.ServiceMetrics = filteredMetrics
+	nextMetricOffset := 0
+	if len(filteredMetrics) > 128 {
+		snapshot.MetricsTruncated = true
+		start := (metricOffset%len(filteredMetrics) + len(filteredMetrics)) % len(filteredMetrics)
+		for i := range 128 {
+			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, filteredMetrics[(start+i)%len(filteredMetrics)])
+		}
+		nextMetricOffset = (start + len(snapshot.ServiceMetrics)) % len(filteredMetrics)
+	} else {
+		snapshot.ServiceMetrics = filteredMetrics
+	}
 	if servicesTruncated {
 		failures = append(failures, "combined runtime discovery capped at 2048 services")
 		for runtime := range snapshot.Collectors {
@@ -651,7 +667,7 @@ func combineDiscoveryResults(at time.Time, results ...discoveryResult) discovery
 		snapshot.CollectorStatus = "error"
 		snapshot.CollectorError = truncateError(strings.Join(failures, "; "), 256)
 	}
-	return snapshot
+	return snapshot, nextMetricOffset
 }
 
 func truncateError(message string, max int) string {

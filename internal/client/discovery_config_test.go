@@ -134,7 +134,7 @@ func TestCombineDiscoveryResultsCapsMergedServices(t *testing.T) {
 	}
 }
 
-func TestCombineDiscoveryResultsKeepsDockerMetricsBeforePM2WithinUploadBound(t *testing.T) {
+func TestCombineDiscoveryResultsRotatesMetricsAcrossCollectorsWithinUploadBound(t *testing.T) {
 	at := time.Now().UTC()
 	dockerServices := make([]discovery.Service, 128)
 	dockerMetrics := make([]discovery.ServiceMetric, 128)
@@ -143,13 +143,30 @@ func TestCombineDiscoveryResultsKeepsDockerMetricsBeforePM2WithinUploadBound(t *
 		dockerServices[i] = discovery.Service{ID: id, Name: id, Runtime: "docker", RuntimeID: id, State: "running"}
 		dockerMetrics[i] = discovery.ServiceMetric{ServiceID: id}
 	}
-	pm2Service := discovery.Service{ID: "pm2-api", Name: "api", Runtime: "pm2", RuntimeID: "default/api", State: "running"}
-	pm2Metric := discovery.ServiceMetric{ServiceID: pm2Service.ID}
-	snapshot := combineDiscoveryResults(at,
-		discoveryResult{runtime: "docker", snapshot: discovery.Snapshot{Services: dockerServices, ServiceMetrics: dockerMetrics}},
-		discoveryResult{runtime: "pm2", snapshot: discovery.Snapshot{Services: []discovery.Service{pm2Service}, ServiceMetrics: []discovery.ServiceMetric{pm2Metric}}},
-	)
-	if len(snapshot.ServiceMetrics) != 128 || snapshot.ServiceMetrics[0].ServiceID != "docker-0" || snapshot.ServiceMetrics[127].ServiceID != "docker-127" || !snapshot.MetricsTruncated {
-		t.Fatalf("combined upload changed Docker's existing metric batch: count=%d first=%q last=%q truncated=%v", len(snapshot.ServiceMetrics), snapshot.ServiceMetrics[0].ServiceID, snapshot.ServiceMetrics[len(snapshot.ServiceMetrics)-1].ServiceID, snapshot.MetricsTruncated)
+	pm2Services := make([]discovery.Service, 32)
+	pm2Metrics := make([]discovery.ServiceMetric, 32)
+	for i := range pm2Services {
+		id := "pm2-" + strconv.Itoa(i)
+		pm2Services[i] = discovery.Service{ID: id, Name: id, Runtime: "pm2", RuntimeID: "default/" + id, State: "running"}
+		pm2Metrics[i] = discovery.ServiceMetric{ServiceID: id}
+	}
+	results := []discoveryResult{
+		{runtime: "docker", snapshot: discovery.Snapshot{Services: dockerServices, ServiceMetrics: dockerMetrics}},
+		{runtime: "pm2", snapshot: discovery.Snapshot{Services: pm2Services, ServiceMetrics: pm2Metrics}},
+	}
+	seen := make(map[string]bool, 160)
+	offset := 0
+	for cycle := 0; cycle < 5; cycle++ {
+		snapshot, nextOffset := combineDiscoveryResultsAtOffset(at, offset, results...)
+		if len(snapshot.ServiceMetrics) != 128 || !snapshot.MetricsTruncated || snapshot.Validate(at) != nil {
+			t.Fatalf("cycle %d snapshot count=%d truncated=%v validation=%v", cycle, len(snapshot.ServiceMetrics), snapshot.MetricsTruncated, snapshot.Validate(at))
+		}
+		for _, metric := range snapshot.ServiceMetrics {
+			seen[metric.ServiceID] = true
+		}
+		offset = nextOffset
+	}
+	if len(seen) != 160 {
+		t.Fatalf("rotating snapshot sampling covered %d of 160 services", len(seen))
 	}
 }
