@@ -3,8 +3,10 @@ package discovery
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -21,6 +23,7 @@ const (
 
 type Systemd struct {
 	includeSystem, includeUser bool
+	userSnapshot               string
 	metricsAt                  [2]int
 	previousCPU                map[string]systemdCPUObservation
 	restartCounts              map[string]uint64
@@ -33,6 +36,12 @@ type systemdCPUObservation struct {
 
 func NewSystemd(includeSystem, includeUser bool) *Systemd {
 	return &Systemd{includeSystem: includeSystem, includeUser: includeUser}
+}
+
+func NewSystemdWithUserSnapshot(includeSystem, includeUser bool, snapshot string) *Systemd {
+	systemd := NewSystemd(includeSystem, includeUser)
+	systemd.userSnapshot = snapshot
+	return systemd
 }
 
 func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
@@ -55,12 +64,194 @@ func (s *Systemd) Collect(ctx context.Context) (Snapshot, error) {
 			failures = append(failures, metricErr.Error())
 		}
 	}
+	if s.userSnapshot != "" {
+		userSnapshot, err := readSystemdUserSnapshot(s.userSnapshot, at)
+		if err != nil {
+			failures = append(failures, err.Error())
+		} else {
+			services, metrics, err := s.normalizeUserSnapshot(userSnapshot)
+			remaining := 2048 - len(snapshot.Services)
+			if len(services) > remaining {
+				services = services[:remaining]
+				accepted := make(map[string]bool, len(services))
+				for _, service := range services {
+					accepted[service.ID] = true
+				}
+				filtered := metrics[:0]
+				for _, metric := range metrics {
+					if accepted[metric.ServiceID] {
+						filtered = append(filtered, metric)
+					}
+				}
+				metrics = filtered
+				err = errors.New("combined systemd observations exceed 2048 services")
+			}
+			snapshot.Services = append(snapshot.Services, services...)
+			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, metrics...)
+			snapshot.MetricsTruncated = snapshot.MetricsTruncated || userSnapshot.MetricsTruncated
+			if err != nil {
+				failures = append(failures, err.Error())
+			}
+		}
+	}
 	if len(failures) != 0 {
 		snapshot.CollectorStatus = "error"
 		snapshot.CollectorError = truncateSystemdError(strings.Join(failures, "; "), 256)
 		return snapshot, errors.New(snapshot.CollectorError)
 	}
 	return snapshot, nil
+}
+
+const maxSystemdUserSnapshot = 4 << 20
+
+type systemdUserSnapshot struct {
+	SchemaVersion    int                     `json:"schema_version"`
+	CollectedAt      time.Time               `json:"collected_at"`
+	Users            []systemdSnapshotUser   `json:"users"`
+	Metrics          []systemdSnapshotMetric `json:"metrics"`
+	MetricsTruncated bool                    `json:"metrics_truncated,omitempty"`
+}
+
+type systemdSnapshotUser struct {
+	Name      string `json:"name"`
+	Units     string `json:"units"`
+	UnitFiles string `json:"unit_files"`
+}
+
+type systemdSnapshotMetric struct {
+	User          string  `json:"user"`
+	Unit          string  `json:"unit"`
+	RestartCount  *uint64 `json:"restart_count"`
+	CPUUsageNSec  *uint64 `json:"cpu_usage_nsec"`
+	MemoryCurrent *uint64 `json:"memory_current"`
+}
+
+func readSystemdUserSnapshot(path string, now time.Time) (systemdUserSnapshot, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSystemdUserSnapshot {
+		return systemdUserSnapshot{}, errors.New("systemd user snapshot is missing, not a regular file, or exceeds 4 MiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return systemdUserSnapshot{}, fmt.Errorf("read systemd user snapshot: %w", err)
+	}
+	var snapshot systemdUserSnapshot
+	if err = json.Unmarshal(data, &snapshot); err != nil || snapshot.SchemaVersion != 1 || snapshot.CollectedAt.IsZero() {
+		return systemdUserSnapshot{}, errors.New("systemd user snapshot has an unsupported or invalid schema")
+	}
+	if snapshot.CollectedAt.After(now.Add(time.Minute)) || now.Sub(snapshot.CollectedAt) > 3*time.Minute {
+		return systemdUserSnapshot{}, errors.New("systemd user snapshot is stale")
+	}
+	return snapshot, nil
+}
+
+func (s *Systemd) normalizeUserSnapshot(snapshot systemdUserSnapshot) ([]Service, []ServiceMetric, error) {
+	if len(snapshot.Users) == 0 || len(snapshot.Users) > 32 || len(snapshot.Metrics) > maxSystemdMetricSample {
+		return nil, nil, errors.New("systemd user snapshot exceeds user or metric limits")
+	}
+	services := make([]Service, 0)
+	metrics := make([]ServiceMetric, 0)
+	seenUsers := make(map[string]bool)
+	seenUnits := make(map[string]bool)
+	currentCPU := make(map[string]bool)
+	metricByUnit := make(map[string]systemdSnapshotMetric, len(snapshot.Metrics))
+	for _, metric := range snapshot.Metrics {
+		if !safeSystemdUser(metric.User) || !safeSystemdUnit(metric.Unit) || metric.RestartCount != nil && *metric.RestartCount > 1<<63-1 || metric.MemoryCurrent != nil && *metric.MemoryCurrent > 1<<63-1 {
+			return nil, nil, errors.New("systemd user snapshot contains invalid resource metadata")
+		}
+		key := "user:" + metric.User + ":" + metric.Unit
+		if _, exists := metricByUnit[key]; exists {
+			return nil, nil, errors.New("systemd user snapshot contains duplicate resource metadata")
+		}
+		metricByUnit[key] = metric
+	}
+	if s.previousCPU == nil {
+		s.previousCPU = make(map[string]systemdCPUObservation)
+	}
+	if s.restartCounts == nil {
+		s.restartCounts = make(map[string]uint64)
+	}
+	for _, user := range snapshot.Users {
+		if !safeSystemdUser(user.Name) || seenUsers[user.Name] || len(user.Units) > maxSystemdOutput || len(user.UnitFiles) > maxSystemdOutput {
+			return services, metrics, errors.New("systemd user snapshot contains an invalid user or exceeds 2048 services")
+		}
+		seenUsers[user.Name] = true
+		batch, err := normalizeSystemd([]byte(user.Units), snapshot.CollectedAt, true)
+		if err != nil {
+			return services, metrics, fmt.Errorf("systemd user snapshot unit list is invalid: %w", err)
+		}
+		fileStates, err := normalizeSystemdUnitFiles([]byte(user.UnitFiles))
+		if err != nil {
+			return services, metrics, fmt.Errorf("systemd user snapshot unit-file list is invalid: %w", err)
+		}
+		if len(batch) > 2048-len(services) {
+			return services, metrics, errors.New("systemd user snapshot exceeds 2048 services")
+		}
+		for _, service := range batch {
+			unitName := strings.TrimPrefix(service.RuntimeID, "user:")
+			identity := "user:" + user.Name + ":" + unitName
+			if seenUnits[identity] {
+				return services, metrics, errors.New("systemd user snapshot contains duplicate services")
+			}
+			seenUnits[identity] = true
+			service.ID = systemdID(identity)
+			service.Name = "user/" + user.Name + "/" + unitName
+			service.RuntimeID = identity
+			service.UnitFileState = fileStates[unitName]
+			service.ObservedAt = snapshot.CollectedAt
+			services = append(services, service)
+			unitMetric, hasMetric := metricByUnit[identity]
+			metric := ServiceMetric{ServiceID: service.ID, CollectedAt: snapshot.CollectedAt}
+			valid := false
+			if hasMetric && unitMetric.RestartCount != nil {
+				count := *unitMetric.RestartCount
+				service.RestartCount = &count
+				services[len(services)-1].RestartCount = &count
+			}
+			if hasMetric && unitMetric.MemoryCurrent != nil {
+				metric.MemoryUsedBytes = *unitMetric.MemoryCurrent
+				valid = true
+			}
+			cpuKey := "systemd-user-snapshot:" + identity
+			currentCPU[cpuKey] = true
+			if hasMetric && unitMetric.CPUUsageNSec != nil {
+				if previous, exists := s.previousCPU[cpuKey]; exists && *unitMetric.CPUUsageNSec >= previous.usageNS && snapshot.CollectedAt.After(previous.at) {
+					cpu := float64(*unitMetric.CPUUsageNSec-previous.usageNS) * 100 / float64(snapshot.CollectedAt.Sub(previous.at).Nanoseconds())
+					if cpu <= 10000 {
+						metric.CPUPercent = &cpu
+						valid = true
+					}
+				}
+				s.previousCPU[cpuKey] = systemdCPUObservation{usageNS: *unitMetric.CPUUsageNSec, at: snapshot.CollectedAt}
+			}
+			if service.State == "running" && valid && len(metrics) < maxSystemdMetricSample {
+				metrics = append(metrics, metric)
+			}
+		}
+	}
+	for key := range metricByUnit {
+		if !seenUnits[key] {
+			return services, metrics, errors.New("systemd user snapshot contains metrics for an unknown service")
+		}
+	}
+	for key := range s.previousCPU {
+		if strings.HasPrefix(key, "systemd-user-snapshot:") && !currentCPU[key] {
+			delete(s.previousCPU, key)
+		}
+	}
+	return services, metrics, nil
+}
+
+func safeSystemdUser(name string) bool {
+	if name == "" || len(name) > 32 || name[0] == '-' {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-", r)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Systemd) collectSystemdMetrics(ctx context.Context, services []Service, user bool, at time.Time) ([]ServiceMetric, bool, error) {
@@ -414,13 +605,23 @@ func safeSystemdUnit(unit string) bool {
 	if unit == "" || len(unit) > 128 || strings.Contains(unit, "..") {
 		return false
 	}
-	for _, r := range unit {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._@:-", r)) {
+	for i := 0; i < len(unit); i++ {
+		c := unit[i]
+		if c == '\\' {
+			if i+3 >= len(unit) || unit[i+1] != 'x' || !isHex(unit[i+2]) || !isHex(unit[i+3]) {
+				return false
+			}
+			i += 3
+			continue
+		}
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("._@:-", rune(c))) {
 			return false
 		}
 	}
 	return true
 }
+
+func isHex(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
 
 func systemdID(unit string) string { return stableRuntimeID("systemd", unit) }
 

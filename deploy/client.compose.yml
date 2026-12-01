@@ -18,6 +18,7 @@ services:
       HOMELABDOCK_DOCKER_SOCKET: ${HOMELABDOCK_DOCKER_SOCKET:-}
       HOMELABDOCK_SYSTEMD_DISCOVERY: ${HOMELABDOCK_SYSTEMD_DISCOVERY:-false}
       HOMELABDOCK_SYSTEMD_USER_DISCOVERY: ${HOMELABDOCK_SYSTEMD_USER_DISCOVERY:-false}
+      HOMELABDOCK_SYSTEMD_USER_SNAPSHOT: ${HOMELABDOCK_SYSTEMD_USER_SNAPSHOT:-}
       HOMELABDOCK_PM2_HOMES: ${HOMELABDOCK_PM2_HOMES:-}
       HOMELABDOCK_PM2_SNAPSHOT: ${HOMELABDOCK_PM2_SNAPSHOT:-}
       HOMELABDOCK_PROCESS_NAMES: ${HOMELABDOCK_PROCESS_NAMES:-}
@@ -42,3 +43,5 @@ services:
       # - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro
       # Optional: mount a sanitized host-side PM2 snapshot at HOMELABDOCK_PM2_SNAPSHOT.
       # - /run/homelabdock/pm2.json:/run/homelabdock/pm2.json:ro
+      # Optional: mount sanitized snapshots for explicitly configured systemd user accounts.
+      # - /run/homelabdock-systemd-users:/run/homelabdock-systemd-users:ro

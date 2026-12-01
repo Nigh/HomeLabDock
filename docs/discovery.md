@@ -23,9 +23,64 @@ Compose containers get a stable candidate identity from project, service, and re
 
 ## Optional systemd discovery
 
-Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units` and unit-file enablement from `systemctl list-unit-files`. Candidates include unit name, active/substate, description, and unit-file state (`enabled`, `disabled`, `static`, `masked`, and other systemd states) with a stable ID derived from the unit name. Set `HOMELABDOCK_SYSTEMD_USER_DISCOVERY=true` to also query the Client process user's manager; user services are labelled `user/<unit>` to distinguish them from system units. This requires an available D-Bus session for the Client's effective user and does not query other users' managers. For up to 32 units per manager each minute, the collector reads systemd's `NRestarts` property; for running units it also reads `CPUUsageNSec` and `MemoryCurrent`. Larger sets rotate between samples. CPU is the change in cumulative cgroup CPU time since the prior observation, expressed as percent of one logical CPU. CPU history starts after the second sample, and memory/CPU values can be unavailable on systems without the corresponding cgroup accounting. No unit files are read and no service actions are run. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.
+Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units` and unit-file enablement from `systemctl list-unit-files`. Candidates include unit name, active/substate, description, and unit-file state (`enabled`, `disabled`, `static`, `masked`, and other systemd states) with a stable ID derived from the unit name. Set `HOMELABDOCK_SYSTEMD_USER_DISCOVERY=true` to also query the Client process user's manager; user services are labelled `user/<unit>` to distinguish them from system units. This requires an available D-Bus session for the Client's effective user. To observe other accounts while keeping the Docker Client unprivileged, use the root-owned host snapshot helper below. For up to 32 sampled units per manager each minute, HomeLabDock reads systemd's `NRestarts` property; for running units it also reads `CPUUsageNSec` and `MemoryCurrent`. Larger sets rotate between samples. CPU is the change in cumulative cgroup CPU time since the prior observation, expressed as percent of one logical CPU. CPU history starts after the second sample, and memory/CPU values can be unavailable on systems without the corresponding cgroup accounting. HomeLabDock reads unit metadata only and never reads unit file contents or runs service actions. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.
 
-The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for this mode. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. The optional user collector only queries the Client process user's manager; other users and generic process discovery are not implemented. The Client performs at most eight concurrent, five-second-bounded property queries and returns a partial collector error if sampled units cannot be inspected. Optional host socket observations are described below.
+The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for system units. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. The direct user collector only queries the Client process user's manager. It performs at most eight concurrent, five-second-bounded property queries and reports a partial collector error if sampled units cannot be inspected. Optional host socket observations are described below.
+
+### Other users with a Docker Client
+
+On the managed host, install `jq`, `timeout`, `runuser`, and `getent`. Keep an explicit root-owned list of accounts whose user managers HomeLabDock may inspect:
+
+```text
+alice
+bob
+```
+
+Install and run the helper as root once per minute. It executes only fixed `systemctl --user` list/show queries as the named accounts, reads each account's existing `/run/user/UID/bus`, and never starts a manager or changes a service. A user manager must already be running; `loginctl enable-linger USER` makes it persist outside login sessions and is an explicit host policy choice. One inaccessible manager fails the refresh and preserves the prior snapshot, which the Client marks stale after three minutes.
+
+```sh
+install -o root -g root -m 0755 scripts/systemd-user-snapshot.sh /usr/local/sbin/homelabdock-systemd-user-snapshot
+install -d -o root -g root -m 0700 /etc/homelabdock
+install -o root -g root -m 0600 deploy/systemd-users.conf.example /etc/homelabdock/systemd-users.conf
+install -d -o root -g root -m 0755 /run/homelabdock-systemd-users
+/usr/local/sbin/homelabdock-systemd-user-snapshot /etc/homelabdock/systemd-users.conf /run/homelabdock-systemd-users/systemd-users.json
+```
+
+Schedule the command with these root-owned units:
+
+```ini
+# /etc/systemd/system/homelabdock-systemd-user-snapshot.service
+[Unit]
+Description=Write sanitized HomeLabDock systemd user observations
+
+[Service]
+Type=oneshot
+User=root
+RuntimeDirectory=homelabdock-systemd-users
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/homelabdock-systemd-users
+TimeoutStartSec=60s
+ExecStart=/usr/local/sbin/homelabdock-systemd-user-snapshot /etc/homelabdock/systemd-users.conf /run/homelabdock-systemd-users/systemd-users.json
+```
+
+```ini
+# /etc/systemd/system/homelabdock-systemd-user-snapshot.timer
+[Unit]
+Description=Refresh HomeLabDock systemd user observations
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl enable --now homelabdock-systemd-user-snapshot.timer`. Its config is a root-to-user execution boundary: only list approved accounts. The script caps the snapshot at 32 users, 2,048 services, 32 metric queries per refresh, and 4 MiB; it stores only service metadata and sampled resource counters. Mount `/run/homelabdock-systemd-users:/run/homelabdock-systemd-users:ro` into the Client and set `HOMELABDOCK_SYSTEMD_USER_SNAPSHOT=/run/homelabdock-systemd-users/systemd-users.json`. Do not include the same account in this snapshot and `HOMELABDOCK_SYSTEMD_USER_DISCOVERY`, which already queries the Client process user's manager.
 
 Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. This is especially important on Synology DSM, where the socket path and permissions vary by installation.
 

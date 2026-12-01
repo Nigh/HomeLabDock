@@ -1,0 +1,2 @@
+# One explicitly approved Linux account name per line.
+# Only the read-only systemctl --user listing and show commands are run.

@@ -24,6 +24,7 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: go test -race ./...
       - run: sh tests/scripts/pm2_snapshot.sh
+      - run: sh tests/scripts/systemd_user_snapshot.sh
       - run: npm ci && npm audit --audit-level=moderate && npm run test && npm run build
         working-directory: web
       - run: go build ./cmd/server ./cmd/client ./cmd/labctl

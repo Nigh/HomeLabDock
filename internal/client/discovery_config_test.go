@@ -63,6 +63,27 @@ func TestNewUsesPM2SnapshotInsteadOfLocalHomes(t *testing.T) {
 	}
 }
 
+func TestNewUsesSystemdUserSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := filepath.Join(dir, "systemd-users.json")
+	data := `{"schema_version":1,"collected_at":"` + time.Now().UTC().Format(time.RFC3339) + `","users":[{"name":"alice","units":"api.service loaded active running API server\n","unit_files":"api.service enabled enabled\n"}],"metrics":[]}`
+	if err := os.WriteFile(snapshot, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{ServerURL: "https://ops.example.com", Name: "snapshot-host", SSH: "127.0.0.1:22", DataDir: filepath.Join(dir, "data"), Token: "enrollment-token", SystemdUserSnapshot: snapshot}, nil)
+	if err != nil {
+		t.Fatalf("New rejected systemd user snapshot: %v", err)
+	}
+	collected, err := c.systemd.Collect(context.Background())
+	if err != nil || len(collected.Services) != 1 || collected.Services[0].Name != "user/alice/api.service" {
+		t.Fatalf("systemd user snapshot collector = %+v err=%v", collected, err)
+	}
+	_, err = New(Config{ServerURL: "https://ops.example.com", Name: "relative-host", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "enrollment-token", SystemdUserSnapshot: "systemd-users.json"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("relative systemd user snapshot path error = %v", err)
+	}
+}
+
 func TestNewAppliesBoundedStreamLimit(t *testing.T) {
 	for _, limit := range []int{0, 1, 64, 256} {
 		c, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", MaxStreams: limit}, nil)

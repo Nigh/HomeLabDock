@@ -306,6 +306,70 @@ func TestSystemdCollectorIncludesUserManagerAndKeepsSystemResultsOnUserBusFailur
 	}
 }
 
+func TestSystemdUserSnapshotKeepsPerUserIdentityAndMetrics(t *testing.T) {
+	collector := NewSystemdWithUserSnapshot(false, false, "/unused")
+	at := time.Now().UTC().Truncate(time.Second)
+	restarts, cpu, memory := uint64(3), uint64(1_000_000_000), uint64(4096)
+	snapshot := systemdUserSnapshot{CollectedAt: at, Users: []systemdSnapshotUser{{Name: "alice", Units: "api.service loaded active running API server\n", UnitFiles: "api.service enabled enabled\n"}}, Metrics: []systemdSnapshotMetric{{User: "alice", Unit: "api.service", RestartCount: &restarts, CPUUsageNSec: &cpu, MemoryCurrent: &memory}}}
+	services, metrics, err := collector.normalizeUserSnapshot(snapshot)
+	if err != nil || len(services) != 1 || services[0].Name != "user/alice/api.service" || services[0].RuntimeID != "user:alice:api.service" || services[0].State != "running" || services[0].UnitFileState != "enabled" || services[0].RestartCount == nil || *services[0].RestartCount != restarts || len(metrics) != 1 || metrics[0].MemoryUsedBytes != memory || metrics[0].CPUPercent != nil {
+		t.Fatalf("first multi-user systemd sample = services:%+v metrics:%+v err:%v", services, metrics, err)
+	}
+	cpu += 2_000_000_000
+	snapshot.CollectedAt = at.Add(time.Minute)
+	snapshot.Metrics[0].CPUUsageNSec = &cpu
+	services, metrics, err = collector.normalizeUserSnapshot(snapshot)
+	if err != nil || len(metrics) != 1 || metrics[0].CPUPercent == nil || *metrics[0].CPUPercent != 3.3333333333333335 {
+		t.Fatalf("subsequent multi-user systemd metric = %+v err:%v", metrics, err)
+	}
+	if err := (Snapshot{CollectedAt: snapshot.CollectedAt, Services: services}).Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("multi-user runtime identity was rejected: %v", err)
+	}
+}
+
+func TestSystemdUserSnapshotRejectsStaleAndSymlinkFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "systemd-users.json")
+	write := func(at time.Time) {
+		t.Helper()
+		data, err := json.Marshal(systemdUserSnapshot{SchemaVersion: 1, CollectedAt: at, Users: []systemdSnapshotUser{{Name: "alice"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	write(now.Add(-4 * time.Minute))
+	if _, err := readSystemdUserSnapshot(path, now); err == nil {
+		t.Fatal("stale systemd user snapshot accepted")
+	}
+	outside := path + ".outside"
+	write(now)
+	if err := os.Rename(path, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSystemdUserSnapshot(path, now); err == nil {
+		t.Fatal("symlinked systemd user snapshot accepted")
+	}
+}
+
+func TestSafeSystemdUnitAcceptsEscapedSystemdCharacters(t *testing.T) {
+	for _, unit := range []string{"api.service", `getty@tty\x2dS0.service`, `device\x2dmapper\x2droot.device`} {
+		if !safeSystemdUnit(unit) {
+			t.Errorf("valid escaped systemd unit rejected: %q", unit)
+		}
+	}
+	for _, unit := range []string{`api\x2.service`, `api\xZZ.service`, `api\x2d../../bad.service`} {
+		if safeSystemdUnit(unit) {
+			t.Errorf("invalid systemd unit accepted: %q", unit)
+		}
+	}
+}
+
 func TestPM2CollectorSupportsMultipleHomesWithoutPersistingEnvironment(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PM2 collector test uses a Linux command shim")
