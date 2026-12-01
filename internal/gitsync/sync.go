@@ -193,7 +193,7 @@ func (s *Sync) Sync(ctx context.Context) error {
 		if !strings.Contains(err.Error(), "exit status 1") {
 			return setError(err)
 		}
-		if err = s.scanStaged(); err != nil {
+		if err = s.scanStaged(ctx); err != nil {
 			return setError(err)
 		}
 		if _, err = s.git(ctx, "commit", "-m", "Update infrastructure workspace"); err != nil {
@@ -327,8 +327,8 @@ func (s *Sync) validateSSHCredentials() error {
 	return nil
 }
 
-func (s *Sync) scanStaged() error {
-	files, err := s.git(context.Background(), "diff", "--cached", "--name-only", "-z")
+func (s *Sync) scanStaged(ctx context.Context) error {
+	files, err := s.git(ctx, "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z")
 	if err != nil {
 		return err
 	}
@@ -340,21 +340,17 @@ func (s *Sync) scanStaged() error {
 		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 			return errors.New("staged path escapes the infrastructure workspace")
 		}
-		info, err := os.Lstat(filepath.Join(s.cfg.Workspace, clean))
-		if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink != 0 || err == nil && !info.Mode().IsRegular() {
-			continue
-		}
+		data, err := s.git(ctx, "show", ":./"+clean)
 		if err != nil {
-			return err
+			return fmt.Errorf("read staged file %q: %w", clean, err)
 		}
-		if info.Size() > 1<<20 {
+		if len(data) > 1<<20 {
 			return fmt.Errorf("secret scanner blocked staged file %q: files larger than 1 MiB require manual review", clean)
 		}
-		data, err := os.ReadFile(filepath.Join(s.cfg.Workspace, clean))
-		if err != nil || strings.IndexByte(string(data), 0) >= 0 {
+		if strings.IndexByte(data, 0) >= 0 {
 			continue
 		}
-		text := string(data)
+		text := data
 		if strings.HasSuffix(clean, ".sops.yaml") && strings.Contains(text, "sops:") {
 			text = sopsCiphertextPattern.ReplaceAllString(text, "<encrypted>")
 		}

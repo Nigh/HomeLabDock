@@ -113,10 +113,27 @@ func TestSyncStopsOnDivergenceAndSecret(t *testing.T) {
 	secret := filepath.Join(workspace, "secret.env")
 	os.WriteFile(secret, []byte("API_TOKEN=super-secret-token-value-12345\n"), 0600)
 	gitAt(t, workspace, "add", "secret.env")
-	if err = manager.scanStaged(); err == nil {
+	if err = os.WriteFile(secret, []byte("API_TOKEN=example-placeholder\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.scanStaged(context.Background()); err == nil {
 		t.Fatal("secret scanner accepted a common credential")
 	}
-	gitAt(t, workspace, "rm", "--cached", "secret.env")
+	gitAt(t, workspace, "rm", "--cached", "-f", "secret.env")
+	if err = os.WriteFile(secret, []byte("API_TOKEN=example-placeholder\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, workspace, "add", "secret.env")
+	if err = os.WriteFile(secret, []byte("API_TOKEN=super-secret-token-value-12345\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.scanStaged(context.Background()); err != nil {
+		t.Fatalf("scanner inspected unstaged worktree bytes instead of staged bytes: %v", err)
+	}
+	gitAt(t, workspace, "rm", "--cached", "-f", "secret.env")
+	if err = os.Remove(secret); err != nil {
+		t.Fatal(err)
+	}
 	enc := filepath.Join(workspace, "secrets", "prod.sops.yaml")
 	if err = os.MkdirAll(filepath.Dir(enc), 0700); err != nil {
 		t.Fatal(err)
@@ -125,14 +142,14 @@ func TestSyncStopsOnDivergenceAndSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitAt(t, workspace, "add", "secrets/prod.sops.yaml")
-	if err = manager.scanStaged(); err != nil {
+	if err = manager.scanStaged(context.Background()); err != nil {
 		t.Fatalf("scanner rejected SOPS ciphertext: %v", err)
 	}
 	if err = os.WriteFile(enc, []byte("API_TOKEN: super-secret-token-value-12345\nsops:\n  version: 3.9.4\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	gitAt(t, workspace, "add", "secrets/prod.sops.yaml")
-	if err = manager.scanStaged(); err == nil {
+	if err = manager.scanStaged(context.Background()); err == nil {
 		t.Fatal("scanner accepted plaintext inside a SOPS-named file")
 	}
 }
