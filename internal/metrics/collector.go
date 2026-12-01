@@ -158,7 +158,11 @@ func parseCPU(data []byte) (cpuCounters, error) {
 			return cpuCounters{}, errors.New("invalid /proc/stat CPU record")
 		}
 		var total, idle uint64
-		for i, v := range fields[1:] {
+		counters := fields[1:]
+		if len(counters) > 8 {
+			counters = counters[:8] // guest and guest_nice are already included in user and nice.
+		}
+		for i, v := range counters {
 			n, err := strconv.ParseUint(v, 10, 64)
 			if err != nil {
 				return cpuCounters{}, errors.New("invalid /proc/stat CPU counter")

@@ -17,7 +17,7 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	put("stat", "cpu 100 0 100 700 100 0 0 0\ncpu0 1 0 1 2 0 0 0 0\n")
+	put("stat", "cpu 100 0 100 700 100 0 0 0 500 200\ncpu0 1 0 1 2 0 0 0 0\n")
 	put("diskstats", "   8       0 sda 100 0 20 1 200 0 30 2 0 0 0\n 259       0 nvme0n1 10 0 4 1 20 0 8 1 0 0 0\n")
 	put("meminfo", "MemTotal:       100000 kB\nMemAvailable:    40000 kB\n")
 	put("loadavg", "0.15 0.10 0.05 1/100 20\n")
@@ -31,7 +31,7 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 	if first.CPUPercent != nil {
 		t.Fatal("first CPU sample should not fabricate a percentage")
 	}
-	put("stat", "cpu 200 0 200 1300 300 0 0 0\ncpu0 2 0 2 4 0 0 0 0\n")
+	put("stat", "cpu 200 0 200 1300 300 0 0 0 1000 400\ncpu0 2 0 2 4 0 0 0 0\n")
 	second, err := c.Collect()
 	if err != nil {
 		t.Fatal(err)
