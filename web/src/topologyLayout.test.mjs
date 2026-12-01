@@ -130,6 +130,27 @@ test('observed TCP sockets link only fresh, unique declared service endpoints', 
   assert.deepEqual(unique, [{ sourceHostID: 'cn', sourceName: 'cn-vps', serviceID: 'db', protocol: 'tcp', port: 5432, count: 5, observedAt: '2026-12-01T00:00:00Z' }]);
 });
 
+test('observed sockets use a declared process service as source only on one exact owner match', () => {
+  const hosts = [{ id: 'client', name: 'client' }, { id: 'db-host', name: 'db-host', addresses: ['192.0.2.20'] }];
+  const services = [
+    { id: 'worker', host_id: 'client', runtime: 'process', runtime_id: 'queue-worker' },
+    { id: 'db', host_id: 'db-host', ports: [5432] },
+  ];
+  const snapshots = [{ host: 'client', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
+    { protocol: 'tcp', state: 'established', remote_address: '192.0.2.20', remote_port: 5432, count: 1, processes: ['queue-worker'] },
+  ] }];
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const links = observedServiceLinks(hosts, services, [], snapshots, now);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].sourceServiceID, 'worker');
+  assert.equal(links[0].processName, 'queue-worker');
+
+  services.push({ id: 'worker-copy', host_id: 'client', runtime: 'process', runtime_id: 'queue-worker' });
+  const ambiguous = observedServiceLinks(hosts, services, [], snapshots, now);
+  assert.equal(ambiguous.length, 1);
+  assert.equal(ambiguous[0].sourceServiceID, undefined);
+});
+
 test('observed links ignore stale, failed and future snapshots', () => {
   const links = observedServiceLinks(
     [{ id: 'source', name: 'source' }, { id: 'target', name: 'target', addresses: ['2001:0DB8:0:0:0:0:0:10'] }],

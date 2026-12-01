@@ -106,9 +106,9 @@ export function linkRuntimeCandidates(
   return { byCandidate, byService };
 }
 
-export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
+export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number; processes?: string[] };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
-export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };
+export type ObservedServiceLink = { sourceHostID: string; sourceName: string; sourceServiceID?: string; processName?: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };
 export type FRPConfiguredLink = { sourceHost: string; sourceHostID: string; targetHostID: string; candidateID: string; serverAddress: string; serverPort?: number; remotePort?: number; localAddress?: string; localPort?: number; observedAt: string };
 
 function normalizeIP(address: string): string {
@@ -122,7 +122,7 @@ function normalizeIP(address: string): string {
 
 export function observedServiceLinks(
   hosts: Array<{ id: string; name: string; addresses?: string[] }>,
-  services: Array<{ id: string; host_id?: string; external?: boolean; ports?: number[] }>,
+  services: Array<{ id: string; host_id?: string; external?: boolean; ports?: number[]; runtime?: string; runtime_id?: string }>,
   enrolled: Array<{ id: string; name: string }>,
   snapshots: ObservedSocketSnapshot[],
   now = Date.now(),
@@ -154,10 +154,12 @@ export function observedServiceLinks(
       if (socket.protocol !== 'tcp' || socket.state !== 'established' || !socket.remote_address || !socket.remote_port) continue;
       const matches = servicesByEndpoint.get(`${normalizeIP(socket.remote_address)}\x00${socket.remote_port}`) ?? [];
       if (matches.length !== 1 || matches[0].hostID === source.id || socket.count < 1) continue;
-      const key = `${source.id}\x00${matches[0].id}\x00${socket.remote_port}`;
+      const owners = services.filter((service) => service.host_id === source.id && service.runtime === 'process' && service.runtime_id && socket.processes?.includes(service.runtime_id));
+      const owner = owners.length === 1 ? owners[0] : undefined;
+      const key = `${owner?.id ?? source.id}\x00${matches[0].id}\x00${socket.remote_port}`;
       const existing = links.get(key);
       if (existing) existing.count = Math.min(4096, existing.count + socket.count);
-      else if (links.size < 256) links.set(key, { sourceHostID: source.id, sourceName: snapshot.host, serviceID: matches[0].id, protocol: 'tcp', port: socket.remote_port, count: Math.min(4096, socket.count), observedAt: snapshot.collected_at });
+      else if (links.size < 256) links.set(key, { sourceHostID: source.id, sourceName: snapshot.host, ...(owner ? { sourceServiceID: owner.id, processName: owner.runtime_id } : {}), serviceID: matches[0].id, protocol: 'tcp', port: socket.remote_port, count: Math.min(4096, socket.count), observedAt: snapshot.collected_at });
     }
   }
   return [...links.values()].sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.serviceID.localeCompare(b.serviceID) || a.port - b.port);
