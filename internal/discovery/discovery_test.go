@@ -85,7 +85,7 @@ func TestProcessDiscoveryAggregatesRSSAndKeepsAbsentSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Services) != 2 || snapshot.Services[0].Runtime != "process" || snapshot.Services[0].State != "running" || snapshot.Services[0].ID != stableRuntimeID("process", "worker") || snapshot.Services[1].State != "exited" || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].ServiceID != snapshot.Services[0].ID || snapshot.ServiceMetrics[0].MemoryUsedBytes != 5*uint64(os.Getpagesize()) || snapshot.ServiceMetrics[0].CPUPercent != nil {
+	if len(snapshot.Services) != 2 || snapshot.Services[0].Runtime != "process" || snapshot.Services[0].State != "running" || snapshot.Services[0].ID != stableRuntimeID("process", "worker") || snapshot.Services[0].StartedAt == nil || !snapshot.Services[0].StartedAt.Equal(time.Unix(testProcessBootTime, 770_000_000).UTC()) || snapshot.Services[1].State != "exited" || snapshot.Services[1].StartedAt != nil || len(snapshot.ServiceMetrics) != 1 || snapshot.ServiceMetrics[0].ServiceID != snapshot.Services[0].ID || snapshot.ServiceMetrics[0].MemoryUsedBytes != 5*uint64(os.Getpagesize()) || snapshot.ServiceMetrics[0].CPUPercent != nil {
 		t.Fatalf("process snapshot = %+v", snapshot)
 	}
 	if err := snapshot.Validate(snapshot.CollectedAt); err != nil {
@@ -119,11 +119,13 @@ func processStatFixture(user, system, start uint64) []byte {
 
 func writeProcessSystemTicks(t *testing.T, root string, user, idle uint64) {
 	t.Helper()
-	data := fmt.Sprintf("cpu %d 0 0 %d 0 0 0 0 0 0\ncpu0 %d 0 0 %d 0 0 0 0\ncpu1 %d 0 0 %d 0 0 0 0\n", user, idle, user/2, idle/2, user/2, idle/2)
+	data := fmt.Sprintf("cpu %d 0 0 %d 0 0 0 0 0 0\ncpu0 %d 0 0 %d 0 0 0 0\ncpu1 %d 0 0 %d 0 0 0 0\nbtime %d\n", user, idle, user/2, idle/2, user/2, idle/2, testProcessBootTime)
 	if err := os.WriteFile(filepath.Join(root, "stat"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
+const testProcessBootTime = 1_700_000_000
 
 func TestProcessDiscoveryRejectsUnsafeOrUnboundedSelectors(t *testing.T) {
 	for _, selectors := range [][]string{{"worker;id"}, {"worker", "worker"}, make([]string, maxProcessSelectors+1)} {

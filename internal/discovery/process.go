@@ -24,6 +24,9 @@ type Process struct {
 	previousSystem uint64
 }
 
+// Linux procfs exposes process start ticks in USER_HZ units.
+const procClockTicks = 100
+
 type processCPU struct {
 	ticks     uint64
 	startTime uint64
@@ -63,7 +66,7 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 	if len(entries) > 65536 {
 		return snapshot, errors.New("procfs PID scan exceeds 65536 entries")
 	}
-	systemTicks, cpuCount, err := processSystemTicks(p.procRoot)
+	systemTicks, cpuCount, bootTime, err := processSystemTicks(p.procRoot)
 	if err != nil {
 		return snapshot, err
 	}
@@ -72,6 +75,7 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 	cpuTicks := make(map[string]uint64, len(p.selectors))
 	hasCPU := make(map[string]bool, len(p.selectors))
 	current := make(map[string]processCPU)
+	startedAt := make(map[string]time.Time)
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return snapshot, err
@@ -104,7 +108,15 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 		if err != nil {
 			return snapshot, fmt.Errorf("invalid stat for PID %s: %w", entry.Name(), err)
 		}
+		uptimeSeconds := uint64(at.Sub(bootTime) / time.Second)
+		if at.Before(bootTime) || startTime/procClockTicks > uptimeSeconds+60 {
+			return snapshot, fmt.Errorf("invalid start time for PID %s", entry.Name())
+		}
 		current[entry.Name()] = processCPU{ticks: processTicks, startTime: startTime}
+		processStartedAt := bootTime.Add(time.Duration(startTime/procClockTicks)*time.Second + time.Duration(startTime%procClockTicks)*(time.Second/procClockTicks))
+		if currentStart, ok := startedAt[name]; !ok || processStartedAt.Before(currentStart) {
+			startedAt[name] = processStartedAt
+		}
 		if previous, ok := p.previous[entry.Name()]; ok && previous.startTime == startTime && processTicks >= previous.ticks {
 			cpuTicks[name] += processTicks - previous.ticks
 			hasCPU[name] = true
@@ -145,19 +157,25 @@ func (p *Process) Collect(ctx context.Context) (Snapshot, error) {
 			}
 			snapshot.ServiceMetrics = append(snapshot.ServiceMetrics, metric)
 		}
-		snapshot.Services = append(snapshot.Services, Service{ID: stableRuntimeID("process", name), Name: name, Runtime: "process", RuntimeID: name, State: state, ObservedAt: at})
+		service := Service{ID: stableRuntimeID("process", name), Name: name, Runtime: "process", RuntimeID: name, State: state, ObservedAt: at}
+		if state == "running" {
+			started := startedAt[name]
+			service.StartedAt = &started
+		}
+		snapshot.Services = append(snapshot.Services, service)
 	}
 	p.previous = current
 	p.previousSystem = systemTicks
 	return snapshot, nil
 }
 
-func processSystemTicks(procRoot string) (uint64, uint64, error) {
+func processSystemTicks(procRoot string) (uint64, uint64, time.Time, error) {
 	data, err := os.ReadFile(filepath.Join(procRoot, "stat"))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, time.Time{}, err
 	}
 	var total, cores uint64
+	var bootTime time.Time
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -167,11 +185,18 @@ func processSystemTicks(procRoot string) (uint64, uint64, error) {
 			for _, field := range fields[1:min(len(fields), 9)] {
 				ticks, parseErr := strconv.ParseUint(field, 10, 64)
 				if parseErr != nil || total > math.MaxUint64-ticks {
-					return 0, 0, errors.New("invalid aggregate CPU counters in procfs")
+					return 0, 0, time.Time{}, errors.New("invalid aggregate CPU counters in procfs")
 				}
 				total += ticks
 			}
 			continue
+		}
+		if fields[0] == "btime" && len(fields) == 2 {
+			seconds, parseErr := strconv.ParseInt(fields[1], 10, 64)
+			if parseErr != nil || seconds <= 0 {
+				return 0, 0, time.Time{}, errors.New("invalid boot time in procfs")
+			}
+			bootTime = time.Unix(seconds, 0).UTC()
 		}
 		if strings.HasPrefix(fields[0], "cpu") {
 			if _, parseErr := strconv.ParseUint(strings.TrimPrefix(fields[0], "cpu"), 10, 32); parseErr == nil {
@@ -180,9 +205,12 @@ func processSystemTicks(procRoot string) (uint64, uint64, error) {
 		}
 	}
 	if total == 0 || cores == 0 {
-		return 0, 0, errors.New("procfs does not contain aggregate and per-core CPU counters")
+		return 0, 0, time.Time{}, errors.New("procfs does not contain aggregate and per-core CPU counters")
 	}
-	return total, cores, nil
+	if bootTime.IsZero() {
+		return 0, 0, time.Time{}, errors.New("procfs does not contain a valid boot time")
+	}
+	return total, cores, bootTime, nil
 }
 
 func parseProcessStat(data []byte) (uint64, uint64, error) {

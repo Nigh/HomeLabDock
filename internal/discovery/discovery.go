@@ -146,7 +146,7 @@ func (s Snapshot) Validate(now time.Time) error {
 		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp" && service.Runtime != "process") || len(service.RuntimeID) > 256 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "pm2" && service.Runtime != "systemd" || *service.RestartCount > 1<<63-1) {
 			return fmt.Errorf("invalid discovered service at index %d", i)
 		}
-		if service.StartedAt != nil && (service.Runtime != "pm2" || service.StartedAt.After(s.CollectedAt.Add(time.Minute))) {
+		if service.StartedAt != nil && ((service.Runtime != "pm2" && service.Runtime != "process") || service.State != "running" || service.StartedAt.After(s.CollectedAt.Add(time.Minute))) {
 			return fmt.Errorf("invalid service start time at index %d", i)
 		}
 		if service.Runtime == "systemd" && (!validSystemdDetail(service.SubState) || !validSystemdDetail(service.UnitFileState)) {
