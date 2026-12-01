@@ -162,6 +162,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .logs-pagination button:last-child { justify-self: end; }
 }
 @media (max-width: 720px) {
+  .sidebar { padding-inline: 4px; }
+  .sidebar nav { gap: 0; }
   button:not(.host-row):not(.group-toggle) { min-height: 44px; }
   .icon-button { width: 44px; height: 44px; }
   .enroll-button, .refresh-button { min-width: 44px; min-height: 44px; height: 44px; }
