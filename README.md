@@ -114,7 +114,7 @@ The Client example uses host networking so `127.0.0.1:22` reaches the host's Ope
 
 The Client and `labctl` can send Cloudflare Access service-token headers when both `HOMELABDOCK_ACCESS_CLIENT_ID` and `HOMELABDOCK_ACCESS_CLIENT_SECRET` are set. Keep these credentials outside Git. The operator still authenticates separately with the HomeLabDock administrator token or session cookie. Cloudflare Tunnel proxies HTTPS/WSS; it does not create a raw public TCP/22 endpoint. Configure Cloudflare Access policies for both the browser and service-token Client/CLI traffic.
 
-The optional administrative workspace SSH listener uses a separate OpenSSH host key and `authorized_keys` file; it never reuses managed-host credentials. See [workspace SSH](docs/ssh-workspace.md) for Cloudflare Access and direct LAN setup.
+The optional administrative workspace SSH listener uses a separate OpenSSH host key and `authorized_keys` file; it never reuses managed-host credentials. Its trusted shell can run `labctl` against the local Server for live status, historical logs, and managed-host SSH aliases. See [workspace SSH](docs/ssh-workspace.md) for Cloudflare Access and direct LAN setup.
 
 ## Client and Server configuration
 

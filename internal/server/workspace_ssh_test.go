@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func TestWorkspaceServerURLUsesLocalListener(t *testing.T) {
+	for _, tc := range []struct{ address, want string }{
+		{":8080", "http://127.0.0.1:8080"},
+		{"0.0.0.0:9090", "http://127.0.0.1:9090"},
+		{"[::]:8081", "http://[::1]:8081"},
+		{"192.168.1.5:8082", "http://192.168.1.5:8082"},
+	} {
+		t.Setenv("HOMELABDOCK_ADDR", tc.address)
+		got, err := workspaceServerURL()
+		if err != nil || got != tc.want {
+			t.Errorf("workspaceServerURL(%q) = %q, %v; want %q", tc.address, got, err, tc.want)
+		}
+	}
+	t.Setenv("HOMELABDOCK_ADDR", "not-a-listener")
+	if _, err := workspaceServerURL(); err == nil {
+		t.Fatal("invalid listener address was accepted")
+	}
+}
+
 func TestWorkspaceSSHDisabledWithoutAuthorizedKeys(t *testing.T) {
 	app, err := New(t.TempDir(), "01234567890123456789012345678901", false, nilLogger())
 	if err != nil {

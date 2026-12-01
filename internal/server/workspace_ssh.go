@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,14 @@ func (s *Server) StartWorkspaceSSH(ctx context.Context) error {
 	if err = validateWorkspaceSSHKey(hostKey); err != nil {
 		return err
 	}
+	serverURL, err := workspaceServerURL()
+	if err != nil {
+		return err
+	}
+	tokenFile, err := filepath.Abs(filepath.Join(s.dataDir, "config", "admin-token.json"))
+	if err != nil {
+		return err
+	}
 	runtimeDir, err := ensureWorkspaceDir(filepath.Dir(s.workspacePath), "runtime")
 	if err != nil {
 		return err
@@ -79,7 +88,8 @@ func (s *Server) StartWorkspaceSSH(ctx context.Context) error {
 	configPath := filepath.Join(credentialsDir, "workspace_sshd_config")
 	config := fmt.Sprintf("Port %d\nListenAddress 0.0.0.0\nHostKey %q\nPidFile %q\n", port, hostKey, filepath.Join(runtimeDir, "workspace_sshd.pid")) +
 		"UsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nStrictModes yes\n" +
-		"AllowUsers homelabdock\nAuthorizedKeysFile " + strconv.Quote(keysPath) + "\nAllowTcpForwarding no\nAllowAgentForwarding no\nPermitTunnel no\nX11Forwarding no\nSubsystem sftp internal-sftp\n"
+		"AllowUsers homelabdock\nAuthorizedKeysFile " + strconv.Quote(keysPath) + "\nSetEnv HOMELABDOCK_SERVER=" + strconv.Quote(serverURL) + " HOMELABDOCK_ADMIN_TOKEN_FILE=" + strconv.Quote(tokenFile) + "\n" +
+		"AllowTcpForwarding no\nAllowAgentForwarding no\nPermitTunnel no\nX11Forwarding no\nSubsystem sftp internal-sftp\n"
 	if err = writeAtomic(configPath, []byte(config)); err != nil {
 		return err
 	}
@@ -88,6 +98,12 @@ func (s *Server) StartWorkspaceSSH(ctx context.Context) error {
 	}
 	sshCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(sshCtx, "/usr/sbin/sshd", "-D", "-e", "-f", configPath)
+	cmd.Env = make([]string, 0, len(os.Environ()))
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "HOMELABDOCK_ADMIN_TOKEN=") {
+			cmd.Env = append(cmd.Env, value)
+		}
+	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err = cmd.Start(); err != nil {
 		cancel()
@@ -123,6 +139,28 @@ func (s *Server) StartWorkspaceSSH(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func workspaceServerURL() (string, error) {
+	address := serverEnv("HOMELABDOCK_ADDR", ":8080")
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", fmt.Errorf("derive workspace Server URL from HOMELABDOCK_ADDR: %w", err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return "", errors.New("HOMELABDOCK_ADDR must use a valid TCP port for workspace SSH")
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	} else if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		if ip.To4() == nil {
+			host = "::1"
+		} else {
+			host = "127.0.0.1"
+		}
+	}
+	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}).String(), nil
 }
 
 func validateWorkspaceSSHDir(path string) error {

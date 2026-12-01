@@ -16,6 +16,8 @@ Restart the Server. It generates a distinct OpenSSH host key under `data/credent
 
 The OpenSSH user is a trusted Server administrator and shares the Server process UID. This grants access to the infrastructure workspace and local runtime data. OpenSSH session contents remain end-to-end encrypted; HomeLabDock records daemon authentication output but does not claim to audit every shell command.
 
+Workspace SSH sessions receive a loopback `HOMELABDOCK_SERVER` URL and the path to the protected current administrator credential file. `labctl status`, `labctl logs`, `labctl ssh-config`, and other online commands therefore work from this shell without copying the token into the session environment. `labctl` reads the token file for each invocation, so administrator token rotation takes effect for the next command. The ordinary runtime status files remain available under `runtime/status/` for direct `jq` inspection.
+
 ## Cloudflare Tunnel access
 
 In the existing Tunnel, add a Published Application route with the SSH service type, a dedicated hostname such as `ssh-ops.example.com`, and origin `ssh://server:2222`. Add a Cloudflare Access self-hosted application and an allow policy for the intended administrators. Cloudflare requires `cloudflared` on the workstation for non-HTTP services; ordinary HTTPS hostname routing alone does not expose a raw TCP/22 listener. See [Cloudflare's Tunnel routing reference](https://developers.cloudflare.com/tunnel/concepts/routing/) and [SSH client instructions](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/use-cases/ssh/ssh-cloudflared-authentication/).

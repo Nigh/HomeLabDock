@@ -111,6 +111,19 @@ scp_node() {
 		-o "UserKnownHostsFile=$tmp/known_hosts" -o StrictHostKeyChecking=yes \
 		-o "HostKeyAlias=$node" -o "ProxyCommand=$tmp/labctl dial %h %p" "$src" "$dst"
 }
+workspace_ssh() {
+	ssh -F /dev/null -p 2222 -i "$tmp/operator" -o IdentitiesOnly=yes \
+		-o "UserKnownHostsFile=$tmp/known_hosts" -o StrictHostKeyChecking=yes \
+		-o HostKeyAlias=homelabdock-workspace homelabdock@127.0.0.1 "$@" || {
+			status=$?
+			compose exec --no-TTY server ls -ldn / /data /data/workspace /data/credentials >&2 || true
+			compose exec --no-TTY server ls -ln /data/credentials >&2 || true
+			compose exec --no-TTY server ssh-keygen -lf /data/credentials/admin_authorized_keys >&2 || true
+			ssh-keygen -lf "$tmp/operator.pub" >&2 || true
+			compose logs --no-color server >&2 || true
+			return "$status"
+		}
+}
 
 compose build client-cn client-us
 compose up --detach --no-deps client-cn client-us
@@ -124,6 +137,21 @@ for _ in $(seq 1 90); do
 	sleep 1
 done
 [ "$ready" -eq 1 ] || { echo "both Compose Clients did not connect" >&2; exit 1; }
+
+workspace_key=$(compose exec --no-TTY server cat /data/credentials/workspace_ssh_host_ed25519_key.pub | awk '{print $1 " " $2}')
+printf 'homelabdock-workspace %s\n' "$workspace_key" >>"$tmp/known_hosts"
+workspace_status=$(workspace_ssh labctl status --json)
+printf '%s\n' "$workspace_status" | jq -e '[.hosts[].name] | sort == ["e2e-cn", "e2e-us"]' >/dev/null || {
+	echo "administrative SSH workspace could not query live HomeLabDock status" >&2
+	exit 1
+}
+admin_token=$(curl --silent --fail -H "Authorization: Bearer $admin_token" -H "Origin: $base" -H 'Content-Type: application/json' \
+	--data "{\"current_token\":\"$admin_token\"}" "$base/api/settings/admin-token" | jq -er '.token')
+export HOMELABDOCK_ADMIN_TOKEN=$admin_token
+workspace_ssh labctl status --json | jq -e '[.hosts[].name] | sort == ["e2e-cn", "e2e-us"]' >/dev/null || {
+	echo "workspace SSH did not pick up the rotated administrator token" >&2
+	exit 1
+}
 
 checks_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/healthchecks?service_id=sample-web" |
@@ -213,6 +241,11 @@ for _ in $(seq 1 90); do
 	sleep 1
 done
 [ "$ready" -eq 1 ] || { echo "offline Client log was not durably replayed after reconnect" >&2; exit 1; }
+workspace_logs=$(workspace_ssh labctl logs --host e2e-cn --q "$offline_marker" --since 1h --json)
+printf '%s\n' "$workspace_logs" | jq -e --arg marker "$offline_marker" '[(.logs // [])[] | select(.message == $marker)] | length == 1' >/dev/null || {
+	echo "administrative SSH workspace could not query historical HomeLabDock logs" >&2
+	exit 1
+}
 
 node_disconnected() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
@@ -254,4 +287,4 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, admin SSH queried live status and historical logs, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."

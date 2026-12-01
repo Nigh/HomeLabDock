@@ -10,6 +10,7 @@ services:
         mkdir -p /data/credentials
         if [ -n "$$WORKSPACE_PUBLIC_KEY" ]; then printf '%s\n' "$$WORKSPACE_PUBLIC_KEY" > /data/credentials/admin_authorized_keys; chmod 0600 /data/credentials/admin_authorized_keys; fi
         chown -R "$${HOMELABDOCK_E2E_UID:-10001}:$${HOMELABDOCK_E2E_GID:-10001}" /data
+        chmod 0711 /data
     environment:
       WORKSPACE_PUBLIC_KEY: ${HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY:-}
       HOMELABDOCK_E2E_UID: ${HOMELABDOCK_E2E_UID:-10001}

@@ -64,7 +64,7 @@ func main() {
 }
 func usage() {
 	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl services [--host HOST] [--json]       list declared and observed services\n  labctl services --offline --path DIR         list services from the latest snapshot\n  labctl service [--json] <id>                 inspect a declared service and its health\n  labctl service --offline --path DIR <id>      inspect a service from the latest snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl refresh [--json] <node>               request immediate host and service observations\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity")
-	fmt.Fprintln(os.Stderr, "\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN are required for online server commands.")
+	fmt.Fprintln(os.Stderr, "\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN (or HOMELABDOCK_ADMIN_TOKEN_FILE) are required for online server commands.")
 }
 
 func manageSecrets(args []string) {
@@ -124,9 +124,9 @@ func serverURL() string {
 	return v
 }
 func adminToken() string {
-	v := os.Getenv("HOMELABDOCK_ADMIN_TOKEN")
-	if v == "" {
-		fmt.Fprintln(os.Stderr, "HOMELABDOCK_ADMIN_TOKEN is required")
+	v, err := resolveAdminToken()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	return v
