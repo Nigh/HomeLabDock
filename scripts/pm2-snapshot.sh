@@ -21,10 +21,14 @@ if [ "$(id -u)" -eq 0 ]; then
 	done
 fi
 umask 077
+tmp=
+raw=
+parts=
+trap 'rm -f "$tmp" "$raw" "$parts"' EXIT
+trap 'exit 1' HUP INT TERM
 tmp=$(mktemp "${output}.XXXXXX")
 raw=$(mktemp "${output}.raw.XXXXXX")
 parts=$(mktemp "${output}.parts.XXXXXX")
-trap 'rm -f "$tmp" "$raw" "$parts"' EXIT HUP INT TERM
 queries=0
 
 while IFS='|' read -r user home pm2_bin extra || [ -n "${user:-}${home:-}${pm2_bin:-}${extra:-}" ]; do
