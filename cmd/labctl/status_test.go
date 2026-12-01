@@ -63,7 +63,7 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	want := statusResponse{SchemaVersion: 1, AsOf: time.Now().UTC(), Hosts: []statusHost{{ID: "nas", Name: "home-nas", Connected: false}}, DeclaredServices: []statusService{{ID: "web", Name: "web", HostID: "nas", Type: "http"}}}
+	want := statusResponse{SchemaVersion: 1, AsOf: time.Now().UTC(), Hosts: []statusHost{{ID: "nas", Name: "home-nas", Connected: false, Metrics: &statusHostMetric{DiskReadBytes: 2048, DiskWriteBytes: 4096}}}, DeclaredServices: []statusService{{ID: "web", Name: "web", HostID: "nas", Type: "http"}}}
 	data, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +74,9 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 	got, err := readOfflineStatus(root)
 	if err != nil || len(got.Hosts) != 1 || got.Hosts[0].Name != "home-nas" || !got.OfflineSnapshot {
 		t.Fatalf("offline status = %+v, err=%v", got, err)
+	}
+	if got.Hosts[0].Metrics == nil || got.Hosts[0].Metrics.DiskReadBytes != 2048 || got.Hosts[0].Metrics.DiskWriteBytes != 4096 {
+		t.Fatalf("offline host metric counters were dropped: %+v", got.Hosts[0].Metrics)
 	}
 	offline, err := loadOperatorStatus(true, root)
 	if err != nil {

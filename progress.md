@@ -3,6 +3,7 @@
 ## Implemented and locally verified
 
 - Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser and historical downsampling tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
+- `labctl status --json` and offline status snapshots retain the latest host disk I/O counters for agent inspection.
 
 - Go Server, Client, and `labctl` binaries.
 - Svelte 5/Vite app embedded in the Go Server; xianii-theme tokens and license included.

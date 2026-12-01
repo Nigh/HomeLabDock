@@ -42,6 +42,8 @@ type statusHostMetric struct {
 	CPUPercent        *float64  `json:"cpu_percent,omitempty"`
 	MemoryUsedPercent float64   `json:"memory_used_percent"`
 	Load1             float64   `json:"load_1"`
+	DiskReadBytes     uint64    `json:"disk_read_bytes,omitempty"`
+	DiskWriteBytes    uint64    `json:"disk_write_bytes,omitempty"`
 }
 
 type statusService struct {
