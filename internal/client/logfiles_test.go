@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -297,6 +298,24 @@ func TestLogQueueDropsOldestAtConfiguredLimit(t *testing.T) {
 	dropped, err := q.DrainDropped()
 	if err != nil || dropped != 1 {
 		t.Fatalf("dropped count=%d err=%v", dropped, err)
+	}
+}
+
+func TestLogQueueDoesNotDropRowsIfDropCountCannotPersist(t *testing.T) {
+	q := newLogQueue(t.TempDir(), 64)
+	original := []byte(strings.Repeat("a", 30) + "\n" + strings.Repeat("b", 30) + "\n" + strings.Repeat("c", 30) + "\n")
+	if err := os.WriteFile(q.path(), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(q.droppedPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.trim(); err == nil {
+		t.Fatal("trim succeeded without persisting the drop count")
+	}
+	data, err := os.ReadFile(q.path())
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("queue changed before drop count was durable: %q err=%v", data, err)
 	}
 }
 

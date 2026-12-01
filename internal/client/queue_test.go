@@ -75,6 +75,24 @@ func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
 	}
 }
 
+func TestMetricQueueDoesNotDropRowsIfDropCountCannotPersist(t *testing.T) {
+	q := newMetricQueue(t.TempDir(), 32)
+	original := []byte("aaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbb\n")
+	if err := os.WriteFile(q.path(), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(q.droppedPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.trim(); err == nil {
+		t.Fatal("trim succeeded without persisting the drop count")
+	}
+	data, err := os.ReadFile(q.path())
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("queue changed before drop count was durable: %q err=%v", data, err)
+	}
+}
+
 func TestMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
 	q := newMetricQueue(t.TempDir(), 1<<20)
 	for index := range 5 {

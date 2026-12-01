@@ -98,10 +98,10 @@ func (q *jsonLineQueue[T]) trim() error {
 		data = data[i+1:]
 		drop++
 	}
-	if err = q.writeAtomic(q.path(), data); err != nil {
+	if err = q.addDropped(drop); err != nil {
 		return err
 	}
-	return q.addDropped(drop)
+	return q.writeAtomic(q.path(), data)
 }
 
 func (q *jsonLineQueue[T]) Flush(ctx context.Context, send func(context.Context, T) error) error {

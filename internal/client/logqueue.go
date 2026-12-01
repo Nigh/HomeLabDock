@@ -78,10 +78,10 @@ func (q *logQueue) trim() error {
 		data = data[i+1:]
 		dropped++
 	}
-	if err = writeBytesAtomic(q.path(), data); err != nil {
+	if err = q.addDropped(dropped); err != nil {
 		return err
 	}
-	return q.addDropped(dropped)
+	return writeBytesAtomic(q.path(), data)
 }
 
 func (q *logQueue) addDropped(n int) error {
