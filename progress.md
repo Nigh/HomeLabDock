@@ -5,7 +5,7 @@
 - Host metrics now include cumulative Linux `/proc/diskstats` read/write bytes; SQLite bounded history preserves these counters, and host detail displays derived throughput only for valid adjacent samples. Parser, historical downsampling, and missing-optional-procfs tests cover this path. Aggregated counters may double-count I/O across stacked block devices; see `docs/metrics.md`.
 - CPU utilization now excludes Linux `/proc/stat` guest and guest_nice counters from totals because they are already included in user and nice. The two-sample collector test includes guest values and retains the expected 20% calculation.
 - `labctl status --json` and offline status snapshots retain the latest host disk I/O counters for agent inspection.
-- GitHub Actions run [46595602301](https://github.com/Nigh/HomeLabDock/actions/runs/46595602301) passed for disk I/O, optional-procfs fallback, CLI snapshot, and guest CPU tick handling: Go race tests, frontend checks/tests/build, Compose SSH/log/offline-replay/recovery acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.
+- GitHub Actions run [46597440544](https://github.com/Nigh/HomeLabDock/actions/runs/46597440544) passed for disk I/O, optional-procfs fallback, CLI snapshot, guest CPU tick handling, and Docker network-loss e2e: Go race tests, frontend checks/tests/build, Compose SSH/log/offline-replay/recovery acceptance, and linux/amd64 plus linux/arm64 Server and Client image builds.
 
 - Go Server, Client, and `labctl` binaries.
 - Svelte 5/Vite app embedded in the Go Server; xianii-theme tokens and license included.
