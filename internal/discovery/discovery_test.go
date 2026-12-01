@@ -329,6 +329,74 @@ func TestSystemdUserSnapshotKeepsPerUserIdentityAndMetrics(t *testing.T) {
 	}
 }
 
+func TestSystemdHostSnapshotPreservesSystemIdentityAndMetrics(t *testing.T) {
+	collector := NewSystemd(false, false)
+	at := time.Now().UTC().Truncate(time.Second)
+	restarts, cpu, memory := uint64(4), uint64(1_000_000_000), uint64(8192)
+	snapshot := systemdHostSnapshot{CollectedAt: at, Units: "ssh.service loaded active running OpenSSH server\n", UnitFiles: "ssh.service enabled enabled\n", Metrics: []systemdHostMetric{{Unit: "ssh.service", RestartCount: &restarts, CPUUsageNSec: &cpu, MemoryCurrent: &memory}}}
+	services, metrics, err := collector.normalizeHostSnapshot(snapshot)
+	if err != nil || len(services) != 1 || services[0].Name != "ssh.service" || services[0].RuntimeID != "ssh.service" || services[0].UnitFileState != "enabled" || services[0].RestartCount == nil || *services[0].RestartCount != restarts || len(metrics) != 1 || metrics[0].MemoryUsedBytes != memory || metrics[0].CPUPercent != nil {
+		t.Fatalf("first host systemd sample = services:%+v metrics:%+v err:%v", services, metrics, err)
+	}
+	cpu += 1_500_000_000
+	snapshot.CollectedAt = at.Add(time.Minute)
+	snapshot.Metrics[0].CPUUsageNSec = &cpu
+	services, metrics, err = collector.normalizeHostSnapshot(snapshot)
+	if err != nil || len(metrics) != 1 || metrics[0].CPUPercent == nil || *metrics[0].CPUPercent != 2.5 {
+		t.Fatalf("subsequent host systemd metric = %+v err:%v", metrics, err)
+	}
+	if err := (Snapshot{CollectedAt: snapshot.CollectedAt, Services: services, ServiceMetrics: metrics}).Validate(snapshot.CollectedAt); err != nil {
+		t.Fatalf("host systemd observations were rejected: %v", err)
+	}
+	snapshot.Metrics[0].Unit = "missing.service"
+	if _, _, err := collector.normalizeHostSnapshot(snapshot); err == nil {
+		t.Fatal("systemd host metric for an unknown unit was accepted")
+	}
+}
+
+func TestReadSystemdHostSnapshotRejectsStaleAndSymlinkFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "systemd.json")
+	write := func(at time.Time) {
+		t.Helper()
+		data, err := json.Marshal(systemdHostSnapshot{SchemaVersion: 1, CollectedAt: at, Units: "ssh.service loaded active running OpenSSH\n", UnitFiles: "ssh.service enabled enabled\n", Metrics: []systemdHostMetric{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	write(now.Add(-4 * time.Minute))
+	if _, err := readSystemdHostSnapshot(path, now); err == nil {
+		t.Fatal("stale systemd host snapshot accepted")
+	}
+	outside := path + ".outside"
+	write(now)
+	if err := os.Rename(path, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSystemdHostSnapshot(path, now); err == nil {
+		t.Fatal("symlinked systemd host snapshot accepted")
+	}
+}
+
+func TestLimitSystemdBatchHandlesExhaustedCombinedLimit(t *testing.T) {
+	service := Service{ID: "systemd-one"}
+	metric := ServiceMetric{ServiceID: service.ID}
+	services, metrics, truncated := limitSystemdBatch([]Service{service}, []ServiceMetric{metric}, -1)
+	if !truncated || len(services) != 0 || len(metrics) != 0 {
+		t.Fatalf("exhausted systemd limit = services:%v metrics:%v truncated:%v", services, metrics, truncated)
+	}
+	services, metrics, truncated = limitSystemdBatch([]Service{service}, []ServiceMetric{metric}, 1)
+	if truncated || len(services) != 1 || len(metrics) != 1 {
+		t.Fatalf("sufficient systemd limit = services:%v metrics:%v truncated:%v", services, metrics, truncated)
+	}
+}
+
 func TestSystemdUserSnapshotRejectsStaleAndSymlinkFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "systemd-users.json")
 	write := func(at time.Time) {

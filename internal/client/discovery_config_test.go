@@ -84,6 +84,27 @@ func TestNewUsesSystemdUserSnapshot(t *testing.T) {
 	}
 }
 
+func TestNewUsesSystemdHostSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := filepath.Join(dir, "systemd.json")
+	data := `{"schema_version":1,"collected_at":"` + time.Now().UTC().Format(time.RFC3339) + `","units":"ssh.service loaded active running OpenSSH server\n","unit_files":"ssh.service enabled enabled\n","metrics":[]}`
+	if err := os.WriteFile(snapshot, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{ServerURL: "https://ops.example.com", Name: "snapshot-host", SSH: "127.0.0.1:22", DataDir: filepath.Join(dir, "data"), Token: "enrollment-token", SystemdSnapshot: snapshot}, nil)
+	if err != nil {
+		t.Fatalf("New rejected systemd snapshot: %v", err)
+	}
+	collected, err := c.systemd.Collect(context.Background())
+	if err != nil || len(collected.Services) != 1 || collected.Services[0].Name != "ssh.service" {
+		t.Fatalf("systemd host snapshot collector = %+v err=%v", collected, err)
+	}
+	_, err = New(Config{ServerURL: "https://ops.example.com", Name: "relative-host", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "enrollment-token", SystemdSnapshot: "systemd.json"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("relative systemd snapshot path error = %v", err)
+	}
+}
+
 func TestNewAppliesBoundedStreamLimit(t *testing.T) {
 	for _, limit := range []int{0, 1, 64, 256} {
 		c, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", MaxStreams: limit}, nil)

@@ -25,7 +25,53 @@ Compose containers get a stable candidate identity from project, service, and re
 
 Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units` and unit-file enablement from `systemctl list-unit-files`. Candidates include unit name, active/substate, description, and unit-file state (`enabled`, `disabled`, `static`, `masked`, and other systemd states) with a stable ID derived from the unit name. Set `HOMELABDOCK_SYSTEMD_USER_DISCOVERY=true` to also query the Client process user's manager; user services are labelled `user/<unit>` to distinguish them from system units. This requires an available D-Bus session for the Client's effective user. To observe other accounts while keeping the Docker Client unprivileged, use the root-owned host snapshot helper below. For up to 32 sampled units per manager each minute, HomeLabDock reads systemd's `NRestarts` property; for running units it also reads `CPUUsageNSec` and `MemoryCurrent`. Larger sets rotate between samples. CPU is the change in cumulative cgroup CPU time since the prior observation, expressed as percent of one logical CPU. CPU history starts after the second sample, and memory/CPU values can be unavailable on systems without the corresponding cgroup accounting. HomeLabDock reads unit metadata only and never reads unit file contents or runs service actions. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.
 
-The Client must have `systemctl` installed and access to the host system bus. Use a native Client or a deliberately designed host-side read-only collector for system units. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. The direct user collector only queries the Client process user's manager. It performs at most eight concurrent, five-second-bounded property queries and reports a partial collector error if sampled units cannot be inspected. Optional host socket observations are described below.
+The Client must have `systemctl` installed and access to the host system bus for direct discovery. For Docker Clients, use the host-side read-only snapshot helper below. The default Docker Compose Client does not mount the host D-Bus socket; do not add that socket casually because it crosses a host control boundary. An inaccessible bus or missing `systemctl` is reported as a collector error rather than an empty successful inventory. The direct user collector only queries the Client process user's manager. It performs at most eight concurrent, five-second-bounded property queries and reports a partial collector error if sampled units cannot be inspected. Optional host socket observations are described below.
+
+### System services with a Docker Client
+
+The system snapshot helper performs only bounded, read-only queries against the host system manager and writes a sanitized snapshot. It requires `systemctl`, `timeout`, `jq`, and a root-owned timer; it never starts or changes a unit. The snapshot contains unit listing text and up to 32 rotating `NRestarts`, `CPUUsageNSec`, and `MemoryCurrent` samples. Failed queries preserve the last good file, which the Client treats as stale after three minutes.
+
+```sh
+install -o root -g root -m 0755 scripts/systemd-system-snapshot.sh /usr/local/sbin/homelabdock-systemd-system-snapshot
+install -d -o root -g root -m 0755 /run/homelabdock-systemd
+/usr/local/sbin/homelabdock-systemd-system-snapshot /run/homelabdock-systemd/systemd.json
+```
+
+Schedule the command once per minute with a root-owned service and timer:
+
+```ini
+# /etc/systemd/system/homelabdock-systemd-system-snapshot.service
+[Unit]
+Description=Write sanitized HomeLabDock systemd observations
+
+[Service]
+Type=oneshot
+User=root
+RuntimeDirectory=homelabdock-systemd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/homelabdock-systemd
+TimeoutStartSec=60s
+ExecStart=/usr/local/sbin/homelabdock-systemd-system-snapshot /run/homelabdock-systemd/systemd.json
+```
+
+```ini
+# /etc/systemd/system/homelabdock-systemd-system-snapshot.timer
+[Unit]
+Description=Refresh HomeLabDock systemd observations
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+```
+
+Run `systemctl enable --now homelabdock-systemd-system-snapshot.timer`, mount `/run/homelabdock-systemd:/run/homelabdock-systemd:ro` into the Client, and set `HOMELABDOCK_SYSTEMD_SNAPSHOT=/run/homelabdock-systemd/systemd.json`. Do not also enable direct `HOMELABDOCK_SYSTEMD_DISCOVERY` for the same host.
 
 ### Other users with a Docker Client
 

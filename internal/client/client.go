@@ -42,7 +42,7 @@ type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
 	SystemdDiscovery                                                             bool
 	SystemdUserDiscovery                                                         bool
-	SystemdUserSnapshot                                                          string
+	SystemdSnapshot, SystemdUserSnapshot                                         string
 	JournalLogs                                                                  bool
 	NetworkDiscovery                                                             bool
 	PM2Homes                                                                     []string
@@ -115,6 +115,9 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.SystemdUserSnapshot != "" && (!filepath.IsAbs(cfg.SystemdUserSnapshot) || len(cfg.SystemdUserSnapshot) > 4096) {
 		return nil, errors.New("systemd user snapshot path must be an absolute path no longer than 4096 bytes")
 	}
+	if cfg.SystemdSnapshot != "" && (!filepath.IsAbs(cfg.SystemdSnapshot) || len(cfg.SystemdSnapshot) > 4096) {
+		return nil, errors.New("systemd snapshot path must be an absolute path no longer than 4096 bytes")
+	}
 	saved, err := loadIdentity(cfg.DataDir, cfg.Name)
 	if err != nil {
 		return nil, err
@@ -175,7 +178,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.PM2Snapshot != "" {
 		pm2 = discovery.NewPM2Snapshot(cfg.PM2Snapshot)
 	}
-	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), serviceMetrics: newServiceMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemdWithUserSnapshot(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery, cfg.SystemdUserSnapshot), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), serviceMetrics: newServiceMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemdWithSnapshots(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery, cfg.SystemdSnapshot, cfg.SystemdUserSnapshot), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) authToken() string {
@@ -554,7 +557,7 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 	c.discoveryMu.Lock()
 	defer c.discoveryMu.Unlock()
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && c.cfg.SystemdUserSnapshot == "" && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && c.cfg.SystemdSnapshot == "" && c.cfg.SystemdUserSnapshot == "" && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
 		return errors.Join(c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}), c.flushServiceMetricQueue(ctx))
 	}
 	collectedAt := time.Now().UTC()
@@ -567,7 +570,7 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 		snapshot, err := c.pm2.Collect(ctx)
 		results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
 	}
-	if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery || c.cfg.SystemdUserSnapshot != "" {
+	if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery || c.cfg.SystemdSnapshot != "" || c.cfg.SystemdUserSnapshot != "" {
 		snapshot, err := c.systemd.Collect(ctx)
 		results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
 	}

@@ -8,6 +8,7 @@ test:
 	sh tests/scripts/backup_restore.sh
 	sh tests/scripts/pm2_snapshot.sh
 	sh tests/scripts/systemd_user_snapshot.sh
+	sh tests/scripts/systemd_system_snapshot.sh
 	cd web && npm run test
 	cd web && npm run check
 
