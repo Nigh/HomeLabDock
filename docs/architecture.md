@@ -39,6 +39,8 @@ The Server never terminates SSH encryption. Normal OpenSSH host key verification
 
 `nodes` stores stable IDs, names, persistent token hashes, and last connection time. `enrollment_tokens` stores token hashes, scoped names, expiry, and consumption time. `metrics` stores host minute buckets; `service_metrics` stores Docker CPU and memory minute buckets under the same retention policy. `docker_discoveries` stores the latest service discovery snapshot, current Docker resource samples, and collector status per host. `discovery_service_current` holds per-service comparison baselines; `discovery_service_history` stores first sightings and state/configuration changes, pruned using metric retention. `service_health` stores the latest configured probe result by node and service. `log_records` stores dedupe IDs and segment offsets. Schema versions live in `schema_migrations`.
 
-## Planned boundaries
+## State ownership and recovery
 
-Declared YAML inventory and Git workspace remain canonical for intent. Atomic machine-readable runtime status files are ignored by Git; compact daily snapshots are committed with declared state. Metrics and logs remain separate. Observations never rewrite declared state.
+Declared YAML inventory and the Git workspace are canonical for intended state. SQLite indexes declared files and stores observed runtime data; it is not a second source of truth. Atomic machine-readable runtime status files under `runtime/status/` are ignored by Git, while compact daily snapshots are committed with the workspace. Metrics and logs remain separate from declared configuration. Observations never rewrite declared state.
+
+The Git workspace can restore inventory, deployment files, operational knowledge, encrypted secrets, and the latest compact state snapshot on a fresh Server. It does not contain SQLite credentials, metric history, or historical log segments; those require the independent Server data backup described in [recovery](recovery.md). Recovery endpoint activation is manual so an old and replacement Server cannot silently become competing controllers.
