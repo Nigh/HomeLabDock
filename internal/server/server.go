@@ -77,6 +77,7 @@ type Server struct {
 	log                    *slog.Logger
 	mu                     sync.RWMutex
 	sessions               map[string]time.Time
+	loginAttempts          map[string]loginAttemptWindow
 }
 
 func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Server, error) {
@@ -760,6 +761,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin rejected", http.StatusForbidden)
 		return
 	}
+	peer := loginPeer(r.RemoteAddr)
+	if retryAfter, firstLimit := s.admitLogin(peer, time.Now()); retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int((retryAfter+time.Second-1)/time.Second))))
+		if firstLimit {
+			s.recordAuditAs("anonymous", "auth.login.rate_limited", "admin", "rejected")
+		}
+		http.Error(w, "login rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var input struct {
 		Token string `json:"token"`
@@ -784,6 +794,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := hex.EncodeToString(id)
 	s.sessions[sid] = time.Now().Add(24 * time.Hour)
+	delete(s.loginAttempts, peer)
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "homelabdock_session", Value: sid, Path: "/", HttpOnly: true, Secure: s.secureCookie, SameSite: http.SameSiteStrictMode, MaxAge: 86400})
 	s.recordAudit("auth.login", "admin", "success")

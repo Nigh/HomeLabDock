@@ -23,6 +23,8 @@ The administrator token is a bearer credential. Protect it like a root-equivalen
 - Clients initiate TLS-validated HTTPS/WSS connections. The Client does not disable certificate checks.
 - The Server authenticates each Client before upgrading the WebSocket; a Client identity is bound to the stable database node ID and configured name.
 - The management API requires the administrator token or an active session cookie.
+- The login endpoint allows ten attempts per minute per direct TCP peer, retains at most 1,024 peer windows, and returns `429` with `Retry-After` when limited. It does not trust forwarded-IP headers. Behind Cloudflare Tunnel or another shared reverse proxy, requests share the connector's limit; configure edge rate limiting when per-visitor limits are needed.
+- This is login throttling, not a general API request-rate limit. Authenticated endpoints still enforce their own request, query, and concurrency bounds where applicable.
 - Cookie mutations check same-origin requests; browser sessions use `HttpOnly` and `SameSite=Strict`.
 - WebSocket terminal/dial routes require operator auth and validate any supplied Origin header.
 - A Client forwards only to its configured SSH endpoint and port. No arbitrary host/port proxy is exposed.
@@ -43,4 +45,4 @@ A fully compromised Server process can access its administrator token in its env
 - Use HTTPS via Cloudflare Tunnel or another trusted TLS reverse proxy in production.
 - Keep `/data`, `.env`, and Client data volumes private and backed up.
 - Restrict host port 22 to the intended local routes and maintain OpenSSH key and `known_hosts` hygiene.
-- The current release does not have rate limiting, account password management, multiple administrator roles, or an in-app SOPS editor. Do not expose it as an unauthenticated public service.
+- The current release does not have account password management, multiple administrator roles, or an in-app SOPS editor. Do not expose it as an unauthenticated public service.
