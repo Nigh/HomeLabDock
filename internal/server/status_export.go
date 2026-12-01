@@ -143,6 +143,13 @@ func (s *Server) publishStatus(forceSnapshot bool) error {
 			return statErr
 		}
 	}
+	if s.gitSync.HasRemote() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if !s.gitSync.HasLocalCommit(ctx) {
+			return nil
+		}
+	}
 	data, err := json.MarshalIndent(compactDailyStatus(bundle), "", "  ")
 	if err != nil {
 		return err

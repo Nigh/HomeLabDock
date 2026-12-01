@@ -44,8 +44,14 @@ func TestSyncPushesAndFastForwardsWithoutDroppingChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if manager.HasLocalCommit(context.Background()) {
+		t.Fatal("fresh workspace unexpectedly has a local commit")
+	}
 	if err = manager.Sync(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if !manager.HasLocalCommit(context.Background()) {
+		t.Fatal("synchronized workspace has no local commit")
 	}
 	if got := gitAt(t, bare, "log", "--format=%s", "-1"); got != "Update infrastructure workspace" {
 		t.Fatalf("remote commit = %q", got)
@@ -64,7 +70,7 @@ func TestSyncPushesAndFastForwardsWithoutDroppingChanges(t *testing.T) {
 		t.Fatalf("remote change not restored locally: %q %v", body, err)
 	}
 	status, err := manager.Status(context.Background())
-	if err != nil || status.LocalRevision != status.RemoteRevision || status.Conflict {
+	if err != nil || status.LocalRevision != status.RemoteRevision || status.Pending || status.Conflict {
 		t.Fatalf("status after fast-forward: %+v %v", status, err)
 	}
 }

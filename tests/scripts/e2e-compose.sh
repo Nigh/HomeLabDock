@@ -10,6 +10,7 @@ docker compose version >/dev/null
 tmp=$(mktemp -d)
 project="homelabdock-e2e-$$"
 port=0
+git_restore_container="homelabdock-e2e-git-restore-$$"
 mkdir -p "$tmp/data"
 printf 'seeded before Client startup\n' >"$tmp/cn.log"
 printf 'seeded before Client startup\n' >"$tmp/us.log"
@@ -25,6 +26,7 @@ refresh_server_url() {
 }
 cleanup() {
 	status=$?
+	docker rm --force "$git_restore_container" >/dev/null 2>&1 || true
 	compose stop server >/dev/null 2>&1 || true
 	docker run --rm --user 0:0 --network none -v "$tmp:/tmpdata" --entrypoint chown homelabdock/server:e2e -R "$(id -u):$(id -g)" /tmpdata >/dev/null 2>&1 || true
 	compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -344,4 +346,48 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, admin SSH queried live status and historical logs, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during Server and Client network outages, offline logs were buffered and replayed after reconnection, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
+workspace_ssh labctl sync run >/dev/null
+git_synced=0
+for _ in $(seq 1 90); do
+	if workspace_ssh labctl sync status --json 2>/dev/null | jq -e '.local_revision != "" and .local_revision == .remote_revision and .pending_changes == false and .conflict == false and .syncing == false and (.error // "") == ""' >/dev/null; then
+		git_synced=1
+		break
+	fi
+	sleep 1
+done
+[ "$git_synced" -eq 1 ] || {
+	echo "declared workspace did not synchronize to the independent Git remote" >&2
+	workspace_ssh labctl sync status --json >&2 || true
+	compose logs --no-color server >&2 || true
+	exit 1
+}
+
+git_restore_data="$tmp/git-only-restore-data"
+mkdir "$git_restore_data"
+docker run --rm --user 0:0 --network none -v "$git_restore_data:/data" --entrypoint chown homelabdock/server:e2e -R 10001:10001 /data
+restore_admin_token=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
+docker run --detach --name "$git_restore_container" --network "$client_network" \
+	--mount "type=bind,src=$git_restore_data,dst=/data" \
+	--mount "type=volume,src=${project}_e2e-git-remote,dst=/git,readonly" \
+	-e HOMELABDOCK_ADDR=:8080 -e HOMELABDOCK_DATA_DIR=/data \
+	-e HOMELABDOCK_ADMIN_TOKEN="$restore_admin_token" -e HOMELABDOCK_COOKIE_SECURE=false \
+	-e HOMELABDOCK_GIT_REMOTE=file:///git/e2e-git-remote.git -e HOMELABDOCK_GIT_BRANCH=main \
+	homelabdock/server:e2e >/dev/null
+restored_from_git=0
+for _ in $(seq 1 90); do
+	if docker exec "$git_restore_container" labctl inventory --path /data/workspace --json 2>/dev/null |
+		jq -e '([.hosts[].id] | sort == ["e2e-cn", "e2e-us"]) and ([.services[].id] == ["sample-web"])' >/dev/null; then
+		restored_from_git=1
+		break
+	fi
+	sleep 1
+done
+[ "$restored_from_git" -eq 1 ] || {
+	echo "fresh Server did not restore declared inventory from the independent Git remote" >&2
+	docker logs "$git_restore_container" >&2 || true
+	exit 1
+}
+docker rm --force "$git_restore_container" >/dev/null
+git_restore_container=""
+
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, admin SSH queried live status and historical logs, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during Server and Client network outages, offline logs were buffered and replayed after reconnection, Client disconnection and recovery were visible, full Server backup/restore recovered the workspace and Client connections, and an empty fresh Server restored declared inventory from an independent Git remote."

@@ -114,6 +114,11 @@ func ValidateTarget(remote, branch string) error {
 
 func (s *Sync) HasRemote() bool { return s.cfg.Remote != "" }
 
+func (s *Sync) HasLocalCommit(ctx context.Context) bool {
+	_, err := s.git(ctx, "rev-parse", "--verify", "HEAD")
+	return err == nil
+}
+
 func (s *Sync) Status(ctx context.Context) (Status, error) {
 	status := Status{Remote: s.cfg.Remote, Branch: s.cfg.Branch}
 	if output, err := s.git(ctx, "rev-parse", "--short", "HEAD"); err == nil {
@@ -129,7 +134,7 @@ func (s *Sync) Status(ctx context.Context) (Status, error) {
 		if status.LocalRevision != "" && status.RemoteRevision != "" {
 			ahead, err := s.isAncestor(ctx, "refs/remotes/origin/"+s.cfg.Branch, "HEAD")
 			behind, behindErr := s.isAncestor(ctx, "HEAD", "refs/remotes/origin/"+s.cfg.Branch)
-			status.Pending = status.Pending || err == nil && ahead || behindErr == nil && behind
+			status.Pending = status.Pending || err == nil && behindErr == nil && ahead != behind
 			status.Conflict = err == nil && behindErr == nil && !ahead && !behind
 		}
 	}

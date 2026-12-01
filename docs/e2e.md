@@ -77,7 +77,7 @@ docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory
 ssh -i ./e2e-admin -p 2222 -o HostKeyAlias=homelabdock-workspace -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts homelabdock@127.0.0.1 pwd
 ```
 
-The command should print `/data/workspace`. Edit an inventory file and trigger Git sync. The bare remote lives at `/data/e2e-git-remote.git` on the shared test volume; it is not a GitHub backup.
+The command should print `/data/workspace`. Edit an inventory file and trigger Git sync. The bare remote lives on a separate Docker volume from Server data, so the acceptance can verify a fresh Server restoring declared inventory from Git alone. It is a local test remote, not a GitHub backup. The automated test also exercises full Server backup/restore; both paths are distinct.
 
 ## Reset
 
