@@ -77,6 +77,85 @@ func TestFRPCollectsYAMLProxyAndServerPorts(t *testing.T) {
 	}
 }
 
+func TestFRPCollectsLegacyINIWithoutSecrets(t *testing.T) {
+	dir := t.TempDir()
+	clientPath := filepath.Join(dir, "frpc.ini")
+	serverPath := filepath.Join(dir, "frps.ini")
+	client := `[common]
+server_addr = relay.example.net
+server_port = 7001
+user = ops
+token = do-not-leak
+
+[ssh]
+local_ip = 127.0.0.1
+local_port = 22
+remote_port = 6022
+
+[web]
+type = http
+local_port = 8080
+custom_domains = app.example.net, status.example.net
+`
+	server := `[common]
+bind_addr = 0.0.0.0
+bind_port = 7001
+vhost_http_port = 80
+vhost_https_port = 443
+dashboard_pwd = do-not-leak
+`
+	if err := os.WriteFile(clientPath, []byte(client), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverPath, []byte(server), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := NewFRP([]string{clientPath, serverPath}).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Services) != 3 {
+		t.Fatalf("got %d candidates, want 2 proxies and server", len(snapshot.Services))
+	}
+	byName := make(map[string]Service, len(snapshot.Services))
+	for _, service := range snapshot.Services {
+		byName[service.Name] = service
+	}
+	ssh := byName["ops.ssh"]
+	if ssh.FRP == nil || ssh.FRP.ProxyType != "tcp" || ssh.FRP.ServerAddress != "relay.example.net" || ssh.FRP.ServerPort != 7001 || ssh.FRP.LocalPort != 22 || ssh.FRP.RemotePort != 6022 {
+		t.Fatalf("unexpected defaulted SSH proxy: %#v", ssh)
+	}
+	web := byName["ops.web"]
+	if web.FRP == nil || web.FRP.ProxyType != "http" || len(web.FRP.Domains) != 2 || web.FRP.Domains[0] != "app.example.net" || web.FRP.Domains[1] != "status.example.net" {
+		t.Fatalf("unexpected HTTP proxy: %#v", web)
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "do-not-leak") || strings.Contains(string(encoded), "dashboard_pwd") {
+		t.Fatalf("FRP credential leaked into candidate: %s", encoded)
+	}
+}
+
+func TestFRPRejectsMalformedLegacyINIAndUnsupportedFormat(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "frpc.ini")
+	if err := os.WriteFile(bad, []byte("[common]\nserver_port = not-a-port\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFRP([]string{bad}).Collect(context.Background()); err == nil {
+		t.Fatal("malformed INI port was accepted")
+	}
+	unsupported := filepath.Join(dir, "frpc.conf")
+	if err := os.WriteFile(unsupported, []byte("[common]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFRP([]string{unsupported}).Collect(context.Background()); err == nil {
+		t.Fatal("unsupported config format was accepted")
+	}
+}
+
 func TestFRPRejectsSymlinkAndUnsupportedFormat(t *testing.T) {
 	dir := t.TempDir()
 	actual := filepath.Join(dir, "real.toml")
@@ -89,13 +168,6 @@ func TestFRPRejectsSymlinkAndUnsupportedFormat(t *testing.T) {
 	}
 	if _, err := NewFRP([]string{link}).Collect(context.Background()); err == nil {
 		t.Fatal("symlinked configuration was accepted")
-	}
-	ini := filepath.Join(dir, "frpc.ini")
-	if err := os.WriteFile(ini, []byte("[common]\nserver_addr = relay.example.net\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewFRP([]string{ini}).Collect(context.Background()); err == nil {
-		t.Fatal("unsupported legacy INI configuration was accepted")
 	}
 }
 

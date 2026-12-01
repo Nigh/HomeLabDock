@@ -14,6 +14,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
+	ini "gopkg.in/ini.v1"
 )
 
 const maxFRPConfigSize = 1 << 20
@@ -37,21 +38,23 @@ func NewFRP(configPaths []string) *FRP {
 }
 
 type frpFile struct {
-	ServerAddress  string `toml:"serverAddr" json:"serverAddr" yaml:"serverAddr"`
-	ServerPort     int    `toml:"serverPort" json:"serverPort" yaml:"serverPort"`
-	BindAddress    string `toml:"bindAddr" json:"bindAddr" yaml:"bindAddr"`
-	BindPort       int    `toml:"bindPort" json:"bindPort" yaml:"bindPort"`
-	VhostHTTPPort  int    `toml:"vhostHTTPPort" json:"vhostHTTPPort" yaml:"vhostHTTPPort"`
-	VhostHTTPSPort int    `toml:"vhostHTTPSPort" json:"vhostHTTPSPort" yaml:"vhostHTTPSPort"`
-	Proxies        []struct {
-		Name          string   `toml:"name" json:"name" yaml:"name"`
-		Type          string   `toml:"type" json:"type" yaml:"type"`
-		LocalAddress  string   `toml:"localIP" json:"localIP" yaml:"localIP"`
-		LocalPort     int      `toml:"localPort" json:"localPort" yaml:"localPort"`
-		RemotePort    int      `toml:"remotePort" json:"remotePort" yaml:"remotePort"`
-		CustomDomains []string `toml:"customDomains" json:"customDomains" yaml:"customDomains"`
-		Subdomain     string   `toml:"subdomain" json:"subdomain" yaml:"subdomain"`
-	} `toml:"proxies" json:"proxies" yaml:"proxies"`
+	ServerAddress  string         `toml:"serverAddr" json:"serverAddr" yaml:"serverAddr"`
+	ServerPort     int            `toml:"serverPort" json:"serverPort" yaml:"serverPort"`
+	BindAddress    string         `toml:"bindAddr" json:"bindAddr" yaml:"bindAddr"`
+	BindPort       int            `toml:"bindPort" json:"bindPort" yaml:"bindPort"`
+	VhostHTTPPort  int            `toml:"vhostHTTPPort" json:"vhostHTTPPort" yaml:"vhostHTTPPort"`
+	VhostHTTPSPort int            `toml:"vhostHTTPSPort" json:"vhostHTTPSPort" yaml:"vhostHTTPSPort"`
+	Proxies        []frpProxyFile `toml:"proxies" json:"proxies" yaml:"proxies"`
+}
+
+type frpProxyFile struct {
+	Name          string   `toml:"name" json:"name" yaml:"name"`
+	Type          string   `toml:"type" json:"type" yaml:"type"`
+	LocalAddress  string   `toml:"localIP" json:"localIP" yaml:"localIP"`
+	LocalPort     int      `toml:"localPort" json:"localPort" yaml:"localPort"`
+	RemotePort    int      `toml:"remotePort" json:"remotePort" yaml:"remotePort"`
+	CustomDomains []string `toml:"customDomains" json:"customDomains" yaml:"customDomains"`
+	Subdomain     string   `toml:"subdomain" json:"subdomain" yaml:"subdomain"`
 }
 
 func (f *FRP) Collect(ctx context.Context) (Snapshot, error) {
@@ -101,6 +104,8 @@ func (f *FRP) Collect(ctx context.Context) (Snapshot, error) {
 		}
 		var config frpFile
 		switch strings.ToLower(filepath.Ext(absPath)) {
+		case ".ini":
+			config, err = parseFRPINI(data)
 		case ".toml":
 			err = toml.Unmarshal(data, &config)
 		case ".yaml", ".yml":
@@ -108,7 +113,7 @@ func (f *FRP) Collect(ctx context.Context) (Snapshot, error) {
 		case ".json":
 			err = json.Unmarshal(data, &config)
 		default:
-			return Snapshot{}, fmt.Errorf("unsupported FRP config format %q (use TOML, YAML, or JSON)", filepath.Ext(absPath))
+			return Snapshot{}, fmt.Errorf("unsupported FRP config format %q (use INI, TOML, YAML, or JSON)", filepath.Ext(absPath))
 		}
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("parse FRP config %q: %w", filepath.Base(absPath), err)
@@ -134,6 +139,59 @@ func (f *FRP) Collect(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func parseFRPINI(data []byte) (frpFile, error) {
+	parsed, err := ini.LoadSources(ini.LoadOptions{Insensitive: true}, data)
+	if err != nil {
+		return frpFile{}, err
+	}
+	common := parsed.Section("common")
+	config := frpFile{
+		ServerAddress: common.Key("server_addr").String(),
+		BindAddress:   common.Key("bind_addr").String(),
+	}
+	for key, destination := range map[string]*int{
+		"server_port":      &config.ServerPort,
+		"bind_port":        &config.BindPort,
+		"vhost_http_port":  &config.VhostHTTPPort,
+		"vhost_https_port": &config.VhostHTTPSPort,
+	} {
+		if common.HasKey(key) {
+			*destination, err = common.Key(key).Int()
+			if err != nil {
+				return frpFile{}, fmt.Errorf("common.%s: %w", key, err)
+			}
+		}
+	}
+	user := strings.TrimSpace(common.Key("user").String())
+	for _, section := range parsed.Sections() {
+		name := section.Name()
+		if strings.EqualFold(name, ini.DefaultSection) || strings.EqualFold(name, "common") {
+			continue
+		}
+		proxy := frpProxyFile{Name: name, Type: section.Key("type").String(), LocalAddress: section.Key("local_ip").String(), Subdomain: section.Key("subdomain").String()}
+		if proxy.Type == "" {
+			proxy.Type = "tcp"
+		}
+		for key, destination := range map[string]*int{"local_port": &proxy.LocalPort, "remote_port": &proxy.RemotePort} {
+			if section.HasKey(key) {
+				*destination, err = section.Key(key).Int()
+				if err != nil {
+					return frpFile{}, fmt.Errorf("%s.%s: %w", name, key, err)
+				}
+			}
+		}
+		proxy.CustomDomains = strings.FieldsFunc(section.Key("custom_domains").String(), func(r rune) bool { return r == ',' })
+		for i := range proxy.CustomDomains {
+			proxy.CustomDomains[i] = strings.TrimSpace(proxy.CustomDomains[i])
+		}
+		if user != "" {
+			proxy.Name = user + "." + name
+		}
+		config.Proxies = append(config.Proxies, proxy)
+	}
+	return config, nil
 }
 
 func normalizeFRP(config frpFile, path string, at time.Time) ([]Service, error) {

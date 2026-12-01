@@ -45,7 +45,7 @@ Set `HOMELABDOCK_PROCESS_NAMES=nginx,my-worker` to observe exact Linux `/proc/<p
 
 ## Optional FRP configuration candidates
 
-Set `HOMELABDOCK_FRP_CONFIGS` to a comma-separated list of explicitly mounted FRP TOML, YAML, or JSON files. Mount only the files needed for discovery read-only; for example:
+Set `HOMELABDOCK_FRP_CONFIGS` to a comma-separated list of explicitly mounted FRP INI, TOML, YAML, or JSON files. Mount only the files needed for discovery read-only; for example:
 
 ```yaml
 environment:
@@ -55,9 +55,9 @@ volumes:
   - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro
 ```
 
-The collector accepts at most 16 regular files of at most 1 MiB each. It reads common client `serverAddr`, `serverPort`, and `proxies` fields and server bind/vhost ports (including frps's default control port 7000). It records proxy type, local endpoint, configured remote port, and configured domains as separate `configured` candidates. Authentication fields and unrelated config values are not copied into discovery snapshots. A candidate describes configuration only; it does not verify that `frpc` or `frps` is running, that a tunnel is active, or that a forwarded endpoint is reachable.
+The collector accepts at most 16 regular files of at most 1 MiB each. It reads common client `serverAddr`, `serverPort`, and `proxies` fields and server bind/vhost ports (including frps's default control port 7000). Legacy INI files support the common server fields and proxy sections, including `user` name prefixes. INI is deprecated by upstream FRP; use TOML, YAML, or JSON for new configurations. The collector does not expand INI includes or TOML `includes` globs. It records proxy type, local endpoint, configured remote port, and configured domains as separate `configured` candidates. Authentication fields and unrelated config values are not copied into discovery snapshots. A candidate describes configuration only; it does not verify that `frpc` or `frps` is running, that a tunnel is active, or that a forwarded endpoint is reachable.
 
-This initial collector does not expand `includes` globs, parse legacy INI, inspect FRP process state, or infer cross-host topology edges. Declare client-to-server and forwarding relationships in `connections.yaml` until the operator can verify and record them. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).
+The collector does not inspect FRP process state or infer cross-host topology edges. Declare client-to-server and forwarding relationships in `connections.yaml` until the operator can verify and record them. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).
 
 ## Optional network socket observations
 
