@@ -30,6 +30,7 @@ type Host struct {
 	SSHUser      string   `json:"ssh_user,omitempty" yaml:"ssh_user,omitempty"`
 	AccessRoutes []string `json:"access_routes,omitempty" yaml:"access_routes,omitempty"`
 	Notes        string   `json:"notes,omitempty" yaml:"notes,omitempty"`
+	Maintenance  bool     `json:"maintenance,omitempty" yaml:"maintenance,omitempty"`
 }
 
 type Service struct {
@@ -47,6 +48,7 @@ type Service struct {
 	Ports       []int        `json:"ports,omitempty" yaml:"ports,omitempty"`
 	Tags        []string     `json:"tags,omitempty" yaml:"tags,omitempty"`
 	Criticality string       `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+	Maintenance bool         `json:"maintenance,omitempty" yaml:"maintenance,omitempty"`
 	DependsOn   []string     `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
 	HealthCheck *HealthCheck `json:"health_check,omitempty" yaml:"health_check,omitempty"`
 }
@@ -99,6 +101,7 @@ type Connection struct {
 	HealthCheck             *HealthCheck `json:"health_check,omitempty" yaml:"health_check,omitempty"`
 	Description             string       `json:"description,omitempty" yaml:"description,omitempty"`
 	Criticality             string       `json:"criticality,omitempty" yaml:"criticality,omitempty"`
+	Maintenance             bool         `json:"maintenance,omitempty" yaml:"maintenance,omitempty"`
 }
 
 func (c Connection) HealthProbeHostIDs(inv Inventory) []string {

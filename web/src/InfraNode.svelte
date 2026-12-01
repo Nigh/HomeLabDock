@@ -18,7 +18,7 @@
   <Handle type="target" position={Position.Left} />
   <span class="node-mark" aria-hidden="true">{data.kind === 'host' ? '▤' : data.kind === 'server' ? '⌂' : data.kind === 'external' ? '↗' : data.kind === 'candidate' ? '◇' : '◈'}</span>
   <span class="node-copy"><strong>{data.name}</strong>{#if data.subtitle}<small>{data.subtitle}</small>{/if}</span>
-  {#if data.status}<span class="node-state" class:state-healthy={data.status === 'healthy' || data.status === 'online' || data.status === 'running'} class:state-down={data.status === 'down' || data.status === 'offline' || data.status === 'unhealthy'} class:state-degraded={data.status === 'degraded'}>{data.status}</span>{/if}
+  {#if data.status}<span class="node-state" class:state-healthy={data.status === 'healthy' || data.status === 'online' || data.status === 'running'} class:state-down={data.status === 'down' || data.status === 'offline' || data.status === 'unhealthy'} class:state-degraded={data.status === 'degraded'} class:state-maintenance={data.status === 'maintenance'}>{data.status}</span>{/if}
   {#if data.kind === 'host'}<button class="group-toggle nodrag nopan" type="button" aria-expanded={!data.collapsed} aria-label={`${data.collapsed ? 'Expand' : 'Collapse'} ${data.name} services`} onclick={(event) => { event.stopPropagation(); data.toggle?.(); }}>{data.collapsed ? '+' : '−'} <span>{data.count ?? 0}</span></button>{/if}
   <Handle type="source" position={Position.Right} />
 </div>
@@ -37,6 +37,7 @@
   .node-state.state-healthy { color: var(--color-success); }
   .node-state.state-down { color: var(--color-error); }
   .node-state.state-degraded { color: var(--color-warning); }
+  .node-state.state-maintenance { color: var(--color-warning); }
   .server-node .node-state { color: inherit; }
   .group-toggle { flex: none; display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--surface); cursor: pointer; font: 10px var(--font-mono); }
   .group-toggle span { color: var(--muted); font-size: 8px; }

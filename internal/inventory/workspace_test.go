@@ -16,15 +16,15 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(root, "AGENTS.md")); err != nil {
 		t.Fatal("workspace did not generate operator guidance:", err)
 	}
-	hosts := "schema_version: 1\nhosts:\n  - id: nas-home\n    name: home-nas\n    addresses: [192.0.2.10, 2001:db8::10]\n    ssh_user: ops\n"
+	hosts := "schema_version: 1\nhosts:\n  - id: nas-home\n    name: home-nas\n    addresses: [192.0.2.10, 2001:db8::10]\n    ssh_user: ops\n    maintenance: true\n"
 	if err = w.Update("hosts.yaml", []byte(hosts)); err != nil {
 		t.Fatal(err)
 	}
-	services := "schema_version: 1\nservices:\n  - id: web-app\n    name: Web app\n    host_id: nas-home\n    type: web\n    ports: [8080]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n      timeout_seconds: 4\n  - id: public-dns\n    name: Public DNS\n    external: true\n    type: dns\n"
+	services := "schema_version: 1\nservices:\n  - id: web-app\n    name: Web app\n    host_id: nas-home\n    type: web\n    maintenance: true\n    ports: [8080]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n      timeout_seconds: 4\n  - id: public-dns\n    name: Public DNS\n    external: true\n    type: dns\n"
 	if err = w.Update("services.yaml", []byte(services)); err != nil {
 		t.Fatal(err)
 	}
-	connections := "schema_version: 1\nconnections:\n  - id: web-to-dns\n    source: web-app\n    destination: public-dns\n    direction: outbound\n    type: service_dependency\n    protocol: udp\n    destination_port: 53\n    logical_dependency: true\n    underlying_transport: wireguard\n    intermediary_connections: [dns-relay]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n  - id: dns-relay\n    source: public-dns\n    destination: nas-home\n    type: reverse_proxy\n"
+	connections := "schema_version: 1\nconnections:\n  - id: web-to-dns\n    source: web-app\n    destination: public-dns\n    direction: outbound\n    type: service_dependency\n    protocol: udp\n    destination_port: 53\n    logical_dependency: true\n    maintenance: true\n    underlying_transport: wireguard\n    intermediary_connections: [dns-relay]\n    health_check:\n      type: https\n      target: https://photos.example.net/health\n  - id: dns-relay\n    source: public-dns\n    destination: nas-home\n    type: reverse_proxy\n"
 	if err = w.Update("connections.yaml", []byte(connections)); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +33,9 @@ func TestWorkspaceParsesAndAtomicallyValidatesInventory(t *testing.T) {
 		t.Fatalf("unexpected parsed inventory: %+v err=%v", view.Inventory, err)
 	}
 	connection := view.Inventory.Connections[0]
+	if !view.Inventory.Hosts[0].Maintenance || !view.Inventory.Services[0].Maintenance || !connection.Maintenance {
+		t.Fatalf("maintenance declarations were not parsed: host=%t service=%t connection=%t", view.Inventory.Hosts[0].Maintenance, view.Inventory.Services[0].Maintenance, connection.Maintenance)
+	}
 	if !connection.LogicalDependency || connection.UnderlyingTransport != "wireguard" || len(connection.IntermediaryConnections) != 1 || connection.IntermediaryConnections[0] != "dns-relay" || len(connection.HealthProbeHostIDs(view.Inventory)) != 1 || connection.HealthProbeHostIDs(view.Inventory)[0] != "nas-home" {
 		t.Fatalf("connection metadata or source-host probe resolution = %+v", connection)
 	}

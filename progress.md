@@ -2,6 +2,7 @@
 
 ## Implemented and locally verified
 
+- Inventory supports an explicit `maintenance: true` declaration for hosts, services, and connections. Topology badges show maintenance while detail panels preserve and show observed connectivity and probe health independently; parser and frontend state tests cover the distinction.
 - Host metrics now flush through the same configurable 1–128 record upload batches as service metrics and logs. New node-authenticated batch ingestion commits atomically, replays historical samples within retention, and acknowledges/discards expired points so they cannot pin the offline queue; tests cover configured batching, authentication, atomic rejection, and expiry.
 - Browser SSH terminal now enables xterm.js screen-reader support, labels the terminal region for its selected host, and announces connection state changes through a polite live region. Topology keyboard help uses infrastructure language and cannot imply Delete removes inventory; graph controls and overview map have explicit labels. Frontend checks/build verify library options; assistive-technology behavior still needs manual review.
 - Client HTTP uploads have a configurable bounded record batch (`HOMELABDOCK_UPLOAD_BATCH_SIZE`, 1–128) applied to host metrics, service metrics, and logs; each ingestion path validates its protocol bound and tests exercise actual batching.

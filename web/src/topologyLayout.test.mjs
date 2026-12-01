@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionHealthProbeNames, dependencyLayers, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+
+test('declared maintenance is displayed without changing observed health', () => {
+  assert.equal(displayState(true, 'down'), 'maintenance');
+  assert.equal(displayState(false, 'down'), 'down');
+  assert.equal(displayState(false, ''), '');
+});
 
 test('node connectivity separates online, stale, and unknown observations', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');
