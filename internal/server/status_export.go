@@ -19,6 +19,7 @@ import (
 type hostStatus struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name"`
+	Declared  *inventory.Host   `json:"declared,omitempty"`
 	Connected bool              `json:"connected"`
 	LastSeen  time.Time         `json:"last_seen"`
 	Metrics   *metrics.Snapshot `json:"metrics,omitempty"`
@@ -194,7 +195,32 @@ func (s *Server) statusSnapshot() (statusBundle, error) {
 		return statusBundle{}, err
 	}
 	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, HealthChecks: health, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
+	nodesByName := make(map[string]storage.Node, len(nodes))
 	for _, node := range nodes {
+		nodesByName[node.Name] = node
+	}
+	seenNodes := make(map[string]bool, len(nodes))
+	for i := range view.Inventory.Hosts {
+		declared := view.Inventory.Hosts[i]
+		host := hostStatus{Name: declared.Name, Declared: &declared}
+		if node, ok := nodesByName[declared.Name]; ok {
+			host.ID, host.Connected, host.LastSeen = node.ID, node.Connected, node.LastSeen
+			seenNodes[node.Name] = true
+			if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
+				host.Metrics = &points[0]
+			}
+			state := "unknown"
+			if node.Connected {
+				state = "connected"
+			}
+			bundle.ManagementConnections = append(bundle.ManagementConnections, map[string]any{"source": node.Name, "destination": "homelabdock-server", "type": "management", "state": state, "last_observation": node.LastSeen})
+		}
+		bundle.Hosts = append(bundle.Hosts, host)
+	}
+	for _, node := range nodes {
+		if seenNodes[node.Name] {
+			continue
+		}
 		host := hostStatus{ID: node.ID, Name: node.Name, Connected: node.Connected, LastSeen: node.LastSeen}
 		if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
 			host.Metrics = &points[0]

@@ -1412,7 +1412,7 @@ func TestCurrentStatusAPIIsAuthenticatedAndIncludesDeclaredTopology(t *testing.T
 		t.Fatal(err)
 	}
 	defer app.Shutdown(context.Background())
-	if err = app.workspace.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: nas\n    name: home-nas\n")); err != nil {
+	if err = app.workspace.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: nas\n    name: home-nas\n    maintenance: true\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err = app.workspace.Update("services.yaml", []byte("schema_version: 1\nservices:\n  - id: photos\n    name: Photos\n    host_id: nas\n    type: web\n")); err != nil {
@@ -1438,6 +1438,9 @@ func TestCurrentStatusAPIIsAuthenticatedAndIncludesDeclaredTopology(t *testing.T
 	var result statusBundle
 	if err = json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.SchemaVersion != 1 || len(result.DeclaredServices) != 1 || result.DeclaredServices[0].ID != "photos" {
 		t.Fatalf("status bundle=%+v status=%d err=%v", result, response.StatusCode, err)
+	}
+	if len(result.Hosts) != 1 || result.Hosts[0].Declared == nil || result.Hosts[0].Declared.ID != "nas" || !result.Hosts[0].Declared.Maintenance || result.Hosts[0].Connected || !result.Hosts[0].LastSeen.IsZero() {
+		t.Fatalf("declared-only host was omitted or given invented runtime status: %+v", result.Hosts)
 	}
 }
 

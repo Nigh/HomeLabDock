@@ -36,7 +36,7 @@ Back up each Client's `/data` volume separately if preserving its node identity 
 
 If a Client credential is compromised, select that host in the UI and use **Revoke Client access**. The old token is deleted and its live connection is closed. Issue a new single-use enrollment token and restart the Client with it to enroll a replacement identity.
 
-If the Server is down, existing services continue running, but HomeLabDock reverse SSH is unavailable. Use any separately maintained LAN, VPN, direct SSH, or FRP route. The workspace keeps current machine-readable host, service, and connection state in `runtime/status/`, which is generated locally and excluded from Git. A compact `snapshots/state-YYYY-MM-DD.json` is committed with the workspace once per UTC day, with an update after inventory edits. Use the most recent snapshot as last-known context; it is not a substitute for checking the live host.
+If the Server is down, existing services continue running, but HomeLabDock reverse SSH is unavailable. Use any separately maintained LAN, VPN, direct SSH, or FRP route. The workspace keeps current machine-readable host, service, and connection state in `runtime/status/`, which is generated locally and excluded from Git. Host status files include declared hosts even before enrollment; hosts without a Client observation remain `unknown` with no fabricated last-seen time. A compact `snapshots/state-YYYY-MM-DD.json` is committed with the workspace once per UTC day, with an update after inventory edits. Use the most recent snapshot as last-known context; it is not a substitute for checking the live host.
 
 ### Explicitly switch Clients to a recovery Server
 

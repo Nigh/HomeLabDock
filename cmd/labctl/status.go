@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Nigh/HomeLabDock/internal/inventory"
 )
 
 type statusResponse struct {
@@ -32,6 +34,7 @@ type statusResponse struct {
 type statusHost struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name"`
+	Declared  *inventory.Host   `json:"declared,omitempty"`
 	Connected bool              `json:"connected"`
 	LastSeen  time.Time         `json:"last_seen"`
 	Metrics   *statusHostMetric `json:"metrics,omitempty"`
@@ -65,6 +68,7 @@ type statusService struct {
 	Endpoints   []string          `json:"endpoints,omitempty"`
 	Ports       []int             `json:"ports,omitempty"`
 	DependsOn   []string          `json:"depends_on,omitempty"`
+	Maintenance bool              `json:"maintenance,omitempty"`
 	HealthCheck *statusHealthSpec `json:"health_check,omitempty"`
 }
 
@@ -133,6 +137,7 @@ type statusConnection struct {
 	Type        string `json:"type"`
 	Protocol    string `json:"protocol,omitempty"`
 	Description string `json:"description,omitempty"`
+	Maintenance bool   `json:"maintenance,omitempty"`
 }
 
 type statusManagementLink struct {
@@ -198,11 +203,11 @@ func formatHostList(result hostListResponse) string {
 		out.WriteString("OFFLINE SNAPSHOT — current live state is unavailable\n")
 	}
 	for _, host := range result.Nodes {
-		state := "offline"
-		if host.Connected {
-			state = "online"
+		fmt.Fprintf(&out, "%-24s %-8s last seen %s", strconv.Quote(host.Name), hostState(host, time.Now()), timeOrUnknown(host.LastSeen))
+		if host.Declared != nil && host.Declared.Maintenance {
+			out.WriteString(" maintenance")
 		}
-		fmt.Fprintf(&out, "%-24s %-8s last seen %s\n", strconv.Quote(host.Name), state, host.LastSeen.Format(time.RFC3339))
+		out.WriteByte('\n')
 	}
 	return out.String()
 }
@@ -263,7 +268,7 @@ func operatorService(args []string) {
 func filterServicesByHost(status statusResponse, query string) (statusResponse, error) {
 	var host *statusHost
 	for i := range status.Hosts {
-		if status.Hosts[i].ID == query || status.Hosts[i].Name == query {
+		if status.Hosts[i].ID == query || inventoryHostID(status.Hosts[i]) == query || status.Hosts[i].Name == query {
 			host = &status.Hosts[i]
 			break
 		}
@@ -275,7 +280,7 @@ func filterServicesByHost(status statusResponse, query string) (statusResponse, 
 	serviceIDs := make(map[string]bool)
 	services := status.DeclaredServices[:0]
 	for _, service := range status.DeclaredServices {
-		if service.HostID == host.ID {
+		if service.HostID == inventoryHostID(*host) {
 			services = append(services, service)
 			serviceIDs[service.ID] = true
 		}
@@ -305,7 +310,7 @@ func inspectService(status statusResponse, id string) (serviceDetails, error) {
 		}
 		details := serviceDetails{SchemaVersion: 1, AsOf: status.AsOf, OfflineSnapshot: status.OfflineSnapshot, Service: service, HealthChecks: []statusHealth{}, Observations: []serviceObservation{}}
 		for _, host := range status.Hosts {
-			if host.ID == service.HostID {
+			if inventoryHostID(host) == service.HostID {
 				details.Host = host.Name
 				break
 			}
@@ -338,7 +343,7 @@ func formatServices(status statusResponse) string {
 	fmt.Fprintf(&out, "Services as of %s\n", status.AsOf.Format(time.RFC3339))
 	hosts := make(map[string]string, len(status.Hosts))
 	for _, host := range status.Hosts {
-		hosts[host.ID] = host.Name
+		hosts[inventoryHostID(host)] = host.Name
 	}
 	for _, service := range status.DeclaredServices {
 		location := hosts[service.HostID]
@@ -507,17 +512,14 @@ func formatStatus(status statusResponse) string {
 	var out strings.Builder
 	hostNames := make(map[string]string, len(status.Hosts))
 	for _, host := range status.Hosts {
-		hostNames[host.ID] = host.Name
+		hostNames[inventoryHostID(host)] = host.Name
 	}
 	fmt.Fprintf(&out, "Status as of %s\nHosts: %d  Declared services: %d\n", status.AsOf.Format(time.RFC3339), len(status.Hosts), len(status.DeclaredServices))
 	for _, host := range status.Hosts {
-		state := "unknown"
-		if host.Connected {
-			state = "online"
-		} else if !host.LastSeen.IsZero() && time.Since(host.LastSeen) > 90*time.Second {
-			state = "stale"
+		fmt.Fprintf(&out, "\n%s  %s  last seen %s", host.Name, hostState(host, time.Now()), timeOrUnknown(host.LastSeen))
+		if host.Declared != nil && host.Declared.Maintenance {
+			out.WriteString("  maintenance")
 		}
-		fmt.Fprintf(&out, "\n%s  %s  last seen %s", host.Name, state, timeOrUnknown(host.LastSeen))
 		if host.Metrics != nil {
 			if time.Since(host.Metrics.CollectedAt) > 90*time.Second {
 				fmt.Fprintf(&out, "  metrics stale (%s)", host.Metrics.CollectedAt.Format(time.RFC3339))
@@ -540,6 +542,9 @@ func formatStatus(status statusResponse) string {
 				location = "external"
 			}
 			fmt.Fprintf(&out, "  %-24s host=%-18s type=%s", strconv.Quote(service.Name), location, strconv.Quote(service.Type))
+			if service.Maintenance {
+				out.WriteString(" maintenance")
+			}
 			for _, result := range latestServiceHealth(status.HealthChecks, service.ID) {
 				state := result.State
 				if time.Since(result.CheckedAt) > 3*time.Minute {
@@ -599,15 +604,18 @@ func formatTopology(status statusResponse) string {
 	}
 	for _, host := range status.Hosts {
 		state := "unknown"
-		if host.Connected {
-			state = "connected"
-		} else if !host.LastSeen.IsZero() && time.Since(host.LastSeen) > 90*time.Second {
-			state = "stale"
-		}
+		state = hostState(host, time.Now())
 		fmt.Fprintf(&out, "\n%s [%s]\n", host.Name, state)
+		if host.Declared != nil && host.Declared.Maintenance {
+			out.WriteString("  host in declared maintenance\n")
+		}
 		for _, service := range status.DeclaredServices {
-			if service.HostID == host.ID {
-				fmt.Fprintf(&out, "  service %s (%s)\n", strconv.Quote(service.Name), strconv.Quote(service.Type))
+			if service.HostID == inventoryHostID(host) {
+				maintenance := ""
+				if service.Maintenance {
+					maintenance = " [maintenance]"
+				}
+				fmt.Fprintf(&out, "  service %s (%s)%s\n", strconv.Quote(service.Name), strconv.Quote(service.Type), maintenance)
 			}
 		}
 	}
@@ -625,6 +633,9 @@ func formatTopology(status statusResponse) string {
 			}
 			if connection.Description != "" {
 				fmt.Fprintf(&out, " — %s", strconv.Quote(connection.Description))
+			}
+			if connection.Maintenance {
+				out.WriteString(" [maintenance]")
 			}
 			out.WriteByte('\n')
 		}
@@ -673,4 +684,21 @@ func timeOrUnknown(at time.Time) string {
 		return "unknown"
 	}
 	return at.Format(time.RFC3339)
+}
+
+func inventoryHostID(host statusHost) string {
+	if host.Declared != nil {
+		return host.Declared.ID
+	}
+	return host.ID
+}
+
+func hostState(host statusHost, now time.Time) string {
+	if host.Connected {
+		return "online"
+	}
+	if !host.LastSeen.IsZero() && now.Sub(host.LastSeen) > 90*time.Second {
+		return "stale"
+	}
+	return "unknown"
 }

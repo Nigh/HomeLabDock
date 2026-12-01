@@ -2,6 +2,7 @@
 
 ## Implemented and locally verified
 
+- Runtime status and compact offline snapshots now include every declared host with its inventory metadata, even when it has never enrolled a Client. Online/offline `labctl hosts`, status, topology, and host filtering retain stable inventory IDs and represent never-observed hosts as unknown; older snapshots without embedded declarations still fall back to their prior ID behavior.
 - The Git secret scan now reads each staged blob from the index, so mutable worktree edits cannot hide a plaintext credential already queued for commit. A regression test proves staged-secret rejection after the worktree is sanitized and confirms unstaged worktree bytes are not misidentified as the committed content.
 - Inventory supports an explicit `maintenance: true` declaration for hosts, services, and connections. Topology badges show maintenance while detail panels preserve and show observed connectivity and probe health independently; parser and frontend state tests cover the distinction.
 - Host metrics now flush through the same configurable 1–128 record upload batches as service metrics and logs. New node-authenticated batch ingestion commits atomically, replays historical samples within retention, and acknowledges/discards expired points so they cannot pin the offline queue; tests cover configured batching, authentication, atomic rejection, and expiry.

@@ -114,6 +114,27 @@ func TestOfflineHostListMarksSnapshotAndQuotesNames(t *testing.T) {
 	}
 }
 
+func TestDeclaredOnlyHostsRemainUnknownAndFilterByStableInventoryID(t *testing.T) {
+	now := time.Now().UTC()
+	status := statusResponse{
+		SchemaVersion:    1,
+		AsOf:             now,
+		Hosts:            []statusHost{{Name: "home-nas", Declared: &inventory.Host{ID: "nas-id", Name: "home-nas", Maintenance: true}}},
+		DeclaredServices: []statusService{{ID: "photos", Name: "Photos", HostID: "nas-id", Type: "web", Maintenance: true}},
+	}
+	list := formatHostList(hostListFromStatus(status))
+	if !strings.Contains(list, `"home-nas"`) || !strings.Contains(list, "unknown") || !strings.Contains(list, "maintenance") || strings.Contains(list, "offline") {
+		t.Fatalf("declared-only host state = %q", list)
+	}
+	filtered, err := filterServicesByHost(status, "nas-id")
+	if err != nil || len(filtered.DeclaredServices) != 1 || filtered.DeclaredServices[0].ID != "photos" {
+		t.Fatalf("stable inventory ID did not filter host services: %+v err=%v", filtered, err)
+	}
+	if output := formatTopology(status); !strings.Contains(output, "home-nas [unknown]") || !strings.Contains(output, "host in declared maintenance") || !strings.Contains(output, "[maintenance]") {
+		t.Fatalf("offline topology omitted declared state: %q", output)
+	}
+}
+
 func TestPartialDiscoveryErrorKeepsSuccessfulSocketObservationFresh(t *testing.T) {
 	now := time.Now().UTC()
 	output := formatStatus(statusResponse{ObservedServices: []statusDiscovery{{
