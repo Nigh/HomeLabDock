@@ -2,7 +2,7 @@
 
 ## Implemented and locally verified
 
-- Browser SSH terminal now enables xterm.js screen-reader support, labels the terminal region for its selected host, and announces connection state changes through a polite live region. Frontend checks/build verify the supported xterm option; assistive-technology behavior still needs manual review.
+- Browser SSH terminal now enables xterm.js screen-reader support, labels the terminal region for its selected host, and announces connection state changes through a polite live region. Topology keyboard help uses infrastructure language and cannot imply Delete removes inventory; graph controls and overview map have explicit labels. Frontend checks/build verify library options; assistive-technology behavior still needs manual review.
 - Client HTTP uploads now have a configurable bounded record batch (`HOMELABDOCK_UPLOAD_BATCH_SIZE`, 1–128) applied to service metrics and logs, with the protocol maximum validated by both Client config and log queue; tests cover bounds and actual log batching.
 - The combined 128-sample service-metric window now rotates across Docker, PM2, systemd, and process collector output; a test verifies that all 160 sample candidates appear across five cycles instead of permanently prioritizing the first collector.
 - Dependency security checks now run in CI: `govulncheck@v1.10.0` plus `npm audit --audit-level=moderate`. The scan found and drove a Go standard-library patch upgrade to 1.26.11 and the Gorilla WebSocket mask-key fix; local source scan reports no reachable vulnerabilities and npm audit reports zero. Docker and CI use the same patched Go toolchain.

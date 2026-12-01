@@ -327,10 +327,10 @@ import { connectionHealthProbeNames, dependencyLayers, frpConfiguredLinks, healt
     {/each}
   {/if}
   <div class="flow-canvas">
-    <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: 0.18 }} minZoom={0.12} maxZoom={2}>
+    <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: 0.18 }} minZoom={0.12} maxZoom={2} deleteKey={null} ariaLabelConfig={{ 'node.a11yDescription.default': 'Press Enter or Space to select this infrastructure item. Press Escape to clear selection.', 'node.a11yDescription.keyboardDisabled': 'This infrastructure item is not keyboard movable.', 'edge.a11yDescription.default': 'Press Enter or Space to inspect this infrastructure connection. Press Escape to clear selection.', 'controls.ariaLabel': 'Topology controls', 'controls.zoomIn.ariaLabel': 'Zoom in on topology', 'controls.zoomOut.ariaLabel': 'Zoom out on topology', 'controls.fitView.ariaLabel': 'Fit topology to view', 'controls.interactive.ariaLabel': 'Toggle topology interactivity', 'minimap.ariaLabel': 'Topology overview map', 'handle.ariaLabel': 'Topology connection handle' }}>
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
       <Controls />
-      <MiniMap pannable zoomable />
+      <MiniMap ariaLabel="Infrastructure topology overview map" pannable zoomable />
       <FlowReset resetRevision={resetRevision} {visible} />
     </SvelteFlow>
     {#if selectedNode || selectedEdge}
