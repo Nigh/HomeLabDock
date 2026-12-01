@@ -131,6 +131,14 @@ node_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
 		jq -e '[.nodes[] | select(.connected)] | map(.name) | sort | . == ["e2e-cn", "e2e-us"]' >/dev/null
 }
+node_disconnected() {
+	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
+		jq -e '[.nodes[] | select(.name == "e2e-cn" and .connected == false)] | length == 1' >/dev/null
+}
+network_log_replayed() {
+	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/logs?host=e2e-cn&q=$network_marker&limit=10" |
+		jq -e --arg marker "$network_marker" '[(.logs // [])[] | select(.message == $marker)] | length == 1' >/dev/null
+}
 ready=0
 for _ in $(seq 1 90); do
 	if node_ready; then ready=1; break; fi
@@ -247,10 +255,54 @@ printf '%s\n' "$workspace_logs" | jq -e --arg marker "$offline_marker" '[(.logs 
 	exit 1
 }
 
-node_disconnected() {
-	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
-		jq -e '[.nodes[] | select(.name == "e2e-cn" and .connected == false)] | length == 1' >/dev/null
+network_marker="network-queue-$(date +%s)-$$"
+client_cn_container=$(compose ps -q client-cn)
+client_network=$(docker inspect --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}' "$client_cn_container")
+[ -n "$client_network" ] || { echo "could not identify the Client's Compose network" >&2; exit 1; }
+docker network disconnect "$client_network" "$client_cn_container"
+printf '%s\n' "$network_marker" >>"$tmp/cn.log"
+ready=0
+for _ in $(seq 1 120); do
+	if node_disconnected; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || {
+	echo "isolated Client was not represented as disconnected" >&2
+	compose logs --no-color client-cn server >&2 || true
+	exit 1
 }
+[ "$(docker inspect --format '{{.State.Running}}' "$client_cn_container")" = true ] || {
+	echo "network isolation unexpectedly stopped the Client process" >&2
+	exit 1
+}
+compose exec --no-TTY client-us wget -qO- http://sample-web/ | grep -q '<title>Welcome to nginx!</title>' || {
+	echo "managed service was unavailable to the connected Client during peer isolation" >&2
+	exit 1
+}
+queued=0
+for _ in $(seq 1 30); do
+	if compose exec --no-TTY client-cn grep -F "$network_marker" /data/logs.queue.jsonl >/dev/null 2>&1; then queued=1; break; fi
+	sleep 1
+done
+[ "$queued" -eq 1 ] || { echo "network-isolated Client did not buffer logs" >&2; exit 1; }
+[ "$(docker inspect --format '{{.State.Running}}' "$client_cn_container")" = true ] || {
+	echo "offline log buffering unexpectedly stopped the Client process" >&2
+	exit 1
+}
+docker network connect "$client_network" "$client_cn_container"
+ready=0
+for _ in $(seq 1 90); do
+	if node_ready; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "network-isolated Client did not reconnect" >&2; exit 1; }
+ready=0
+for _ in $(seq 1 90); do
+	if network_log_replayed; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "network-isolated Client log was not replayed" >&2; exit 1; }
+
 compose stop client-cn
 ready=0
 for _ in $(seq 1 30); do
@@ -287,4 +339,4 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, admin SSH queried live status and historical logs, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, admin SSH queried live status and historical logs, labctl triggered and verified an immediate health refresh, SSH/SCP verified through both reverse streams, a managed service remained available during Server and Client network outages, offline logs were buffered and replayed after reconnection, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
