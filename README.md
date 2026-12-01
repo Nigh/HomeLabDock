@@ -96,6 +96,8 @@ docker compose up -d
 
 In Cloudflare Zero Trust, add a Public Hostname to the tunnel and route it to `http://server:8080`. Do not expose the Server container directly to the public Internet. Compose builds the Server image locally, persists state under `./data`, and runs both containers without privileged mode. Set `HOMELABDOCK_VERSION` to a published version when using prebuilt images.
 
+For DSM model/package checks, Container Manager Project setup, NAS Client collector limits, permissions, and a manual recovery acceptance checklist, see the [Synology deployment guide](docs/synology.md). It is an installation procedure, not a claim of physical DSM validation.
+
 For a managed host, create a private directory and a `deploy/client.compose.yml` environment file with the generated per-host token:
 
 ```sh
