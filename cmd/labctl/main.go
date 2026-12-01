@@ -63,7 +63,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl services [--host HOST] [--json]       list declared and observed services\n  labctl services --offline --path DIR         list services from the latest snapshot\n  labctl service [--json] <id>                 inspect a declared service and its health\n  labctl service --offline --path DIR <id>      inspect a service from the latest snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl refresh [--json] <node>               request immediate host and service observations\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity")
+	fmt.Fprintln(os.Stderr, "labctl — HomeLabDock operator utility\n\nUsage:\n  labctl dial <node> <port>                    bridge stdin/stdout to SSH over HomeLabDock\n  labctl hosts [--json]                        list enrolled nodes\n  labctl hosts --offline --path DIR            list hosts from the latest saved snapshot\n  labctl status [--json]                       show current hosts, services, and health\n  labctl status --offline --path DIR           read the latest saved status snapshot\n  labctl services [--host HOST] [--json]       list declared and observed services\n  labctl services --offline --path DIR         list services from the latest snapshot\n  labctl service [--json] <id>                 inspect a declared service and its health\n  labctl service --offline --path DIR <id>      inspect a service from the latest snapshot\n  labctl topology [--json]                     show declared services and connections\n  labctl topology --offline --path DIR         show the latest saved topology snapshot\n  labctl inventory [--path DIR] [--json]       inspect declared inventory without the Server\n  labctl logs [options]                        search indexed log records\n  labctl sync status [--json] | run            inspect or trigger infrastructure Git sync\n  labctl ssh-config [--user USER]              print OpenSSH ProxyCommand aliases\n  labctl refresh [--json] <node>               request immediate host and service observations\n  labctl generate-token                        generate a strong administrator token\n  labctl secrets init|status [--data-dir DIR] [--workspace DIR] [--import FILE]\n  labctl secrets export --output FILE [--data-dir DIR] [--workspace DIR]\n                                               manage and back up the SOPS age identity")
 	fmt.Fprintln(os.Stderr, "\nHOMELABDOCK_SERVER and HOMELABDOCK_ADMIN_TOKEN (or HOMELABDOCK_ADMIN_TOKEN_FILE) are required for online server commands.")
 }
 
@@ -208,7 +208,31 @@ func dial(args []string) {
 func hosts(args []string) {
 	fs := flag.NewFlagSet("hosts", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "output JSON")
+	offline := fs.Bool("offline", false, "read the latest snapshot without the Server")
+	path := fs.String("path", ".", "infrastructure repository path (with --offline)")
 	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: labctl hosts [--json] [--offline --path DIR]")
+		os.Exit(2)
+	}
+	if *offline {
+		status, err := loadOperatorStatus(true, *path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		result := hostListFromStatus(status)
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(result)
+			return
+		}
+		_, _ = io.WriteString(os.Stdout, formatHostList(result))
+		return
+	}
+	if *path != "." {
+		fmt.Fprintln(os.Stderr, "--path requires --offline")
+		os.Exit(2)
+	}
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL(), "/")+"/api/nodes", nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -226,14 +250,7 @@ func hosts(args []string) {
 		fmt.Fprintln(os.Stderr, "server returned", resp.Status)
 		os.Exit(1)
 	}
-	var result struct {
-		Schema int `json:"schema_version"`
-		Nodes  []struct {
-			Name      string    `json:"name"`
-			Connected bool      `json:"connected"`
-			LastSeen  time.Time `json:"last_seen"`
-		} `json:"nodes"`
-	}
+	var result hostListResponse
 	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -242,13 +259,7 @@ func hosts(args []string) {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return
 	}
-	for _, n := range result.Nodes {
-		state := "offline"
-		if n.Connected {
-			state = "online"
-		}
-		fmt.Printf("%-24s %-8s last seen %s\n", n.Name, state, n.LastSeen.Format(time.RFC3339))
-	}
+	_, _ = io.WriteString(os.Stdout, formatHostList(result))
 }
 func queryLogs(args []string) {
 	fs := flag.NewFlagSet("logs", flag.ExitOnError)

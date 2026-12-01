@@ -37,6 +37,13 @@ type statusHost struct {
 	Metrics   *statusHostMetric `json:"metrics,omitempty"`
 }
 
+type hostListResponse struct {
+	SchemaVersion   int          `json:"schema_version"`
+	AsOf            time.Time    `json:"as_of,omitempty"`
+	OfflineSnapshot bool         `json:"offline_snapshot,omitempty"`
+	Nodes           []statusHost `json:"nodes"`
+}
+
 type statusHostMetric struct {
 	CollectedAt       time.Time `json:"collected_at"`
 	CPUPercent        *float64  `json:"cpu_percent,omitempty"`
@@ -179,6 +186,25 @@ func loadOperatorStatus(offline bool, path string) (statusResponse, error) {
 		return statusResponse{}, errors.New("--path requires --offline")
 	}
 	return fetchOperatorStatus()
+}
+
+func hostListFromStatus(status statusResponse) hostListResponse {
+	return hostListResponse{SchemaVersion: status.SchemaVersion, AsOf: status.AsOf, OfflineSnapshot: status.OfflineSnapshot, Nodes: status.Hosts}
+}
+
+func formatHostList(result hostListResponse) string {
+	var out strings.Builder
+	if result.OfflineSnapshot {
+		out.WriteString("OFFLINE SNAPSHOT — current live state is unavailable\n")
+	}
+	for _, host := range result.Nodes {
+		state := "offline"
+		if host.Connected {
+			state = "online"
+		}
+		fmt.Fprintf(&out, "%-24s %-8s last seen %s\n", strconv.Quote(host.Name), state, host.LastSeen.Format(time.RFC3339))
+	}
+	return out.String()
 }
 
 func operatorServices(args []string) {

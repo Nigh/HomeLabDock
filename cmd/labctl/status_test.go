@@ -94,6 +94,26 @@ func TestOfflineStatusReadsSnapshotWithoutServerCredentials(t *testing.T) {
 	}
 }
 
+func TestOfflineHostListMarksSnapshotAndQuotesNames(t *testing.T) {
+	result := hostListFromStatus(statusResponse{
+		SchemaVersion:   1,
+		AsOf:            time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		OfflineSnapshot: true,
+		Hosts:           []statusHost{{ID: "nas", Name: "nas\x1b[2J", LastSeen: time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC)}},
+	})
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.OfflineSnapshot || !strings.Contains(string(data), `"offline_snapshot":true`) {
+		t.Fatalf("JSON host list lost its offline marker: %s", data)
+	}
+	text := formatHostList(result)
+	if !strings.Contains(text, "OFFLINE SNAPSHOT") || !strings.Contains(text, `"nas\x1b[2J"`) || strings.Contains(text, "\x1b") {
+		t.Fatalf("offline host list is unlabeled or unsafe: %q", text)
+	}
+}
+
 func TestPartialDiscoveryErrorKeepsSuccessfulSocketObservationFresh(t *testing.T) {
 	now := time.Now().UTC()
 	output := formatStatus(statusResponse{ObservedServices: []statusDiscovery{{
