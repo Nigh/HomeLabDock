@@ -169,6 +169,33 @@ func TestICMPHealthCheckTargetsAreHostnamesOrIPAddresses(t *testing.T) {
 	}
 }
 
+func TestCustomHealthCheckCommandValidationAndInventory(t *testing.T) {
+	for _, command := range [][]string{{"/usr/bin/test", "-f", "/etc/hosts"}, {"sh", "-c", "exit 0"}} {
+		if !ValidCustomHealthCommand(command) {
+			t.Errorf("valid custom command rejected: %#v", command)
+		}
+	}
+	for _, command := range [][]string{nil, {""}, {"cmd", ""}, {"cmd", "bad\x00arg"}, {strings.Repeat("x", 256)}, {"cmd", strings.Repeat("x", 4096)}} {
+		if ValidCustomHealthCommand(command) {
+			t.Errorf("invalid custom command accepted: %#v", command)
+		}
+	}
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Update("hosts.yaml", []byte("schema_version: 1\nhosts:\n  - id: probe\n    name: probe\n")); err != nil {
+		t.Fatal(err)
+	}
+	service := "schema_version: 1\nservices:\n  - id: external-api\n    name: External API\n    external: true\n    type: web\n    health_check:\n      type: command\n      command: [/usr/bin/test, -f, /etc/hosts]\n      probe_host_id: probe\n      timeout_seconds: 3\n"
+	if err = w.Update("services.yaml", []byte(service)); err != nil {
+		t.Fatalf("valid custom health check rejected: %v", err)
+	}
+	if err = w.Update("services.yaml", []byte(strings.Replace(service, "command: [/usr/bin/test, -f, /etc/hosts]", "command: []", 1))); err == nil {
+		t.Fatal("empty custom health command was accepted")
+	}
+}
+
 func TestReadDirectoryInspectsAWorkspaceWithoutWritingToIt(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(root)

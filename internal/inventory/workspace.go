@@ -54,6 +54,7 @@ type Service struct {
 type HealthCheck struct {
 	Type         string   `json:"type" yaml:"type"`
 	Target       string   `json:"target" yaml:"target"`
+	Command      []string `json:"command,omitempty" yaml:"command,omitempty"`
 	ProbeHostID  string   `json:"probe_host_id,omitempty" yaml:"probe_host_id,omitempty"`
 	ProbeHostIDs []string `json:"probe_host_ids,omitempty" yaml:"probe_host_ids,omitempty"`
 	Timeout      int      `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
@@ -116,6 +117,20 @@ type Workspace struct {
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var safeProcessName = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,15}$`)
 var safeICMPTarget = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*\.?$`)
+
+func ValidCustomHealthCommand(command []string) bool {
+	if len(command) == 0 || len(command) > 32 || command[0] == "" || len(command[0]) > 255 {
+		return false
+	}
+	total := 0
+	for _, arg := range command {
+		if arg == "" || strings.ContainsRune(arg, '\x00') {
+			return false
+		}
+		total += len(arg)
+	}
+	return total <= 4096
+}
 
 func ValidICMPTarget(target string) bool {
 	return net.ParseIP(target) != nil || len(target) <= 253 && safeICMPTarget.MatchString(target)
@@ -371,6 +386,13 @@ func validate(inv Inventory) error {
 			}
 		}
 		if check := service.HealthCheck; check != nil {
+			if check.Type == "command" {
+				if check.Target != "" || !ValidCustomHealthCommand(check.Command) {
+					return fmt.Errorf("service %q has invalid custom health check command", service.ID)
+				}
+			} else if len(check.Command) != 0 {
+				return fmt.Errorf("service %q health check cannot combine a target and command", service.ID)
+			}
 			if check.ProbeHostID != "" && len(check.ProbeHostIDs) > 0 {
 				return fmt.Errorf("service %q health check cannot set both probe_host_id and probe_host_ids", service.ID)
 			}
@@ -429,7 +451,7 @@ func validate(inv Inventory) error {
 						return fmt.Errorf("service %q Docker health check must run on its host", service.ID)
 					}
 				}
-			} else {
+			} else if check.Type != "command" {
 				return fmt.Errorf("service %q has unsupported health check type", service.ID)
 			}
 		}

@@ -33,6 +33,8 @@ Persisted state includes host IDs and credential verifiers, latest runtime disco
 
 ICMP checks invoke the Client image's BusyBox `ping` applet directly without a shell. The Client does not request extra Linux capabilities; ping-socket restrictions or a missing executable report `unknown`. ICMP destinations are operator-controlled and, like HTTP/TCP targets, can cause outbound probes from a managed Client's network.
 
+Custom health checks are an explicit command vector in declared inventory. The Client executes it as its own OS user without inheriting its process environment, discards output, bounds execution time, and kills the command process group on timeout. It is still arbitrary code execution with the Client's mounted filesystem, network, and any Docker socket permissions. Only trusted administrators should edit the private infrastructure inventory or its Git remote; do not put credentials in command arguments. This narrow health-check mechanism does not expose a general-purpose interactive command API.
+
 A fully compromised Server process can access its administrator token in its environment and can authorize SSH byte streams to managed configured endpoints. Tunnel encryption cannot protect against a compromised Server endpoint. The audit trail retains the newest 10,000 events and records accepted/rejected authentication, node connection lifecycle, credential and inventory changes, operational-file changes, Git sync requests, and SSH tunnel open/close metadata. Rejected login events identify only an anonymous actor and the administrator target; submitted tokens and unverified forwarded addresses are never stored. The repository does not claim shell-command audit logging because SSH is end-to-end encrypted.
 
 ## Operational requirements

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
@@ -68,6 +69,54 @@ func Run(ctx context.Context, serviceID, node string, check inventory.HealthChec
 				result.Detail = "ICMP probe unavailable"
 			} else {
 				result.Detail = "no ICMP reply"
+			}
+		}
+	case "command":
+		if !inventory.ValidCustomHealthCommand(check.Command) || check.Target != "" {
+			result.State = "unknown"
+			result.Detail = "invalid custom health check command"
+			err = errors.New("invalid custom health check command")
+			break
+		}
+		executable, lookupErr := exec.LookPath(check.Command[0])
+		if lookupErr != nil {
+			result.State = "unknown"
+			result.Detail = "custom health check unavailable"
+			err = lookupErr
+			break
+		}
+		executable, lookupErr = filepath.Abs(executable)
+		if lookupErr != nil {
+			result.State = "unknown"
+			result.Detail = "custom health check unavailable"
+			err = lookupErr
+			break
+		}
+		cmd := exec.CommandContext(probeCtx, executable, check.Command[1:]...)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
+		cmd.Stdout, cmd.Stderr = nil, nil
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return os.ErrProcessDone
+			}
+			cancelErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if errors.Is(cancelErr, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return cancelErr
+		}
+		cmd.WaitDelay = time.Second
+		if err = cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+				result.Detail = "timeout"
+			} else if errors.As(err, &exitErr) {
+				result.Detail = "custom health check failed"
+			} else {
+				result.State = "unknown"
+				result.Detail = "custom health check unavailable"
 			}
 		}
 	case "http", "https":

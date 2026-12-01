@@ -63,6 +63,42 @@ func TestICMPHealthCheckUsesPingAndReportsUnavailableSeparately(t *testing.T) {
 	}
 }
 
+func TestCustomHealthCheckRunsArgvWithoutInheritingClientEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "probe")
+	output := filepath.Join(dir, "environment")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s' \"${HOMELABDOCK_NODE_TOKEN-}\" > \"$1\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOMELABDOCK_NODE_TOKEN", "must-not-be-inherited")
+	result := Run(context.Background(), "api", "probe", inventory.HealthCheck{Type: "command", Command: []string{script, output}, Timeout: 2}, "/proc", "")
+	if result.State != "healthy" {
+		t.Fatalf("successful custom command result = %+v", result)
+	}
+	if contents, err := os.ReadFile(output); err != nil || len(contents) != 0 {
+		t.Fatalf("custom command inherited client environment %q, err=%v", contents, err)
+	}
+
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	failed := Run(context.Background(), "api", "probe", inventory.HealthCheck{Type: "command", Command: []string{script}, Timeout: 2}, "/proc", "")
+	if failed.State != "down" || failed.Detail != "custom health check failed" {
+		t.Fatalf("failed custom command result = %+v", failed)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n/bin/sleep 5\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	timedOut := Run(context.Background(), "api", "probe", inventory.HealthCheck{Type: "command", Command: []string{script}, Timeout: 1}, "/proc", "")
+	if timedOut.State != "down" || timedOut.Detail != "timeout" {
+		t.Fatalf("timed out custom command result = %+v", timedOut)
+	}
+	missing := Run(context.Background(), "api", "probe", inventory.HealthCheck{Type: "command", Command: []string{filepath.Join(dir, "missing")}}, "/proc", "")
+	if missing.State != "unknown" || missing.Detail != "custom health check unavailable" {
+		t.Fatalf("missing custom command result = %+v", missing)
+	}
+}
+
 func TestRunTreatsServerErrorsAsDown(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer server.Close()
