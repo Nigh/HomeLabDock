@@ -4,7 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout';
+import { connectionHealthProbeNames, dependencyLayers, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
@@ -250,6 +250,17 @@ import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthS
         graphEdges.push({ id: `observed-network:${link.sourceHostID}:${link.serviceID}:${link.port}`, source, target, type: 'smoothstep', label: `TCP ${link.port} · ${link.count}`, style: 'stroke: var(--color-warning); stroke-width: 1.6; stroke-dasharray: 3 4', data: { kind: 'observed_network', sourceName: link.sourceName, serviceID: link.serviceID, protocol: link.protocol, port: link.port, count: link.count, observedAt: link.observedAt } });
       }
     }
+    if (showObserved && showCandidates && showDeclared && (relationshipFilter === 'all' || relationshipFilter === 'frp_config')) {
+      for (const link of frpConfiguredLinks(hosts, enrolled, discoveries)) {
+        const sourceHost = hosts.find((host) => host.name === link.sourceHost);
+        const sourceClient = enrolled.find((client) => client.id === link.sourceHostID);
+        const sourceKey = sourceHost ? `host:${sourceHost.id}` : sourceClient ? `node:${sourceClient.id}` : '';
+        const source = sourceKey ? `candidate:${sourceKey}:${link.candidateID}` : '';
+        const target = hostNodes.get(link.targetHostID);
+        if (!source || !target) continue;
+        graphEdges.push({ id: `frp-config:${link.sourceHostID}:${link.candidateID}`, source, target, type: 'smoothstep', label: `FRP config · ${link.remotePort || 'mapped'}`, style: 'stroke: var(--color-warning); stroke-width: 1.6; stroke-dasharray: 5 4', data: { kind: 'frp_config', sourceName: link.sourceHost, targetHostID: link.targetHostID, candidateID: link.candidateID, serverAddress: link.serverAddress, serverPort: link.serverPort, remotePort: link.remotePort, localAddress: link.localAddress, localPort: link.localPort, observedAt: link.observedAt } });
+      }
+    }
     const visibleNodes = new Set(graphNodes.map((node) => node.id));
     return { nodes: graphNodes, edges: graphEdges.filter((edge) => visibleNodes.has(edge.source) && visibleNodes.has(edge.target)) };
   }
@@ -306,7 +317,7 @@ import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthS
     <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
     <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
     <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Runtime discovery</label>
-    <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option><option value="observed_network">Observed network</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
+    <label class="relationship-select">Connections<select bind:value={relationshipFilter}><option value="all">All types</option><option value="management">Management</option><option value="observed_network">Observed network</option><option value="frp_config">FRP configuration</option>{#each connectionTypes as type}<option value={type}>{type.replaceAll('_', ' ')}</option>{/each}</select></label>
     <button type="button" class="text-button" onclick={resetLayout}>Reset layout</button>
   </div>
   {#if showObserved && showCandidates}
@@ -352,18 +363,19 @@ import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthS
             <p>{data.subtitle}</p>
           {/if}
         {:else if selectedEdge}
-          {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string; sourceName?: string; serviceID?: string; protocol?: string; port?: number; count?: number; observedAt?: string }}
-          <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : detail.kind === 'observed_network' ? 'UNVERIFIED OBSERVED NETWORK' : 'DECLARED RELATIONSHIP'}</span>
-          <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : detail.kind === 'observed_network' ? `${detail.sourceName} → ${services.find((item) => item.id === detail.serviceID)?.name || detail.serviceID}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
+          {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string; sourceName?: string; serviceID?: string; protocol?: string; port?: number; count?: number; observedAt?: string; targetHostID?: string; candidateID?: string; serverAddress?: string; serverPort?: number; remotePort?: number; localAddress?: string; localPort?: number }}
+          <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : detail.kind === 'observed_network' ? 'UNVERIFIED OBSERVED NETWORK' : detail.kind === 'frp_config' ? 'FRP CONFIGURATION MATCH' : 'DECLARED RELATIONSHIP'}</span>
+          <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : detail.kind === 'observed_network' ? `${detail.sourceName} → ${services.find((item) => item.id === detail.serviceID)?.name || detail.serviceID}` : detail.kind === 'frp_config' ? `${detail.sourceName} → ${hosts.find((item) => item.id === detail.targetHostID)?.name || detail.targetHostID}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
           {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? new Date(detail.lastObservation).toLocaleString() : 'Unknown'}</dd></div></dl>
           {:else if detail.kind === 'observed_network'}<dl><div><dt>Evidence</dt><dd>Fresh established TCP socket matched to an explicit host IP and unique declared port</dd></div><div><dt>Protocol / port</dt><dd>{detail.protocol?.toUpperCase()} {detail.port}</dd></div><div><dt>Socket count</dt><dd>{detail.count}</dd></div><div><dt>Observed</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This live observation is not verified as a durable dependency and is never saved to inventory.</p>
+          {:else if detail.kind === 'frp_config'}<dl><div><dt>Evidence</dt><dd>FRP client config server address uniquely matches a declared host</dd></div><div><dt>Configured endpoint</dt><dd>{detail.serverAddress}:{detail.serverPort || 'default'}</dd></div><div><dt>Forwarded port</dt><dd>{detail.remotePort || 'Assigned by FRP'} → {detail.localAddress || '127.0.0.1'}:{detail.localPort || 'plugin'}</dd></div><div><dt>Configuration read</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This is configuration evidence only. The FRP server, active tunnel, and forwarded endpoint health are unknown.</p>
           {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}{@const connectionResults = connectionHealthResults(connection)}{@const probeNames = connection.health_check ? connectionHealthProbeNames(connection, hosts, services) : []}{@const lastVerified = connectionResults.reduce((latest, item) => !latest || Date.parse(item.checked_at) > Date.parse(latest) ? item.checked_at : latest, '')}<dl><div><dt>Connection ID</dt><dd>{connection.id}</dd></div><div><dt>Source</dt><dd>{services.find((item) => item.id === connection.source)?.name || hosts.find((item) => item.id === connection.source)?.name || connection.source}</dd></div><div><dt>Destination</dt><dd>{services.find((item) => item.id === connection.destination)?.name || hosts.find((item) => item.id === connection.destination)?.name || connection.destination}</dd></div><div><dt>Direction</dt><dd>{connection.direction || 'Not declared'}</dd></div><div><dt>Protocol / ports</dt><dd>{connection.protocol || 'Not declared'} · {connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Logical dependency</dt><dd>{connection.logical_dependency ? 'Yes' : 'No'}</dd></div><div><dt>Underlying transport</dt><dd>{connection.underlying_transport || 'Not declared'}</dd></div><div><dt>Intermediary links</dt><dd>{connection.intermediary_connections?.join(', ') || 'None declared'}</dd></div><div><dt>Criticality</dt><dd>{connection.criticality || 'Not declared'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div>{#if connection.health_check}<div><dt>Health check</dt><dd>{connection.health_check.type} · {connection.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{connection.health_check.timeout_seconds ? `${connection.health_check.timeout_seconds}s` : '5s default'}</dd></div><div><dt>Health</dt><dd>{prettyState(connectionHealthState(connection))}</dd></div><div><dt>Last verified</dt><dd>{lastVerified ? new Date(lastVerified).toLocaleString() : 'Never'}</dd></div>{#each connectionResults as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}{result.detail ? ` · ${result.detail}` : ''}</dd></div>{/each}{:else}<div><dt>Health</dt><dd>Not monitored</dd></div>{/if}</dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
         {/if}
       </aside>
     {/if}
   {#if showObserved && showCandidates}<div class="candidate-limit">Candidates are capped at 100; observed TCP paths at 256.</div>{/if}
   </div>
-  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-observed-network"></i>Unverified observed TCP path</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
+  <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-observed-network"></i>Unverified observed TCP path</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>FRP config matches are dashed and do not imply tunnel health. Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
 </section>
 
 <style>

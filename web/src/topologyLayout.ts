@@ -62,11 +62,12 @@ export function connectionHealthProbeNames(
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };
+export type FRPConfiguredLink = { sourceHost: string; sourceHostID: string; targetHostID: string; candidateID: string; serverAddress: string; serverPort?: number; remotePort?: number; localAddress?: string; localPort?: number; observedAt: string };
 
 function normalizeIP(address: string): string {
   try {
     const hostname = new URL(`http://${address.includes(':') ? `[${address}]` : address}`).hostname.toLowerCase();
-    return hostname.replace(/^\[|\]$/g, '');
+    return hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
   } catch {
     return address.toLowerCase();
   }
@@ -113,4 +114,31 @@ export function observedServiceLinks(
     }
   }
   return [...links.values()].sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.serviceID.localeCompare(b.serviceID) || a.port - b.port);
+}
+
+export function frpConfiguredLinks(
+  hosts: Array<{ id: string; name: string; hostname?: string; addresses?: string[] }>,
+  enrolled: Array<{ id: string; name: string }>,
+  discoveries: Array<{ host: string; collected_at: string; services: Array<{ id: string; frp?: { role: string; server_address?: string; server_port?: number; remote_port?: number; local_address?: string; local_port?: number } }> }>,
+): FRPConfiguredLink[] {
+  const matchesFor = (address: string) => {
+    const key = normalizeIP(address.trim());
+    return hosts.filter((host) => [host.name, host.hostname, ...(host.addresses ?? [])]
+      .some((value) => value && normalizeIP(value.trim()) === key));
+  };
+  const links: FRPConfiguredLink[] = [];
+  for (const discovery of discoveries) {
+    const source = hosts.find((host) => host.name === discovery.host);
+    const client = enrolled.find((node) => node.name === discovery.host);
+    const sourceID = source?.id ?? client?.id;
+    if (!sourceID) continue;
+    for (const candidate of discovery.services) {
+      const frp = candidate.frp;
+      if (frp?.role !== 'client' || !frp.server_address?.trim()) continue;
+      const targets = matchesFor(frp.server_address).filter((host) => host.id !== sourceID);
+      if (targets.length !== 1) continue;
+      links.push({ sourceHost: discovery.host, sourceHostID: sourceID, targetHostID: targets[0].id, candidateID: candidate.id, serverAddress: frp.server_address, serverPort: frp.server_port, remotePort: frp.remote_port, localAddress: frp.local_address, localPort: frp.local_port, observedAt: discovery.collected_at });
+    }
+  }
+  return links;
 }

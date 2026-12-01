@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionHealthProbeNames, dependencyLayers, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+import { connectionHealthProbeNames, dependencyLayers, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');
@@ -105,4 +105,29 @@ test('observed links ignore stale, failed and future snapshots', () => {
   );
   assert.equal(ipv6.length, 1);
   assert.equal(ipv6[0].serviceID, 'api');
+});
+
+test('FRP config links require one exact declared target and a client candidate', () => {
+  const hosts = [
+    { id: 'cn', name: 'cn-vps' },
+    { id: 'us', name: 'us-vps', hostname: 'US-VPS.EXAMPLE.', addresses: ['192.0.2.20'] },
+    { id: 'duplicate', name: 'backup', addresses: ['192.0.2.20'] },
+  ];
+  const enrolled = [{ id: 'cn-node', name: 'cn-vps' }, { id: 'nas-node', name: 'home-nas' }];
+  const discovery = (host, services) => ({ host, collected_at: '2026-12-01T00:00:00Z', services });
+  const frp = (id, server_address, role = 'client') => ({ id, frp: { role, server_address, server_port: 7000, remote_port: 443, local_address: '127.0.0.1', local_port: 8443 } });
+  const links = frpConfiguredLinks(hosts, enrolled, [
+    discovery('cn-vps', [frp('proxy-1', 'us-vps.example')]),
+    discovery('home-nas', [frp('proxy-2', 'us-vps.example')]),
+    discovery('cn-vps', [frp('ambiguous', '192.0.2.20'), frp('unknown', 'missing.example'), frp('self', 'cn-vps'), frp('server', 'us-vps.example', 'server')]),
+  ]);
+  assert.deepEqual(links, [{
+    sourceHost: 'cn-vps', sourceHostID: 'cn', targetHostID: 'us', candidateID: 'proxy-1',
+    serverAddress: 'us-vps.example', serverPort: 7000, remotePort: 443, localAddress: '127.0.0.1', localPort: 8443,
+    observedAt: '2026-12-01T00:00:00Z',
+  }, {
+    sourceHost: 'home-nas', sourceHostID: 'nas-node', targetHostID: 'us', candidateID: 'proxy-2',
+    serverAddress: 'us-vps.example', serverPort: 7000, remotePort: 443, localAddress: '127.0.0.1', localPort: 8443,
+    observedAt: '2026-12-01T00:00:00Z',
+  }]);
 });
