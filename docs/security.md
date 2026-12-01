@@ -42,6 +42,7 @@ A fully compromised Server process can access its administrator token in its env
 
 ## Operational requirements
 
+- CI runs the Go reachability-aware vulnerability scanner and `npm audit` at moderate severity or higher. The Go toolchain used for CI and release builds is pinned to the latest patched 1.26 line in the workflow and Dockerfile; these scans report known advisories and do not replace review or guarantee that unknown vulnerabilities are absent.
 - Use HTTPS via Cloudflare Tunnel or another trusted TLS reverse proxy in production.
 - Keep `/data`, `.env`, and Client data volumes private and backed up.
 - Restrict host port 22 to the intended local routes and maintain OpenSSH key and `known_hosts` hygiene.
