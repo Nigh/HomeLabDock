@@ -106,6 +106,13 @@ func (q *logQueue) DrainDropped() (int, error) {
 }
 
 func (q *logQueue) Flush(ctx context.Context, send func(context.Context, []logs.Record) error) error {
+	return q.FlushBatch(ctx, maxUploadBatchSize, send)
+}
+
+func (q *logQueue) FlushBatch(ctx context.Context, batchSize int, send func(context.Context, []logs.Record) error) error {
+	if batchSize < 1 || batchSize > maxUploadBatchSize {
+		return errors.New("log upload batch size is out of range")
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	f, err := os.Open(q.path())
@@ -153,7 +160,7 @@ func (q *logQueue) Flush(ctx context.Context, send func(context.Context, []logs.
 				batch = append(batch, record)
 				lines = append(lines, append([]byte(nil), line...))
 				batchBytes += len(line)
-				if len(batch) == 128 || batchBytes >= 512<<10 {
+				if len(batch) == batchSize || batchBytes >= 512<<10 {
 					flush()
 				}
 			}

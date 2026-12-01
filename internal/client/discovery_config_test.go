@@ -110,6 +110,27 @@ func TestNewConfiguresBoundedOfflineQueues(t *testing.T) {
 	}
 }
 
+func TestNewValidatesUploadBatchSize(t *testing.T) {
+	for _, value := range []int{0, 1, 64, 128} {
+		c, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", UploadBatchSize: value}, nil)
+		if err != nil {
+			t.Fatalf("batch size %d rejected: %v", value, err)
+		}
+		want := value
+		if want == 0 {
+			want = maxUploadBatchSize
+		}
+		if c.cfg.UploadBatchSize != want {
+			t.Fatalf("batch size %d produced %d, want %d", value, c.cfg.UploadBatchSize, want)
+		}
+	}
+	for _, value := range []int{-1, 129} {
+		if _, err := New(Config{ServerURL: "https://ops.example.com", Name: "node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", UploadBatchSize: value}, nil); err == nil {
+			t.Fatalf("out-of-range batch size %d accepted", value)
+		}
+	}
+}
+
 func TestCombineDiscoveryResultsKeepsSuccessfulCollectorsOnPartialFailure(t *testing.T) {
 	at := time.Now().UTC()
 	snapshot := combineDiscoveryResults(at,

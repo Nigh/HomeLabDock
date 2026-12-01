@@ -33,7 +33,10 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 )
 
-const maxStreams = 32
+const (
+	maxStreams         = 32
+	maxUploadBatchSize = 128
+)
 
 type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
@@ -50,6 +53,7 @@ type Config struct {
 	ReconnectMin, ReconnectMax                                                   time.Duration
 	HeartbeatInterval                                                            time.Duration
 	OfflineQueueMB                                                               int
+	UploadBatchSize                                                              int
 }
 type identity struct {
 	NodeName     string `json:"node_name"`
@@ -142,6 +146,12 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	if cfg.OfflineQueueMB < 1 || cfg.OfflineQueueMB > 64 {
 		return nil, errors.New("offline queue size must be between 1 and 64 MiB per queue")
+	}
+	if cfg.UploadBatchSize == 0 {
+		cfg.UploadBatchSize = maxUploadBatchSize
+	}
+	if cfg.UploadBatchSize < 1 || cfg.UploadBatchSize > maxUploadBatchSize {
+		return nil, fmt.Errorf("upload batch size must be between 1 and %d", maxUploadBatchSize)
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
@@ -580,7 +590,7 @@ func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 }
 
 func (c *Client) flushServiceMetricQueue(ctx context.Context) error {
-	err := c.serviceMetrics.FlushBatch(ctx, 128, c.uploadServiceMetrics)
+	err := c.serviceMetrics.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadServiceMetrics)
 	if err == nil {
 		if dropped, dropErr := c.serviceMetrics.DrainDropped(); dropErr != nil {
 			c.log.Warn("read dropped service metric count failed", "error", dropErr)
@@ -814,7 +824,7 @@ func (c *Client) collectLogsOnce(ctx context.Context) {
 			c.log.Error("persist journal cursor failed", "error", err)
 		}
 	}
-	if err := c.logQueue.Flush(ctx, c.uploadLogs); err != nil && ctx.Err() == nil {
+	if err := c.logQueue.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadLogs); err != nil && ctx.Err() == nil {
 		c.log.Warn("log upload failed", "error", err)
 	} else if err == nil {
 		if dropped, dropErr := c.logQueue.DrainDropped(); dropErr != nil {

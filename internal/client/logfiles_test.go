@@ -83,6 +83,65 @@ func TestFileCollectorIncrementalAndLogQueueReplay(t *testing.T) {
 	}
 }
 
+func TestLogQueueFlushBatchRespectsConfiguredLimit(t *testing.T) {
+	q := newLogQueue(t.TempDir(), defaultOfflineQueueLimit)
+	records := make([]logs.Record, 5)
+	for i := range records {
+		records[i] = logs.Record{ID: fmt.Sprintf("record-%d", i), Message: "queued"}
+	}
+	if err := q.Enqueue(records); err != nil {
+		t.Fatal(err)
+	}
+	var batchSizes []int
+	if err := q.FlushBatch(context.Background(), 2, func(_ context.Context, batch []logs.Record) error {
+		batchSizes = append(batchSizes, len(batch))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(batchSizes) != 3 || batchSizes[0] != 2 || batchSizes[1] != 2 || batchSizes[2] != 1 {
+		t.Fatalf("upload batches = %v, want [2 2 1]", batchSizes)
+	}
+	if err := q.FlushBatch(context.Background(), maxUploadBatchSize+1, func(context.Context, []logs.Record) error { return nil }); err == nil {
+		t.Fatal("batch size exceeding the Server protocol limit was accepted")
+	}
+}
+
+func TestClientLogUploadsHonorConfiguredBatchSize(t *testing.T) {
+	var batches []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/logs" || r.Header.Get("Authorization") != "Bearer token" {
+			http.Error(w, "invalid log request", http.StatusBadRequest)
+			return
+		}
+		var input struct {
+			Records []logs.Record `json:"records"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Records) > 2 {
+			http.Error(w, "invalid batch", http.StatusBadRequest)
+			return
+		}
+		batches = append(batches, len(input.Records))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	client, err := New(Config{ServerURL: server.URL, Name: "log-batcher", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "token", UploadBatchSize: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make([]logs.Record, 5)
+	for i := range records {
+		records[i] = logs.Record{ID: fmt.Sprintf("log-%d", i), Message: "queued"}
+	}
+	if err = client.logQueue.Enqueue(records); err != nil {
+		t.Fatal(err)
+	}
+	client.collectLogsOnce(context.Background())
+	if len(batches) != 3 || batches[0] != 2 || batches[1] != 2 || batches[2] != 1 {
+		t.Fatalf("uploaded log batches = %v, want [2 2 1]", batches)
+	}
+}
+
 func TestFileCollectorUsesPerSourceServiceLabels(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pm2-out.log")

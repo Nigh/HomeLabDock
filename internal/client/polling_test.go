@@ -42,6 +42,39 @@ func TestServiceMetricBatchUploadUsesNodeCredentials(t *testing.T) {
 	}
 }
 
+func TestClientServiceMetricUploadsHonorConfiguredBatchSize(t *testing.T) {
+	var batches []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/node/service-metrics" || r.Header.Get("Authorization") != "Bearer node-token" {
+			http.Error(w, "invalid metric request", http.StatusBadRequest)
+			return
+		}
+		var batch discovery.ServiceMetricBatch
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || len(batch.Metrics) > 2 {
+			http.Error(w, "invalid batch", http.StatusBadRequest)
+			return
+		}
+		batches = append(batches, len(batch.Metrics))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	client, err := New(Config{ServerURL: server.URL, Name: "metric-batcher", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "node-token", UploadBatchSize: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := client.serviceMetrics.Enqueue(discovery.ServiceMetric{ServiceID: "service", CollectedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.flushServiceMetricQueue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 3 || batches[0] != 2 || batches[1] != 2 || batches[2] != 1 {
+		t.Fatalf("uploaded service metric batches = %v, want [2 2 1]", batches)
+	}
+}
+
 func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 	var metricUploads atomic.Int32
 	var discoveryUploads atomic.Int32
