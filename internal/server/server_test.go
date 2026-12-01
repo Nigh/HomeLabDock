@@ -24,6 +24,7 @@ import (
 
 	hdclient "github.com/Nigh/HomeLabDock/internal/client"
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
 )
@@ -380,6 +381,46 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	}
 	if err = json.Unmarshal(identityBytes, &identity); err != nil {
 		t.Fatal(err)
+	}
+	hostMetricAt := time.Now().UTC().Add(-10 * time.Minute)
+	hostMetricPayload, _ := json.Marshal(metrics.SnapshotBatch{Metrics: []metrics.Snapshot{
+		{CollectedAt: hostMetricAt, MemoryTotalBytes: 100, MemoryAvailableBytes: 25, MemoryUsedPercent: 75},
+		{CollectedAt: hostMetricAt.Add(time.Minute), MemoryTotalBytes: 200, MemoryAvailableBytes: 50, MemoryUsedPercent: 75},
+	}})
+	unauthenticatedHostMetrics, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/metrics", bytes.NewReader(hostMetricPayload))
+	unauthenticatedHostResponse, err := http.DefaultClient.Do(unauthenticatedHostMetrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthenticatedHostResponse.Body.Close()
+	if unauthenticatedHostResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated host metrics returned %d", unauthenticatedHostResponse.StatusCode)
+	}
+	authenticatedHostMetrics, _ := http.NewRequest(http.MethodPost, origin.URL+"/api/node/metrics", bytes.NewReader(hostMetricPayload))
+	authenticatedHostMetrics.Header.Set("Authorization", "Bearer "+identity.Token)
+	authenticatedHostMetrics.Header.Set("Content-Type", "application/json")
+	authenticatedHostResponse, err := http.DefaultClient.Do(authenticatedHostMetrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticatedHostResponse.Body.Close()
+	if authenticatedHostResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("offline host metric replay returned %d", authenticatedHostResponse.StatusCode)
+	}
+	hostHistoryURL := origin.URL + "/api/metrics?node_id=" + url.QueryEscape(nodeID) + "&from=" + url.QueryEscape(hostMetricAt.Add(-time.Minute).Format(time.RFC3339Nano)) + "&until=" + url.QueryEscape(hostMetricAt.Add(2*time.Minute).Format(time.RFC3339Nano)) + "&max_points=10"
+	hostHistoryRequest, _ := http.NewRequest(http.MethodGet, hostHistoryURL, nil)
+	hostHistoryRequest.Header.Set("Authorization", "Bearer "+admin)
+	hostHistoryResponse, err := http.DefaultClient.Do(hostHistoryRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hostHistory struct {
+		Points []metrics.Snapshot `json:"points"`
+	}
+	hostHistoryDecodeErr := json.NewDecoder(hostHistoryResponse.Body).Decode(&hostHistory)
+	hostHistoryResponse.Body.Close()
+	if hostHistoryDecodeErr != nil || hostHistoryResponse.StatusCode != http.StatusOK || len(hostHistory.Points) < 2 || hostHistory.Points[0].MemoryTotalBytes != 100 || hostHistory.Points[1].MemoryTotalBytes != 200 {
+		t.Fatalf("offline host metrics not queryable: status=%d points=%+v err=%v", hostHistoryResponse.StatusCode, hostHistory.Points, hostHistoryDecodeErr)
 	}
 	serviceMetricAt := time.Now().UTC().Add(-2 * time.Hour)
 	serviceCPU := 37.5

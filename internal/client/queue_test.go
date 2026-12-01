@@ -75,6 +75,41 @@ func TestMetricQueueDropsOldestWhenBoundIsReached(t *testing.T) {
 	}
 }
 
+func TestMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
+	q := newMetricQueue(t.TempDir(), 1<<20)
+	for index := range 5 {
+		if err := q.Enqueue(metrics.Snapshot{CollectedAt: time.Now().UTC().Add(time.Duration(index) * time.Second), MemoryTotalBytes: uint64(index + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var accepted []uint64
+	err := q.FlushBatch(context.Background(), 2, func(_ context.Context, batch []metrics.Snapshot) error {
+		if len(batch) > 2 {
+			t.Fatalf("host metric batch size = %d, want at most 2", len(batch))
+		}
+		if len(accepted) > 0 {
+			return errors.New("server unavailable")
+		}
+		for _, sample := range batch {
+			accepted = append(accepted, sample.MemoryTotalBytes)
+		}
+		return nil
+	})
+	if err == nil || len(accepted) != 2 || accepted[0] != 1 || accepted[1] != 2 {
+		t.Fatalf("first acknowledged host metric batch = %v, err=%v", accepted, err)
+	}
+	restarted := newMetricQueue(q.dir, 1<<20)
+	var replayed []uint64
+	if err = restarted.FlushBatch(context.Background(), 2, func(_ context.Context, batch []metrics.Snapshot) error {
+		for _, sample := range batch {
+			replayed = append(replayed, sample.MemoryTotalBytes)
+		}
+		return nil
+	}); err != nil || len(replayed) != 3 || replayed[0] != 3 || replayed[2] != 5 {
+		t.Fatalf("replayed host metrics = %v err=%v", replayed, err)
+	}
+}
+
 func TestServiceMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
 	q := newServiceMetricQueue(t.TempDir(), 1<<20)
 	for index := range 3 {

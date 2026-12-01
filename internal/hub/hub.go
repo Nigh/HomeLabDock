@@ -160,11 +160,15 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) Observe(token string, sample metrics.Snapshot) error {
+	return h.ObserveBatch(token, metrics.SnapshotBatch{Metrics: []metrics.Snapshot{sample}})
+}
+
+func (h *Hub) ObserveBatch(token string, batch metrics.SnapshotBatch) error {
 	node, err := h.store.Authenticate(token)
 	if err != nil {
 		return err
 	}
-	if err = h.store.RecordMetrics(node.ID, sample); err != nil {
+	if err = h.store.RecordMetricBatch(node.ID, batch); err != nil {
 		return err
 	}
 	return h.store.Touch(node.ID)

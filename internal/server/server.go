@@ -232,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
+	mux.HandleFunc("POST /api/node/metrics", s.ingestMetrics)
 	mux.HandleFunc("POST /api/discoveries", s.ingestDiscoveries)
 	mux.HandleFunc("POST /api/node/service-metrics", s.ingestServiceMetrics)
 	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
@@ -956,6 +957,27 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.hub.Observe(token, sample); err != nil {
 		http.Error(w, "observation rejected", 400)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) ingestMetrics(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	if token == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var batch metrics.SnapshotBatch
+	if err := decoder.Decode(&batch); err != nil || decoder.Decode(new(any)) != io.EOF || batch.Validate() != nil {
+		http.Error(w, "invalid host metric batch", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.ObserveBatch(token, batch); err != nil {
+		http.Error(w, "host metric batch rejected", http.StatusUnauthorized)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)

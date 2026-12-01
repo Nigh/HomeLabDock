@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/protocol"
 )
 
@@ -75,6 +76,39 @@ func TestClientServiceMetricUploadsHonorConfiguredBatchSize(t *testing.T) {
 	}
 }
 
+func TestClientHostMetricUploadsHonorConfiguredBatchSize(t *testing.T) {
+	var batches []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/node/metrics" || r.Header.Get("Authorization") != "Bearer node-token" {
+			http.Error(w, "invalid metric request", http.StatusBadRequest)
+			return
+		}
+		var batch metrics.SnapshotBatch
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || len(batch.Metrics) > 2 {
+			http.Error(w, "invalid batch", http.StatusBadRequest)
+			return
+		}
+		batches = append(batches, len(batch.Metrics))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	client, err := New(Config{ServerURL: server.URL, Name: "host-metric-batcher", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: "node-token", UploadBatchSize: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := client.queue.Enqueue(metrics.Snapshot{CollectedAt: time.Now().UTC().Add(time.Duration(i) * time.Second), MemoryTotalBytes: uint64(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.flushMetricQueue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 3 || batches[0] != 2 || batches[1] != 2 || batches[2] != 1 {
+		t.Fatalf("uploaded host metric batches = %v, want [2 2 1]", batches)
+	}
+}
+
 func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 	var metricUploads atomic.Int32
 	var discoveryUploads atomic.Int32
@@ -82,9 +116,14 @@ func TestTelemetryContinuesWhenWebSocketIsUnavailable(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/node/connect":
 			http.Error(w, "WebSocket transport unavailable", http.StatusServiceUnavailable)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/observations":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/node/metrics":
 			if r.Header.Get("Authorization") != "Bearer persistent-token" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			var batch metrics.SnapshotBatch
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || len(batch.Metrics) == 0 {
+				http.Error(w, "invalid metric batch", http.StatusBadRequest)
 				return
 			}
 			metricUploads.Add(1)
@@ -213,7 +252,7 @@ func TestRefreshControlRunsConfiguredObservationCollectors(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "POST /api/observations":
+		case "POST /api/node/metrics":
 			metrics.Add(1)
 			w.WriteHeader(http.StatusAccepted)
 		case "POST /api/discoveries":

@@ -568,48 +568,69 @@ func (s *Store) Nodes(online map[string]bool) ([]Node, error) {
 }
 
 func (s *Store) RecordMetrics(nodeID string, sample metrics.Snapshot) error {
-	if sample.CollectedAt.IsZero() || sample.CollectedAt.Before(time.Now().Add(-5*time.Minute)) || sample.CollectedAt.After(time.Now().Add(time.Minute)) {
-		return errors.New("observation timestamp is outside the accepted window")
+	return s.RecordMetricBatch(nodeID, metrics.SnapshotBatch{Metrics: []metrics.Snapshot{sample}})
+}
+
+func (s *Store) RecordMetricBatch(nodeID string, batch metrics.SnapshotBatch) error {
+	if err := batch.Validate(); err != nil {
+		return err
 	}
-	values := []float64{sample.MemoryUsedPercent, sample.Load1, sample.Load5, sample.Load15, sample.UptimeSeconds}
-	if sample.DiskUsedPercent != nil {
-		values = append(values, *sample.DiskUsedPercent)
-	}
-	if sample.CPUPercent != nil {
-		values = append(values, *sample.CPUPercent)
-	}
-	for _, v := range values {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			return errors.New("observation contains an invalid value")
+	now := time.Now().UTC()
+	cutoff := now.Add(-s.metricRetention)
+	for _, sample := range batch.Metrics {
+		if sample.CollectedAt.IsZero() || sample.CollectedAt.After(now.Add(time.Minute)) {
+			return errors.New("observation timestamp is outside the accepted window")
+		}
+		values := []float64{sample.MemoryUsedPercent, sample.Load1, sample.Load5, sample.Load15, sample.UptimeSeconds}
+		if sample.DiskUsedPercent != nil {
+			values = append(values, *sample.DiskUsedPercent)
+		}
+		if sample.CPUPercent != nil {
+			values = append(values, *sample.CPUPercent)
+		}
+		for _, value := range values {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				return errors.New("observation contains an invalid value")
+			}
+		}
+		if sample.CPUPercent != nil && *sample.CPUPercent > 100 {
+			return errors.New("CPU percentage exceeds 100")
+		}
+		if sample.DiskUsedPercent != nil && *sample.DiskUsedPercent > 100 {
+			return errors.New("disk percentage exceeds 100")
+		}
+		if sample.MemoryUsedPercent > 100 || sample.MemoryAvailableBytes > sample.MemoryTotalBytes || sample.DiskAvailableBytes > sample.DiskTotalBytes {
+			return errors.New("memory observation is invalid")
 		}
 	}
-	if sample.CPUPercent != nil && *sample.CPUPercent > 100 {
-		return errors.New("CPU percentage exceeds 100")
-	}
-	if sample.DiskUsedPercent != nil && *sample.DiskUsedPercent > 100 {
-		return errors.New("disk percentage exceeds 100")
-	}
-	if sample.MemoryUsedPercent > 100 || sample.MemoryAvailableBytes > sample.MemoryTotalBytes || sample.DiskAvailableBytes > sample.DiskTotalBytes {
-		return errors.New("memory observation is invalid")
-	}
-	payload, err := json.Marshal(sample)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	bucket := sample.CollectedAt.UTC().Truncate(time.Minute).Format(time.RFC3339)
-	if _, err = s.db.Exec(`INSERT OR IGNORE INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, nodeID, bucket, string(payload)); err != nil {
-		return err
-	}
-	cutoff := time.Now().UTC().Add(-s.metricRetention)
-	for _, table := range []struct {
-		name, timestamp string
-		cutoff          string
-	}{{"metrics", "collected_at", cutoff.Format(time.RFC3339)}, {"service_metrics", "collected_at", logTimeKey(cutoff)}, {"discovery_service_history", "observed_at", logTimeKey(cutoff)}, {"discovery_service_current", "observed_at", logTimeKey(cutoff)}} {
-		if _, err = s.db.Exec(`DELETE FROM `+table.name+` WHERE `+table.timestamp+` < ?`, table.cutoff); err != nil {
+	defer tx.Rollback()
+	for _, sample := range batch.Metrics {
+		sample.CollectedAt = sample.CollectedAt.UTC()
+		if sample.CollectedAt.Before(cutoff) {
+			// Acknowledge points outside retention so an offline Client can drain its queue.
+			continue
+		}
+		payload, marshalErr := json.Marshal(sample)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		bucket := sample.CollectedAt.Truncate(time.Minute).Format(time.RFC3339)
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO metrics(node_id,collected_at,payload) VALUES(?,?,?)`, nodeID, bucket, string(payload)); err != nil {
 			return err
 		}
 	}
-	return nil
+	for _, table := range []struct {
+		name, timestamp, cutoff string
+	}{{"metrics", "collected_at", cutoff.Format(time.RFC3339)}, {"service_metrics", "collected_at", logTimeKey(cutoff)}, {"discovery_service_history", "observed_at", logTimeKey(cutoff)}, {"discovery_service_current", "observed_at", logTimeKey(cutoff)}} {
+		if _, err = tx.Exec(`DELETE FROM `+table.name+` WHERE `+table.timestamp+` < ?`, table.cutoff); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {

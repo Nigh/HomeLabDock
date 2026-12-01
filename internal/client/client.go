@@ -35,7 +35,7 @@ import (
 
 const (
 	maxStreams         = 32
-	maxUploadBatchSize = 128
+	maxUploadBatchSize = metrics.MaxBatchSize
 )
 
 type Config struct {
@@ -860,28 +860,33 @@ func (c *Client) collectMetricsOnce(ctx context.Context) error {
 	} else if err = c.queue.Enqueue(sample); err != nil {
 		collectErr = fmt.Errorf("persist host metrics failed: %w", err)
 	}
-	flushErr := c.queue.Flush(ctx, c.uploadMetrics)
-	if flushErr == nil {
+	flushErr := c.flushMetricQueue(ctx)
+	return errors.Join(collectErr, flushErr)
+}
+
+func (c *Client) flushMetricQueue(ctx context.Context) error {
+	err := c.queue.FlushBatch(ctx, c.cfg.UploadBatchSize, c.uploadMetrics)
+	if err == nil {
 		if dropped, dropErr := c.queue.DrainDropped(); dropErr != nil {
 			c.log.Warn("read dropped metrics count failed", "error", dropErr)
 		} else if dropped > 0 {
 			c.log.Warn("offline metrics buffer filled; oldest samples were dropped", "dropped", dropped)
 		}
 	}
-	return errors.Join(collectErr, flushErr)
+	return err
 }
 
 func (c *Client) refreshObservations(ctx context.Context) error {
 	return errors.Join(c.collectMetricsOnce(ctx), c.collectDiscoveriesOnce(ctx), c.runHealthChecks(ctx))
 }
 
-func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) error {
+func (c *Client) uploadMetrics(ctx context.Context, samples []metrics.Snapshot) error {
 	u, err := url.Parse(c.cfg.ServerURL)
 	if err != nil {
 		return err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/observations"
-	body, err := json.Marshal(sample)
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/node/metrics"
+	body, err := json.Marshal(metrics.SnapshotBatch{Metrics: samples})
 	if err != nil {
 		return err
 	}
@@ -891,12 +896,7 @@ func (c *Client) uploadMetrics(ctx context.Context, sample metrics.Snapshot) err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.authToken())
 	req.Header.Set("Content-Type", "application/json")
-	if id := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_ID"); id != "" {
-		req.Header.Set("CF-Access-Client-Id", id)
-	}
-	if secret := os.Getenv("HOMELABDOCK_ACCESS_CLIENT_SECRET"); secret != "" {
-		req.Header.Set("CF-Access-Client-Secret", secret)
-	}
+	setAccessHeaders(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err

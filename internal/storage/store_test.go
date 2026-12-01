@@ -64,6 +64,49 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	}
 }
 
+func TestHostMetricBatchReplaysOfflineHistoryAndExpiresOldSamples(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "metric-batch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("metric-batch-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "metric-batch-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.metricRetention = time.Hour
+	now := time.Now().UTC()
+	if err = s.RecordMetricBatch(node.ID, metrics.SnapshotBatch{Metrics: []metrics.Snapshot{
+		{CollectedAt: now.Add(-10 * time.Minute), MemoryTotalBytes: 100, MemoryAvailableBytes: 40, MemoryUsedPercent: 60},
+		{CollectedAt: now, MemoryTotalBytes: 200, MemoryAvailableBytes: 50, MemoryUsedPercent: 75},
+	}}); err != nil {
+		t.Fatalf("replay metric batch: %v", err)
+	}
+	points, err := s.Metrics(node.ID, 10)
+	if err != nil || len(points) != 2 || points[0].MemoryTotalBytes != 200 || points[1].MemoryTotalBytes != 100 {
+		t.Fatalf("retained host metrics = %+v err=%v", points, err)
+	}
+	if err = s.RecordMetricBatch(node.ID, metrics.SnapshotBatch{Metrics: []metrics.Snapshot{{CollectedAt: now.Add(-2 * time.Hour), MemoryTotalBytes: 300}}}); err != nil {
+		t.Fatalf("expired replay should be acknowledged and discarded: %v", err)
+	}
+	points, err = s.Metrics(node.ID, 10)
+	if err != nil || len(points) != 2 {
+		t.Fatalf("expired replay changed retained metrics: points=%+v err=%v", points, err)
+	}
+	invalid := metrics.Snapshot{CollectedAt: now.Add(time.Minute * 2), MemoryTotalBytes: 400}
+	if err = s.RecordMetricBatch(node.ID, metrics.SnapshotBatch{Metrics: []metrics.Snapshot{{CollectedAt: now, MemoryTotalBytes: 500}, invalid}}); err == nil {
+		t.Fatal("batch with a future sample was accepted")
+	}
+	points, err = s.Metrics(node.ID, 10)
+	if err != nil || len(points) != 2 {
+		t.Fatalf("invalid batch partially committed: points=%+v err=%v", points, err)
+	}
+}
+
 func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "service-metrics.db"))
 	if err != nil {
