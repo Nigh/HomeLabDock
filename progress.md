@@ -14,6 +14,7 @@
 - GitHub Actions run [46601616078](https://github.com/Nigh/HomeLabDock/actions/runs/46601616078) passed for declared host metadata UI, Go race/vet, frontend checks/tests/build, Compose E2E, and Server/Client linux/amd64 and linux/arm64 image builds.
 - Service detail in topology now exposes its stable ID, declared type and host, description/purpose, runtime identity, criticality, tags, endpoints, ports, configuration references, health-check definition, and declared dependencies alongside independent observed health results. `npm ci`, all nine frontend tests, Svelte checks/build, `go test ./...`, `go vet ./...`, and the Impeccable detector passed locally.
 - GitHub Actions run [46602692437](https://github.com/Nigh/HomeLabDock/actions/runs/46602692437) passed host connectivity states across Go race/vet, frontend checks/tests/build, Compose E2E, and Server/Client linux/amd64 and linux/arm64 image builds.
+- GitHub Actions run [46603716268](https://github.com/Nigh/HomeLabDock/actions/runs/46603716268) passed for topology service detail fields, Go race/vet, frontend checks/tests/build, two-Client Compose E2E, and Server/Client linux/amd64 and linux/arm64 image builds.
 
 - Go Server, Client, and `labctl` binaries.
 - Svelte 5/Vite app embedded in the Go Server; xianii-theme tokens and license included.
