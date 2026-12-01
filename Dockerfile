@@ -29,7 +29,9 @@ FROM runtime-base AS runtime
 USER 10001:10001
 
 FROM runtime-base AS server-runtime
-RUN apk add --no-cache curl git jq openssh-client openssh-server ripgrep rsync zstd
+RUN apk add --no-cache age curl git jq openssh-client openssh-server ripgrep rsync sops zstd \
+ && age --version \
+ && sops --version
 USER 10001:10001
 
 FROM server-runtime AS server

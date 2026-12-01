@@ -87,8 +87,8 @@ func (s *Server) StartWorkspaceSSH(ctx context.Context) error {
 	}
 	configPath := filepath.Join(credentialsDir, "workspace_sshd_config")
 	config := fmt.Sprintf("Port %d\nListenAddress 0.0.0.0\nHostKey %q\nPidFile %q\n", port, hostKey, filepath.Join(runtimeDir, "workspace_sshd.pid")) +
-		"UsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nStrictModes yes\n" +
-		"AllowUsers homelabdock\nAuthorizedKeysFile " + strconv.Quote(keysPath) + "\nSetEnv HOMELABDOCK_SERVER=" + strconv.Quote(serverURL) + " HOMELABDOCK_ADMIN_TOKEN_FILE=" + strconv.Quote(tokenFile) + "\n" +
+		"PasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nStrictModes yes\n" +
+		"AllowUsers homelabdock\nAuthorizedKeysFile " + strconv.Quote(keysPath) + "\nSetEnv HOMELABDOCK_SERVER=" + strconv.Quote(serverURL) + " HOMELABDOCK_ADMIN_TOKEN_FILE=" + strconv.Quote(tokenFile) + " SOPS_AGE_KEY_FILE=" + strconv.Quote(filepath.Join(credentialsDir, "age-identity.txt")) + "\n" +
 		"AllowTcpForwarding no\nAllowAgentForwarding no\nPermitTunnel no\nX11Forwarding no\nSubsystem sftp internal-sftp\n"
 	if err = writeAtomic(configPath, []byte(config)); err != nil {
 		return err

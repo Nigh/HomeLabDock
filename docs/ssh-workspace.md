@@ -16,7 +16,7 @@ Restart the Server. It generates a distinct OpenSSH host key under `data/credent
 
 The OpenSSH user is a trusted Server administrator and shares the Server process UID. This grants access to the infrastructure workspace and local runtime data. OpenSSH session contents remain end-to-end encrypted; HomeLabDock records daemon authentication output but does not claim to audit every shell command.
 
-Workspace SSH sessions receive a loopback `HOMELABDOCK_SERVER` URL and the path to the protected current administrator credential file. `labctl status`, `labctl logs`, `labctl ssh-config`, and other online commands therefore work from this shell without copying the token into the session environment. `labctl` reads the token file for each invocation, so administrator token rotation takes effect for the next command. The ordinary runtime status files remain available under `runtime/status/` for direct `jq` inspection.
+Workspace SSH sessions receive a loopback `HOMELABDOCK_SERVER` URL, the path to the protected current administrator credential file, and `SOPS_AGE_KEY_FILE` pointing to the Server's private age identity. After `labctl secrets init`, the included SOPS and age commands can encrypt and decrypt files using the generated `.sops.yaml` rule without copying the identity. `labctl status`, `labctl logs`, `labctl ssh-config`, and other online commands therefore work from this shell without copying the token into the session environment. `labctl` reads the token file for each invocation, so administrator token rotation takes effect for the next command. The ordinary runtime status files remain available under `runtime/status/` for direct `jq` inspection.
 
 ## Cloudflare Tunnel access
 
@@ -33,7 +33,7 @@ Host homelabdock-workspace
     StrictHostKeyChecking yes
 ```
 
-Verify the fingerprint from the Server's trusted data directory with `ssh-keygen -lf data/credentials/workspace_ssh_host_ed25519_key.pub`, then add that public key under the `homelabdock-workspace` alias in the workstation's `known_hosts`. Keep strict host-key checking enabled. Connect with `ssh homelabdock-workspace`; the shell opens in the Git workspace and supports normal Git, OpenSSH client, `curl`, `jq`, `ripgrep`, `rsync`, `tar`, and Zstandard tools.
+Verify the fingerprint from the Server's trusted data directory with `ssh-keygen -lf data/credentials/workspace_ssh_host_ed25519_key.pub`, then add that public key under the `homelabdock-workspace` alias in the workstation's `known_hosts`. Keep strict host-key checking enabled. Connect with `ssh homelabdock-workspace`; the shell opens in the Git workspace and supports normal Git, OpenSSH client, `curl`, `jq`, `ripgrep`, `rsync`, `tar`, Zstandard, SOPS, and age tools.
 
 For example, after verifying the fingerprint through the trusted NAS filesystem:
 
