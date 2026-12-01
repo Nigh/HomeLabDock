@@ -4,7 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout';
+import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, linkRuntimeCandidates, nodeState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[]; maintenance?: boolean };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
@@ -14,7 +14,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   type Discovery = { host: string; collected_at: string; collector_status: string; collector_error?: string; services: RuntimeCandidate[]; connections?: Array<{ protocol: string; remote_address?: string; remote_port?: number; state: string; count: number }>; network_truncated?: boolean };
   type Health = { service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string; detail?: string };
   type Management = { source: string; destination: string; state: string; last_observation: string };
-  type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observedAt?: string };
+  type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[]; observedAt?: string };
   type GraphNode = Node<GraphData>;
   type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string };
   type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void };
@@ -80,12 +80,13 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     const text = query.trim().toLowerCase();
     const clientsByName = new Map(enrolled.map((node) => [node.name, node]));
     const discoveredByHost = new Map(discoveries.map((item) => [item.host, item]));
+    const runtimeLinks = linkRuntimeCandidates(hosts, services, discoveries);
     const matches = (value: string | undefined) => !text || value?.toLowerCase().includes(text);
     const hostServices = (host: Host) => showDeclared ? services.filter((service) => service.host_id === host.id) : [];
     const declaredHosts = showDeclared ? hosts.filter((host) => {
       const ownServices = hostServices(host);
       const candidates = showObserved && showCandidates ? discoveredByHost.get(host.name)?.services ?? [] : [];
-      const matchedService = ownServices.some((service) => matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`)) || candidates.some((service) => matches(`${service.name} ${service.runtime} ${service.image ?? ''}`));
+      const matchedService = ownServices.some((service) => matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`) || (runtimeLinks.byService.get(service.id) ?? []).some((candidate) => matches(`${candidate.name} ${candidate.runtime} ${candidate.image ?? ''}`))) || candidates.some((service) => matches(`${service.name} ${service.runtime} ${service.image ?? ''}`));
       return matches(`${host.name} ${host.hostname ?? ''} ${host.location ?? ''} ${host.id}`) || matchedService;
     }) : [];
     const byName = new Map(declaredHosts.map((host) => [host.name, host]));
@@ -106,21 +107,23 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     let candidateCount = 0;
     const columns = 3;
     const rowHeights = new Array(Math.ceil(hostModels.length / columns)).fill(210) as number[];
-    const childServices = new Map<string, Array<{ service?: Service; candidate?: RuntimeCandidate }>>();
+    const childServices = new Map<string, Array<{ service?: Service; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[] }>>();
     for (const model of hostModels) {
-      const items: Array<{ service?: Service; candidate?: RuntimeCandidate }> = [];
+      const items: Array<{ service?: Service; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[] }> = [];
       if (showDeclared && model.host) {
         for (const service of services.filter((item) => item.host_id === model.host?.id)) {
-          if (matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`) || matches(`${model.name} ${model.host.id}`)) items.push({ service });
+          const observed = runtimeLinks.byService.get(service.id) ?? [];
+          if (matches(`${service.name} ${service.id} ${service.purpose ?? ''} ${service.type}`) || observed.some((candidate) => matches(`${candidate.name} ${candidate.runtime} ${candidate.image ?? ''}`)) || matches(`${model.name} ${model.host.id}`)) items.push({ service, observed });
         }
       }
       if (showObserved && showCandidates && (model.host || model.client)) {
         const snapshot = discoveredByHost.get(model.name);
         for (const candidate of snapshot?.services ?? []) {
           if (candidateCount >= 100) break;
+          candidateCount++;
+          if (showDeclared && runtimeLinks.byCandidate.has(`${model.name}\0${candidate.id}`)) continue;
           if (matches(`${candidate.name} ${candidate.runtime} ${candidate.image ?? ''}`) || matches(`${model.name} ${model.host?.id ?? model.client?.id ?? ''}`)) {
             items.push({ candidate });
-            candidateCount++;
           }
         }
       }
@@ -197,7 +200,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
       for (const [serviceIndex, item] of visibleItems.entries()) {
         if (item.service) {
           const service = item.service;
-          graphNodes.push({ id: `service:${service.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'service', refID: service.id, name: service.name, subtitle: `${service.type}${service.runtime ? ` · ${service.runtime}` : ''}`, status: displayState(!!service.maintenance, serviceHealth(service, health)) } });
+          graphNodes.push({ id: `service:${service.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'service', refID: service.id, name: service.name, subtitle: `${service.type}${service.runtime ? ` · ${service.runtime}` : ''}`, status: displayState(!!service.maintenance, serviceHealth(service, health)), observed: item.observed } });
         } else if (item.candidate) {
           const candidate = item.candidate;
           const stale = Date.now() - new Date(discoveredByHost.get(model.name)?.collected_at ?? 0).getTime() > 180_000;
@@ -358,7 +361,33 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
             {/if}
           {:else if data.kind === 'service' || data.kind === 'external'}
             {@const service = services.find((item) => item.id === data.refID)}
-            {#if service}{@const probeNames = healthProbeNames(service, hosts)}{#if service.description}<p>{service.description}</p>{:else if service.purpose}<p>{service.purpose}</p>{/if}<dl><div><dt>Service ID</dt><dd>{service.id}</dd></div><div><dt>Type</dt><dd>{service.type}</dd></div><div><dt>Host</dt><dd>{service.external ? 'External' : service.host_id || 'Not declared'}</dd></div>{#if service.purpose}<div><dt>Purpose</dt><dd>{service.purpose}</dd></div>{/if}<div><dt>Runtime</dt><dd>{service.runtime || 'Not declared'}{service.runtime_id ? ` · ${service.runtime_id}` : ''}</dd></div><div><dt>Criticality</dt><dd>{service.criticality || 'Not declared'}</dd></div><div><dt>Tags</dt><dd>{service.tags?.join(', ') || 'Not declared'}</dd></div><div><dt>Endpoints</dt><dd>{service.endpoints?.join(', ') || 'Not declared'}</dd></div><div><dt>Ports</dt><dd>{service.ports?.join(', ') || 'Not declared'}</dd></div><div><dt>Configuration</dt><dd>{service.config_files?.join(', ') || 'Not declared'}</dd></div>{#if service.health_check}<div><dt>Health check</dt><dd>{service.health_check.type} · {service.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{service.health_check.timeout_seconds ? `${service.health_check.timeout_seconds}s` : '5s default'}</dd></div>{/if}<div><dt>Dependencies</dt><dd>{service.depends_on?.join(', ') || 'None declared'}</dd></div><div><dt>Declared state</dt><dd>{service.maintenance ? 'Maintenance' : 'Normal'}</dd></div><div><dt>Observed health</dt><dd>{prettyState(serviceHealth(service, health))}</dd></div>{#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}</dl><button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>{/if}
+            {#if service}
+              {@const probeNames = healthProbeNames(service, hosts)}
+              {#if service.description}<p>{service.description}</p>{:else if service.purpose}<p>{service.purpose}</p>{/if}
+              <dl>
+                <div><dt>Service ID</dt><dd>{service.id}</dd></div>
+                <div><dt>Type</dt><dd>{service.type}</dd></div>
+                <div><dt>Host</dt><dd>{service.external ? 'External' : service.host_id || 'Not declared'}</dd></div>
+                {#if service.purpose}<div><dt>Purpose</dt><dd>{service.purpose}</dd></div>{/if}
+                <div><dt>Runtime</dt><dd>{service.runtime || 'Not declared'}{service.runtime_id ? ` · ${service.runtime_id}` : ''}</dd></div>
+                {#if data.observed?.length}
+                  <div><dt>Matched runtime</dt><dd>{data.observed.map((item) => `${item.runtime_id} · ${item.state}${item.health ? ` · ${item.health}` : ''}`).join('; ')}</dd></div>
+                  <div><dt>Deployed image</dt><dd>{[...new Set(data.observed.map((item) => item.image).filter(Boolean))].join(', ') || 'Not reported'}</dd></div>
+                  <div><dt>Runtime observation</dt><dd>{data.observed.map((item) => new Date(item.observed_at).toLocaleString()).join('; ')}</dd></div>
+                {/if}
+                <div><dt>Criticality</dt><dd>{service.criticality || 'Not declared'}</dd></div>
+                <div><dt>Tags</dt><dd>{service.tags?.join(', ') || 'Not declared'}</dd></div>
+                <div><dt>Endpoints</dt><dd>{service.endpoints?.join(', ') || 'Not declared'}</dd></div>
+                <div><dt>Ports</dt><dd>{service.ports?.join(', ') || 'Not declared'}</dd></div>
+                <div><dt>Configuration</dt><dd>{service.config_files?.join(', ') || 'Not declared'}</dd></div>
+                {#if service.health_check}<div><dt>Health check</dt><dd>{service.health_check.type} · {service.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{service.health_check.timeout_seconds ? `${service.health_check.timeout_seconds}s` : '5s default'}</dd></div>{/if}
+                <div><dt>Dependencies</dt><dd>{service.depends_on?.join(', ') || 'None declared'}</dd></div>
+                <div><dt>Declared state</dt><dd>{service.maintenance ? 'Maintenance' : 'Normal'}</dd></div>
+                <div><dt>Observed health checks</dt><dd>{prettyState(serviceHealth(service, health))}</dd></div>
+                {#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}
+              </dl>
+              <button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>
+            {/if}
           {:else}
             <p>{data.subtitle}</p>
           {/if}

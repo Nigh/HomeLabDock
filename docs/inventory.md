@@ -32,7 +32,7 @@ services:
     host_id: home-nas
     type: web
     runtime: docker-compose
-    runtime_id: photos
+    runtime_id: photos/web # Compose project/service identity; stable across container replacement.
     purpose: private photo library
     config_files:
       - hosts/home-nas/photos/compose.yaml
@@ -88,7 +88,7 @@ connections:
     criticality: high
 ```
 
-Host `addresses` are explicit IP literals used to correlate recent socket observations; they are never resolved or guessed by HomeLabDock. Host and service IDs are stable references. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Optional intermediary connection IDs must refer to other declared connections. `underlying_transport` records the transport carrying the logical connection; `logical_dependency` distinguishes a dependency from a transport-only link. Connection IDs are unique among connections; an ID that collides with a service ID is rejected when that connection has a health check, so persisted probe results remain unambiguous.
+Host `addresses` are explicit IP literals used to correlate recent socket observations; they are never resolved or guessed by HomeLabDock. Host and service IDs are stable references. Runtime candidates link to declared services only when both the declared host and runtime identity match uniquely. Use the exact systemd unit, PM2 `namespace/name`, or process name as `runtime_id`; use Docker Compose `project/service`, with project-only matching allowed only when it currently identifies one unique Compose service; use a stable container name for standalone Docker. Ambiguous candidates remain separate and Docker container IDs are not stable declaration identities. External services use `external: true` and omit `host_id`. Connections may reference either a declared host or service; a service dependency can also be expressed with `depends_on`. Optional intermediary connection IDs must refer to other declared connections. `underlying_transport` records the transport carrying the logical connection; `logical_dependency` distinguishes a dependency from a transport-only link. Connection IDs are unique among connections; an ID that collides with a service ID is rejected when that connection has a health check, so persisted probe results remain unambiguous.
 
 An optional connection `health_check` supports HTTP, HTTPS, TCP, ICMP, and custom command checks. It runs once per minute from the source host (or the host that owns the source service) by default; use `probe_host_id` or `probe_host_ids` for other managed vantage points. A connection whose source is external must explicitly name a managed probe host. Process-presence and Docker Compose checks apply to services, not connections. Probe timeout defaults to five seconds and is capped at ten seconds, with the same per-probe-host limits as service checks. Results are stored by connection and probe node, shown separately from Client tunnel state, and become stale after three minutes. Custom commands use the same trust boundary and restrictions described below.
 

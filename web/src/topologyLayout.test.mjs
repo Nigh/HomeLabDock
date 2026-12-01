@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, linkRuntimeCandidates, nodeState, observedServiceLinks } from './topologyLayout.ts';
 
 test('declared maintenance is displayed without changing observed health', () => {
   assert.equal(displayState(true, 'down'), 'maintenance');
@@ -61,6 +61,45 @@ test('cycles and the nodes blocked behind them share a stable final layer', () =
   const layers = dependencyLayers(['root', 'loop-a', 'loop-b', 'child'], [['root', 'loop-a'], ['loop-a', 'loop-b'], ['loop-b', 'loop-a'], ['loop-b', 'child']]);
   assert.equal(layers.get('root'), 0);
   assert.deepEqual([layers.get('loop-a'), layers.get('loop-b'), layers.get('child')], [2, 2, 2]);
+});
+
+test('runtime candidates link to one declared service by host and stable identity', () => {
+  const hosts = [{ id: 'nas', name: 'home-nas' }, { id: 'vps', name: 'cn-vps' }];
+  const services = [
+    { id: 'photos', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos/web' },
+    { id: 'ssh', host_id: 'nas', runtime: 'systemd', runtime_id: 'ssh.service' },
+    { id: 'pm2-api', host_id: 'vps', runtime: 'pm2', runtime_id: 'apps/api' },
+  ];
+  const candidate = (id, name, runtime, runtime_id, extra = {}) => ({ id, name, runtime, runtime_id, state: 'running', observed_at: '2026-12-01T00:00:00Z', ...extra });
+  const discoveries = [
+    { host: 'home-nas', services: [
+      candidate('compose-replica-1', 'photos-web-1', 'docker', 'container-1', { compose_project: 'photos', compose_service: 'web' }),
+      candidate('ssh-candidate', 'ssh.service', 'systemd', 'ssh.service'),
+    ] },
+    { host: 'cn-vps', services: [candidate('pm2-candidate', 'api', 'pm2', 'apps/api')] },
+  ];
+  const links = linkRuntimeCandidates(hosts, services, discoveries);
+  assert.equal(links.byCandidate.get('home-nas\0compose-replica-1'), 'photos');
+  assert.equal(links.byCandidate.get('home-nas\0ssh-candidate'), 'ssh');
+  assert.equal(links.byCandidate.get('cn-vps\0pm2-candidate'), 'pm2-api');
+  assert.deepEqual(links.byService.get('photos').map((item) => item.id), ['compose-replica-1']);
+});
+
+test('ambiguous, cross-host, mismatched, and project-only multi-service candidates stay unlinked', () => {
+  const hosts = [{ id: 'nas', name: 'home-nas' }, { id: 'vps', name: 'cn-vps' }];
+  const services = [
+    { id: 'one', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos' },
+    { id: 'two', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos' },
+    { id: 'wrong-host', host_id: 'vps', runtime: 'systemd', runtime_id: 'ssh.service' },
+  ];
+  const candidate = (id, name, runtime, runtime_id, extra = {}) => ({ id, name, runtime, runtime_id, state: 'running', observed_at: '2026-12-01T00:00:00Z', ...extra });
+  const discoveries = [{ host: 'home-nas', services: [
+    candidate('compose-a', 'web', 'docker', 'container-a', { compose_project: 'photos', compose_service: 'web' }),
+    candidate('compose-b', 'db', 'docker', 'container-b', { compose_project: 'photos', compose_service: 'db' }),
+    candidate('ssh', 'ssh.service', 'systemd', 'ssh.service'),
+  ] }];
+  const links = linkRuntimeCandidates(hosts, services, discoveries);
+  assert.equal(links.byCandidate.size, 0);
 });
 
 test('observed TCP sockets link only fresh, unique declared service endpoints', () => {

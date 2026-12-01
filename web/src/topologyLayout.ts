@@ -63,6 +63,49 @@ export function connectionHealthProbeNames(
   return healthProbeNames({ host_id: sourceHostID, health_check: connection.health_check }, hosts);
 }
 
+export type RuntimeInventoryService = { id: string; host_id?: string; runtime?: string; runtime_id?: string };
+export type RuntimeInventoryHost = { id: string; name: string };
+export type RuntimeServiceCandidate = { id: string; runtime: string; runtime_id: string; name: string; state: string; observed_at: string; image?: string; health?: string; compose_project?: string; compose_service?: string };
+export type RuntimeDiscovery = { host: string; services: RuntimeServiceCandidate[] };
+export type RuntimeCandidateLinks = { byCandidate: Map<string, string>; byService: Map<string, RuntimeServiceCandidate[]> };
+
+export function linkRuntimeCandidates(
+  hosts: RuntimeInventoryHost[],
+  services: RuntimeInventoryService[],
+  discoveries: RuntimeDiscovery[],
+): RuntimeCandidateLinks {
+  const byCandidate = new Map<string, string>();
+  const byService = new Map<string, RuntimeServiceCandidate[]>();
+  for (const discovery of discoveries) {
+    const host = hosts.find((item) => item.name === discovery.host);
+    if (!host) continue;
+    const composeServices = new Map<string, Set<string>>();
+    for (const candidate of discovery.services) {
+      if (!candidate.compose_project || !candidate.compose_service) continue;
+      const names = composeServices.get(candidate.compose_project) ?? new Set<string>();
+      names.add(candidate.compose_service);
+      composeServices.set(candidate.compose_project, names);
+    }
+    for (const candidate of discovery.services) {
+      const matches = services.filter((service) => {
+        if (service.host_id !== host.id || !service.runtime || !service.runtime_id) return false;
+        const docker = candidate.runtime === 'docker' && ['docker', 'docker-compose'].includes(service.runtime);
+        if (!docker && service.runtime !== candidate.runtime) return false;
+        if (docker && candidate.compose_project && candidate.compose_service) {
+          const identity = `${candidate.compose_project}/${candidate.compose_service}`;
+          return service.runtime_id === identity || service.runtime_id === candidate.compose_project && composeServices.get(candidate.compose_project)?.size === 1;
+        }
+        return service.runtime_id === candidate.runtime_id || docker && service.runtime_id === candidate.name;
+      });
+      if (matches.length !== 1) continue;
+      const serviceID = matches[0].id;
+      byCandidate.set(`${discovery.host}\0${candidate.id}`, serviceID);
+      byService.set(serviceID, [...(byService.get(serviceID) ?? []), candidate]);
+    }
+  }
+  return { byCandidate, byService };
+}
+
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };
