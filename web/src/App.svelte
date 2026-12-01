@@ -834,9 +834,9 @@
             <span class="logs-range">{logRange === '1h' ? 'Last hour' : `Last ${logRange}`} · 100 per page</span>
           </form>
         {:else if view !== 'inventory' && view !== 'operations' && view !== 'git' && view !== 'settings'}<div class="map-toolbar">
-          <div class="view-tabs" role="tablist" aria-label="Infrastructure views">
-            <button role="tab" aria-selected={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
-            <button role="tab" aria-selected={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
+          <div class="view-tabs" role="group" aria-label="Infrastructure views">
+            <button type="button" aria-pressed={view === 'topology'} class:selected-tab={view === 'topology'} onclick={() => view = 'topology'}>Map view</button>
+            <button type="button" aria-pressed={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
           </div>
           <div class="map-tools">
             <label class="search-field"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.5"/><path d="m13 13 4 4"/></svg><span class="sr-only">Search hosts</span><input bind:value={query} placeholder="Search hosts" /></label>
@@ -896,15 +896,15 @@
           </section>
         {:else if view === 'inventory'}
           <section class="inventory-editor" aria-label="Declared inventory editor">
-            <div class="inventory-tabs" role="tablist" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button role="tab" aria-selected={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
+            <div class="inventory-tabs" role="group" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button type="button" aria-pressed={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
             {#if inventoryLoading}<div class="logs-empty">Loading inventory…</div>{:else}<label class="sr-only" for="inventory-yaml">Edit {inventoryFile}</label><textarea id="inventory-yaml" spellcheck="false" bind:value={inventoryFiles[inventoryFile]}></textarea>{/if}
             <div class="inventory-footer"><span class:inventory-error={inventoryMessage && inventoryMessage !== 'Saved and validated.'} role="status">{inventoryMessage || 'YAML is validated against known hosts, services, IDs, and connection references before writing.'}</span><button class="primary-button" onclick={() => void saveInventory()} disabled={inventorySaving || inventoryLoading}>{inventorySaving ? 'Saving…' : 'Validate and save'}</button></div>
           </section>
         {:else if view === 'operations'}
           <section class="operations-panel" aria-label="Operational knowledge editor">
-            <div class="operations-categories" role="tablist" aria-label="Operational knowledge categories">
+            <div class="operations-categories" role="group" aria-label="Operational knowledge categories">
               {#each [{id:'active',label:'Active issues'}, {id:'runbooks',label:'Runbooks'}, {id:'decisions',label:'Decisions'}] as category}
-                <button role="tab" aria-selected={operationCategory === category.id} class:active={operationCategory === category.id} onclick={() => chooseOperationCategory(category.id as OperationCategory)}>{category.label}</button>
+                <button type="button" aria-pressed={operationCategory === category.id} class:active={operationCategory === category.id} onclick={() => chooseOperationCategory(category.id as OperationCategory)}>{category.label}</button>
               {/each}
               <button class="primary-button operation-new" onclick={newOperation}>New file</button>
             </div>
