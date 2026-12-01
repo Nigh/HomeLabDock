@@ -160,6 +160,11 @@ workspace_ssh labctl status --json | jq -e '[.hosts[].name] | sort == ["e2e-cn",
 	echo "workspace SSH did not pick up the rotated administrator token" >&2
 	exit 1
 }
+workspace_ssh labctl secrets init >/dev/null
+workspace_ssh 'set -eu; temp=/tmp/homelabdock-sops-e2e.yaml; target=secrets/acceptance.sops.yaml; trap '\''rm -f "$temp" "$target"'\'' EXIT; printf "token: acceptance-placeholder\n" >"$temp"; sops --encrypt --filename-override "$PWD/$target" "$temp" >"$target"; grep -q "ENC\[AES256_GCM," "$target"; sops --decrypt "$target" | grep -q "token: acceptance-placeholder"' || {
+	echo "workspace SSH could not encrypt/decrypt with its private age identity" >&2
+	exit 1
+}
 
 checks_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/healthchecks?service_id=sample-web" |

@@ -22,6 +22,7 @@
 - Server administrative workspace images now include Alpine 3.22's maintained `sops` and `age` CLIs; the image build checks both versions so AI operators can use standard secret encryption tools over workspace SSH. Both packages are available in Alpine v3.22 community for amd64 and arm64; CI image builds validate target architectures.
 - Workspace SSH also sets `SOPS_AGE_KEY_FILE` to the protected identity path so standard SOPS commands work there without exporting or copying the private key; workstation usage remains documented separately.
 - Removed an unsupported `UsePAM` directive from the Alpine OpenSSH workspace configuration; validated `sshd -t`, then logged in with a pinned host key and public key and completed SOPS encrypt/decrypt over workspace SSH using the stored age identity. `go test ./...` and `go vet ./...` pass locally.
+- Compose E2E now permanently exercises the SOPS/age encryption round-trip over authenticated workspace SSH using a generated test identity and encrypted test file; plaintext stays in the temporary container filesystem, outside the Git workspace.
 - Recovery documentation now describes explicit single-endpoint Client switching, fencing the old Server, full-backup restore versus Git-only restore, and per-node re-enrollment while preserving Client queues by removing only `identity.json`.
 
 - Go Server, Client, and `labctl` binaries.

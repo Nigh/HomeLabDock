@@ -35,7 +35,7 @@ This stack runs one Server, two Clients, two isolated OpenSSH endpoints, a sampl
 
 The automated `make e2e-compose` acceptance additionally disconnects one Client container from the bridge network while leaving the Server and peer Client running. It verifies the disconnected state, queues a new log line in the isolated Client, reconnects the same container, and checks automatic reconnect and exactly-once log replay. This is a local link-loss simulation, not a test of Cloudflare or cross-border networks.
 
-Confirm both hosts appear connected. The following minimal service inventory declares `sample-web` as external and probes it from both managed network locations without claiming it runs on either host:
+Confirm both hosts appear connected. The Compose acceptance also logs into the administrative workspace SSH service with strict host-key checking, rotates the administrator token without restarting SSH, initializes SOPS/age, and encrypts/decrypts a test secret in the workspace. The following minimal service inventory declares `sample-web` as external and probes it from both managed network locations without claiming it runs on either host:
 
 ```yaml
 schema_version: 1
