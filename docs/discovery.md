@@ -128,7 +128,7 @@ WantedBy=timers.target
 
 Enable it with `systemctl enable --now homelabdock-systemd-user-snapshot.timer`. Its config is a root-to-user execution boundary: only list approved accounts. The script caps the snapshot at 32 users, 2,048 services, 32 metric queries per refresh, and 4 MiB; it stores only service metadata and sampled resource counters. Mount `/run/homelabdock-systemd-users:/run/homelabdock-systemd-users:ro` into the Client and set `HOMELABDOCK_SYSTEMD_USER_SNAPSHOT=/run/homelabdock-systemd-users/systemd-users.json`. Do not include the same account in this snapshot and `HOMELABDOCK_SYSTEMD_USER_DISCOVERY`, which already queries the Client process user's manager.
 
-Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. This is especially important on Synology DSM, where the socket path and permissions vary by installation.
+Docker socket collection is not available in the default Client Compose file; uncomment its optional mount and set the environment variable deliberately. The container runs as UID 10001, so if the socket is restricted to a host group, add its numeric GID as a supplementary group on the Client service. On Linux, inspect it with `stat -c '%g' /var/run/docker.sock`, then add `group_add: ["<that-gid>"]` under the Client service. This permission grants root-equivalent Docker daemon control; do not add the group unless that access is intentional. Synology DSM socket paths and permissions vary by installation.
 
 ## Optional PM2 discovery
 
