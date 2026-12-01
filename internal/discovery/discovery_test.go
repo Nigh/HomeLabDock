@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -696,6 +697,40 @@ func TestDockerCollectorReadsMetadataAndBoundedResourceMetricsFromUnixSocket(t *
 	}
 	if _, err = os.Stat(socket); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDockerDetailsRotatePastBatchCap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"RestartCount":1,"State":{}}`)
+	}))
+	defer server.Close()
+	address := strings.TrimPrefix(server.URL, "http://")
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}}}
+	containers := make([]containerSummary, maxDockerMetricSamples+1)
+	for i := range containers {
+		containers[i].ID = fmt.Sprintf("container-%03d", i)
+	}
+	docker := NewDocker("")
+	first, firstTruncated, err := docker.collectServiceDetails(context.Background(), client, "v1.44", containers, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondTruncated, err := docker.collectServiceDetails(context.Background(), client, "v1.44", containers, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool, len(containers))
+	for id := range first {
+		seen[id] = true
+	}
+	for id := range second {
+		seen[id] = true
+	}
+	if len(first) != maxDockerMetricSamples || len(second) != maxDockerMetricSamples || !firstTruncated || !secondTruncated || len(seen) != len(containers) {
+		t.Fatalf("Docker details batches: first=%d second=%d union=%d truncated=%t/%t", len(first), len(second), len(seen), firstTruncated, secondTruncated)
 	}
 }
 
