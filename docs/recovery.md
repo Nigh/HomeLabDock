@@ -38,10 +38,22 @@ If a Client credential is compromised, select that host in the UI and use **Revo
 
 If the Server is down, existing services continue running, but HomeLabDock reverse SSH is unavailable. Use any separately maintained LAN, VPN, direct SSH, or FRP route. The workspace keeps current machine-readable host, service, and connection state in `runtime/status/`, which is generated locally and excluded from Git. A compact `snapshots/state-YYYY-MM-DD.json` is committed with the workspace once per UTC day, with an update after inventory edits. Use the most recent snapshot as last-known context; it is not a substitute for checking the live host.
 
+### Explicitly switch Clients to a recovery Server
+
+Clients use exactly one `HOMELABDOCK_SERVER` URL and do not fail over automatically. Before activating a recovery Server, stop or fence the original Server so two controllers cannot accept node connections at once. After the recovery Server is ready, either point the existing Cloudflare hostname at it or change each Client's protected environment file to the recovery URL. For a Client deployed with `deploy/client.compose.yml`, update the `HOMELABDOCK_SERVER` value in the same `--env-file` used at deployment, then recreate it:
+
+```sh
+docker compose --env-file .env -f deploy/client.compose.yml up -d --force-recreate homelabdock-client
+```
+
+A full Server data restore preserves the node credential database, so existing Client `identity.json` files remain valid. A Git-only restore creates a fresh database and does not restore node credentials. In that case, enroll each host on the recovery Server, stop its Client, back up its `/data` volume, remove only `/data/identity.json`, set the new one-time `HOMELABDOCK_ENROLLMENT_TOKEN` in the protected Client environment file, and recreate the Client. Keeping the rest of `/data` preserves queued logs, telemetry, and collection cursors. Enrollment tokens and environment files must stay outside Git.
+
+When the original Server returns, keep Clients on the chosen active Server while reconciling workspace changes. Fetch and resolve Git divergence, decide which Server data set is authoritative, then change Client URLs or the Cloudflare origin explicitly. HomeLabDock does not automatically switch back or merge SQLite state between Servers.
+
 ## Git workspace restore
 
 A fresh Server can import the declared workspace from its private Git remote: install its repository Deploy Key and verified GitHub host key under `/data/credentials`, set `HOMELABDOCK_GIT_REMOTE`, start the Server, then use **Git → Sync now** or `labctl sync run`. See [Git setup](git-sync.md). Same-path local content that differs from the remote stops import and remains on disk for manual reconciliation.
 
-Git restores inventory, committed deployment files, `AGENTS.md`, operations notes, access metadata, and encrypted files already committed there. It does not restore SQLite node credentials, metric history, historical logs, uncommitted workspace content, or other Server data. Restore those from the full `/data` backup above, including `config/admin-token.json`. Automatic recovery endpoint activation is not implemented.
+Git restores inventory, committed deployment files, `AGENTS.md`, operations notes, access metadata, and encrypted files already committed there. It does not restore SQLite node credentials, metric history, historical logs, uncommitted workspace content, or other Server data. Restore those from the full `/data` backup above, including `config/admin-token.json`. Client recovery from a Git-only Server restore requires per-host re-enrollment as described above.
 
 If the old Server returns after offline edits, fetch and resolve any divergence manually before resuming synchronization. There is no automatic failover or split-brain controller. Existing managed services continue independently while HomeLabDock is unavailable.

@@ -56,7 +56,7 @@ Do not run `git push --force`. Resolve conflicts with normal Git tools, preservi
 
 The repository contains inventory, configuration, `AGENTS.md`, access metadata, operations knowledge, and daily compact last-known state snapshots. Current machine-readable status is generated under `runtime/status/` and ignored by Git. Clone or pull the repository on an operator workstation and use its documented direct/LAN/FRP SSH routes when the Server is down. Restore SOPS decryption separately from Git using the independently backed-up age identity.
 
-Restoring this workspace from Git on a fresh Server is available by configuring the same remote and credentials, then running a sync. Conflicting generated local files stop import rather than being discarded. This restores declared files only: historical logs, metrics, SQLite users and node credentials, and other data under the Server data directory require a separate backup. There is no automatic failover controller; do not point Clients at multiple Servers without explicitly changing configuration.
+Restoring this workspace from Git on a fresh Server is available by configuring the same remote and credentials, then running a sync. Conflicting generated local files stop import rather than being discarded. This restores declared files only: historical logs, metrics, SQLite users and node credentials, and other data under the Server data directory require a separate backup. Clients have one configured Server URL and no automatic failover; switching to a recovery Server is an explicit environment or Cloudflare-origin change. Follow the per-node re-enrollment procedure in [recovery](recovery.md) when node credentials were not restored.
 
 ## Current boundaries
 
