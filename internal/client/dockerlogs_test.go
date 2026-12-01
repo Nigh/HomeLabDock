@@ -44,11 +44,13 @@ func TestDockerLogCollectorPersistsCursorAndSuppressesReplayedRecords(t *testing
 	frames := append(dockerLogFrame(1, []byte(at.Format(time.RFC3339Nano)+" INFO started\n")), dockerLogFrame(2, []byte(at.Add(time.Second).Format(time.RFC3339Nano)+" ERROR failed\n"))...)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/" + dockerLogAPI + "/containers/json":
+		case "/version":
+			_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.52", "MinAPIVersion": "1.44"})
+		case "/v1.44/containers/json":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "container-123", "Names": []string{"/api"}, "State": "running", "Labels": map[string]string{"com.docker.compose.service": "api"}}})
-		case "/" + dockerLogAPI + "/containers/container-123/json":
+		case "/v1.44/containers/container-123/json":
 			_, _ = io.WriteString(w, `{"Config":{"Tty":false}}`)
-		case "/" + dockerLogAPI + "/containers/container-123/logs":
+		case "/v1.44/containers/container-123/logs":
 			_, _ = w.Write(frames)
 		default:
 			http.NotFound(w, r)

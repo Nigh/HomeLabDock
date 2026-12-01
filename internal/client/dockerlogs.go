@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,11 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/logs"
 )
 
 const (
-	dockerLogAPI      = "v1.41"
 	dockerLogBatch    = 128
 	dockerLogPageSize = 32
 	dockerLogMaxBytes = 4 << 20
@@ -76,16 +75,12 @@ func (c *dockerLogCollector) Collect(ctx context.Context) ([]logs.Record, error)
 	for _, id := range state.RecentIDs {
 		seenIDs[id] = struct{}{}
 	}
-	path, err := filepath.Abs(c.socket)
+	client, closeClient, apiVersion, err := discovery.NewDockerAPIClient(ctx, c.socket)
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", path)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
-	containers, err := listDockerLogContainers(ctx, client)
+	defer closeClient()
+	containers, err := listDockerLogContainers(ctx, client, apiVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +109,7 @@ func (c *dockerLogCollector) Collect(ctx context.Context) ([]logs.Record, error)
 			if container.State != "running" {
 				continue
 			}
-			cursor, err = inspectDockerLogContainer(ctx, client, container.ID, name)
+			cursor, err = inspectDockerLogContainer(ctx, client, apiVersion, container.ID, name)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("inspect Docker container %s: %w", container.ID[:min(12, len(container.ID))], err))
 				continue
@@ -123,7 +118,7 @@ func (c *dockerLogCollector) Collect(ctx context.Context) ([]logs.Record, error)
 			continue
 		}
 		cursor.Name = name
-		batch, latest, logErr := readDockerContainerLogs(ctx, client, container, cursor, dockerLogBatch-len(records))
+		batch, latest, logErr := readDockerContainerLogs(ctx, client, apiVersion, container, cursor, dockerLogBatch-len(records))
 		if logErr != nil {
 			failures = append(failures, fmt.Errorf("read Docker logs for %s: %w", container.ID[:min(12, len(container.ID))], logErr))
 			continue
@@ -164,8 +159,8 @@ func (c *dockerLogCollector) Commit() error {
 	return nil
 }
 
-func listDockerLogContainers(ctx context.Context, client *http.Client) ([]dockerLogContainer, error) {
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerLogAPI + "/containers/json"}
+func listDockerLogContainers(ctx context.Context, client *http.Client, apiVersion string) ([]dockerLogContainer, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/json"}
 	u.RawQuery = "all=1"
 	resp, err := dockerLogRequest(ctx, client, http.MethodGet, u.String())
 	if err != nil {
@@ -189,8 +184,8 @@ func listDockerLogContainers(ctx context.Context, client *http.Client) ([]docker
 	return containers, nil
 }
 
-func inspectDockerLogContainer(ctx context.Context, client *http.Client, id, name string) (dockerLogCursor, error) {
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerLogAPI + "/containers/" + url.PathEscape(id) + "/json"}
+func inspectDockerLogContainer(ctx context.Context, client *http.Client, apiVersion, id, name string) (dockerLogCursor, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(id) + "/json"}
 	resp, err := dockerLogRequest(ctx, client, http.MethodGet, u.String())
 	if err != nil {
 		return dockerLogCursor{}, err
@@ -210,8 +205,8 @@ func inspectDockerLogContainer(ctx context.Context, client *http.Client, id, nam
 	return dockerLogCursor{At: time.Now().UTC(), Name: name, TTY: inspect.Config.TTY}, nil
 }
 
-func readDockerContainerLogs(ctx context.Context, client *http.Client, container dockerLogContainer, cursor dockerLogCursor, limit int) ([]logs.Record, time.Time, error) {
-	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + dockerLogAPI + "/containers/" + url.PathEscape(container.ID) + "/logs"}
+func readDockerContainerLogs(ctx context.Context, client *http.Client, apiVersion string, container dockerLogContainer, cursor dockerLogCursor, limit int) ([]logs.Record, time.Time, error) {
+	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(container.ID) + "/logs"}
 	q := u.Query()
 	q.Set("stdout", "1")
 	q.Set("stderr", "1")

@@ -32,11 +32,12 @@ type Docker struct {
 
 func NewDocker(socket string) *Docker { return &Docker{socket: socket} }
 
-func (d *Docker) apiClient(ctx context.Context) (*http.Client, func(), string, error) {
-	if d.socket == "" {
+// NewDockerAPIClient opens a Docker Unix socket and negotiates a shared Engine API version.
+func NewDockerAPIClient(ctx context.Context, socket string) (*http.Client, func(), string, error) {
+	if socket == "" {
 		return nil, nil, "", fmt.Errorf("Docker discovery is disabled")
 	}
-	path, err := filepath.Abs(d.socket)
+	path, err := filepath.Abs(socket)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -50,6 +51,10 @@ func (d *Docker) apiClient(ctx context.Context) (*http.Client, func(), string, e
 		return nil, nil, "", err
 	}
 	return client, transport.CloseIdleConnections, version, nil
+}
+
+func (d *Docker) apiClient(ctx context.Context) (*http.Client, func(), string, error) {
+	return NewDockerAPIClient(ctx, d.socket)
 }
 
 func negotiateDockerAPIVersion(ctx context.Context, client *http.Client) (string, error) {
