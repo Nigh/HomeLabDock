@@ -3,6 +3,7 @@
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
   import { counterRate, counterRatePath } from './metricRate';
+  import { nodeState } from './topologyLayout';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
@@ -115,7 +116,7 @@
 
   const staleAfterMs = 90_000;
   const metricRangeMs = { '1h': 3_600_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, '365d': 31_536_000_000 };
-  const statusOf = (node: Node) => node.connected ? 'online' : Date.now() - new Date(node.last_seen).getTime() > staleAfterMs ? 'stale' : 'unknown';
+  const statusOf = (node: Node) => nodeState(node, Date.now(), staleAfterMs);
   const filteredNodes = $derived(nodes.filter((node) => {
     const matchesText = node.name.toLowerCase().includes(query.trim().toLowerCase());
     const status = statusOf(node);
@@ -126,7 +127,7 @@
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
   const selectedHost = $derived(inventoryHosts.find((host) => host.name === selectedNode?.name));
-  const managementLinks = $derived(nodes.map((node) => ({ source: node.name, destination: 'homelabdock-server', state: node.connected ? 'connected' : 'unknown', last_observation: node.last_seen })));
+  const managementLinks = $derived(nodes.map((node) => ({ source: node.name, destination: 'homelabdock-server', state: statusOf(node), last_observation: node.last_seen })));
 
   async function refresh() {
     if (!authenticated || document.hidden) return;
@@ -1054,10 +1055,11 @@
         </div>
 
         {#if selectedNode}
+          {@const selectedNodeStatus = statusOf(selectedNode)}
           <aside class="detail-panel" aria-label="Selected host details">
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
             <button class="icon-button close-detail" aria-label="Close host details" onclick={() => { selected = null; confirmingRevoke = false; }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
-            <dl><div><dt>Connection</dt><dd><i class:online={selectedNode.connected} class:unknown={!selectedNode.connected} class="status-dot"></i>{selectedNode.connected ? 'Connected' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{new Date(selectedNode.last_seen).toLocaleString()}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
+            <dl><div><dt>Connection</dt><dd><i class:online={selectedNodeStatus === 'online'} class:stale={selectedNodeStatus === 'stale'} class:unknown={selectedNodeStatus === 'unknown'} class="status-dot"></i>{selectedNodeStatus === 'online' ? 'Connected' : selectedNodeStatus === 'stale' ? 'Stale' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{new Date(selectedNode.last_seen).toLocaleString()}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
             {#if selectedHost}<section class="declared-host-details" aria-label="Declared host metadata"><h3>Declared metadata</h3><dl>
               {#if selectedHost.hostname}<div><dt>Hostname</dt><dd>{selectedHost.hostname}</dd></div>{/if}
               {#if selectedHost.description}<div><dt>Description</dt><dd>{selectedHost.description}</dd></div>{/if}

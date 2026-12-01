@@ -33,6 +33,12 @@ export function healthState(results: Array<{ state: string; checked_at: string }
   return 'degraded';
 }
 
+export function nodeState(node: { connected: boolean; last_seen: string }, now = Date.now(), staleAfterMs = 90_000): 'online' | 'stale' | 'unknown' {
+  if (node.connected) return 'online';
+  const age = now - Date.parse(node.last_seen);
+  return age > staleAfterMs ? 'stale' : 'unknown';
+}
+
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };

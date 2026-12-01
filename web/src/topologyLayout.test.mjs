@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dependencyLayers, healthState, observedServiceLinks } from './topologyLayout.ts';
+import { dependencyLayers, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+
+test('node connectivity separates online, stale, and unknown observations', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  assert.equal(nodeState({ connected: true, last_seen: '2026-11-30T00:00:00Z' }, now), 'online');
+  assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:57:59Z' }, now), 'stale');
+  assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:58:30Z' }, now), 'unknown');
+  assert.equal(nodeState({ connected: false, last_seen: '2026-12-01T00:01:00Z' }, now), 'unknown');
+  assert.equal(nodeState({ connected: false, last_seen: 'invalid' }, now), 'unknown');
+});
 
 test('health rollup preserves unknown, stale, and mixed vantage states', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');

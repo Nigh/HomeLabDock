@@ -4,7 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
-  import { dependencyLayers, healthState, observedServiceLinks } from './topologyLayout';
+import { dependencyLayers, healthState, nodeState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type ClientNode = { id: string; name: string; connected: boolean; last_seen: string };
@@ -192,9 +192,7 @@
       const items = childServices.get(model.key) ?? [];
       const collapsed = collapsedHosts.includes(model.key);
       const visibleItems = collapsed ? [] : items;
-      const connected = model.client?.connected ?? false;
-      const seen = model.client?.last_seen ? Date.now() - new Date(model.client.last_seen).getTime() : Infinity;
-      const hostStatus = connected ? 'online' : seen > 90_000 ? 'stale' : 'unknown';
+      const hostStatus = model.client ? nodeState(model.client) : 'unknown';
       graphNodes.push({ id: model.key, type: 'infra', position: hostPositions.get(model.key) ?? { x: 340, y: 28 }, width: 292, height: collapsed ? 58 : Math.max(82, 80 + visibleItems.length * 54), zIndex: 0, data: { kind: 'host', refID: model.host?.id ?? model.client?.id ?? model.key, name: model.name, subtitle: `${model.host?.location || model.host?.hostname || (model.host ? 'Declared host' : 'Discovered Client')}`, status: hostStatus, count: items.length, collapsed, toggle: () => toggleHost(model.key) } });
       for (const [serviceIndex, item] of visibleItems.entries()) {
         if (item.service) {
@@ -238,8 +236,9 @@
         const host = hosts.find((item) => item.name === link.source);
         const target = host ? hostNodes.get(host.id) : client ? hostNodes.get(client.id) : undefined;
         if (!target) continue;
-        const online = link.state === 'connected';
-        graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: online ? 'management · online' : 'management · unknown', style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
+        const online = link.state === 'connected' || link.state === 'online';
+        const label = online ? 'online' : link.state === 'stale' ? 'stale' : 'unknown';
+        graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: `management · ${label}`, style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
       }
     }
     if (showObserved && showCandidates && showDeclared && (relationshipFilter === 'all' || relationshipFilter === 'observed_network')) {
