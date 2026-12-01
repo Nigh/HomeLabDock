@@ -152,6 +152,45 @@ func TestSyncStopsOnDivergenceAndSecret(t *testing.T) {
 	if err = manager.scanStaged(context.Background()); err == nil {
 		t.Fatal("scanner accepted plaintext inside a SOPS-named file")
 	}
+	gitAt(t, workspace, "rm", "--cached", "-f", "secrets/prod.sops.yaml")
+	jsonSecret := filepath.Join(workspace, "secrets", "credentials.sops.json")
+	jsonCiphertext := `{"api_token":"ENC[AES256_GCM,data:abc123,iv:def456,tag:ghi789,type:str]","sops":{"version":"3.9.4","mac":"ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]"}}` + "\n"
+	if err = os.WriteFile(jsonSecret, []byte(jsonCiphertext), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, workspace, "add", "secrets/credentials.sops.json")
+	if err = manager.scanStaged(context.Background()); err != nil {
+		t.Fatalf("scanner rejected SOPS JSON ciphertext: %v", err)
+	}
+	if err = os.WriteFile(jsonSecret, []byte(`{"api_token":"super-secret-token-value-12345","sops":{"version":"3.9.4","mac":"ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, workspace, "add", "secrets/credentials.sops.json")
+	if err = manager.scanStaged(context.Background()); err == nil {
+		t.Fatal("scanner accepted plaintext credentials in an SOPS JSON document")
+	}
+}
+
+func TestSOPSCiphertextMetadataAcrossFormats(t *testing.T) {
+	formats := map[string]string{
+		"yaml":   "api_token: ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\nsops:\n  mac: ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\n",
+		"json":   `{"api_token":"ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]","sops":{"mac":"ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]"}}`,
+		"dotenv": "API_TOKEN=ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\nsops_version=3.9.4\nsops_mac=ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\n",
+		"ini":    "api_token = \"ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\"\n[sops]\nmac = \"ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\"\n",
+	}
+	for format, text := range formats {
+		if !isSOPSCiphertext(text) {
+			t.Errorf("SOPS %s ciphertext was not recognized", format)
+		}
+	}
+	for name, text := range map[string]string{
+		"missing metadata":      `api_token: ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]`,
+		"missing encrypted MAC": "api_token: ENC[AES256_GCM,data:x,iv:x,tag:x,type:str]\nsops:\n  version: 3.9.4\n",
+	} {
+		if isSOPSCiphertext(text) {
+			t.Errorf("SOPS-shaped file with %s was trusted", name)
+		}
+	}
 }
 
 func TestSyncImportsExistingRemoteIntoWorkspace(t *testing.T) {

@@ -33,7 +33,7 @@ SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" sops --encrypt --in-place se
 
 SOPS encrypts the existing YAML in place; do not stage it before encryption. Verify the file contains `ENC[AES256_GCM,...]` values and metadata, then let the Server's pre-commit scanner inspect it. To decrypt, use `sops secrets/database.sops.yaml` interactively or redirect output to a secure destination with restrictive permissions. Avoid placing decrypted copies in the workspace. SOPS/age prevents repository disclosure from revealing ciphertext contents, but a compromised running Server with access to the identity can decrypt them.
 
-The scanner permits ciphertext-shaped values only in files ending `.sops.yaml` that also contain SOPS metadata; plaintext credentials in such files are still blocked. The scanner is heuristic, blocks files over 1 MiB for review, and cannot guarantee detection of arbitrary secrets. Review all changes before committing.
+The scanner permits SOPS-shaped AES256_GCM values when the staged text also contains a format-level metadata marker and encrypted SOPS MAC. It recognizes the metadata layouts used by YAML, JSON, dotenv, and INI files without relying on the filename extension. Matched ciphertext is removed from the text passed to common credential checks, so plaintext values alongside SOPS metadata remain blocked, including quoted JSON keys. This is a structural heuristic, not cryptographic validation; it blocks files over 1 MiB for manual review and cannot guarantee detection of arbitrary secrets. Review all changes before committing.
 
 ## Browser SSH terminal
 

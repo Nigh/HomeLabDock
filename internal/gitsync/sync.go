@@ -45,8 +45,14 @@ type Sync struct {
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 var privateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 var knownSecretPattern = regexp.MustCompile(`(?i)(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})`)
-var assignmentPattern = regexp.MustCompile(`(?im)\b[A-Z0-9_-]*(?:password|passwd|secret|token|api[_-]?(?:key|token))[A-Z0-9_-]*\b\s*[:=]\s*["']?([^\s"']{16,})`)
+var assignmentPattern = regexp.MustCompile(`(?im)\b[A-Z0-9_-]*(?:password|passwd|secret|token|api[_-]?(?:key|token))[A-Z0-9_-]*\b["']?\s*[:=]\s*["']?([^\s"']{16,})`)
 var sopsCiphertextPattern = regexp.MustCompile(`ENC\[AES256_GCM,[^\]\r\n]+\]`)
+var sopsMetadataPattern = regexp.MustCompile(`(?im)(?:^\s*(?:sops\s*:|\[sops\]|sops_(?:version|mac|age|kms|gcp_kms|azure_kv|hc_vault|pgp)(?:_[A-Za-z0-9_]+)?\s*=)|"sops"\s*:)`)
+var sopsMACPattern = regexp.MustCompile(`(?im)(?:["']?mac["']?\s*[:=]\s*["']?ENC\[AES256_GCM,|sops_mac\s*=\s*["']?ENC\[AES256_GCM,)`)
+
+func isSOPSCiphertext(text string) bool {
+	return sopsCiphertextPattern.MatchString(text) && sopsMetadataPattern.MatchString(text) && sopsMACPattern.MatchString(text)
+}
 
 func New(cfg Config) (*Sync, error) {
 	if cfg.Workspace == "" || cfg.DataDir == "" {
@@ -351,7 +357,7 @@ func (s *Sync) scanStaged(ctx context.Context) error {
 			continue
 		}
 		text := data
-		if strings.HasSuffix(clean, ".sops.yaml") && strings.Contains(text, "sops:") {
+		if isSOPSCiphertext(text) {
 			text = sopsCiphertextPattern.ReplaceAllString(text, "<encrypted>")
 		}
 		if privateKeyPattern.MatchString(text) || knownSecretPattern.MatchString(text) || hasSecretAssignment(text) {
