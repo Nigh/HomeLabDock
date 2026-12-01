@@ -173,6 +173,19 @@ func (h *Hub) AuthenticatedNode(token string) (storage.Node, error) {
 	return h.store.Authenticate(token)
 }
 
+func (h *Hub) RequestCredentialRotation(id string) error {
+	return h.store.RequestCredentialRotation(id)
+}
+func (h *Hub) CredentialRotationRequested(token string) (bool, error) {
+	return h.store.CredentialRotationRequested(token)
+}
+func (h *Hub) CredentialRotationNode(token string) (storage.Node, bool, error) {
+	return h.store.CredentialRotationNode(token)
+}
+func (h *Hub) RotateCredential(token, next string) error {
+	return h.store.RotateCredential(token, next)
+}
+
 func (h *Hub) HealthChecks(serviceID string) ([]storage.ObservedHealth, error) {
 	return h.store.HealthChecks(serviceID)
 }

@@ -26,10 +26,11 @@ import (
 )
 
 type Node struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Connected bool      `json:"connected"`
-	LastSeen  time.Time `json:"last_seen"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Connected         bool      `json:"connected"`
+	LastSeen          time.Time `json:"last_seen"`
+	RotationRequested bool      `json:"rotation_requested,omitempty"`
 }
 
 type AuditEvent struct {
@@ -136,6 +137,10 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		db.Close()
 		return nil, err
 	}
+	if err = ensureNodeCredentialRotationSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS metrics_by_time ON metrics(collected_at)`); err != nil {
 		db.Close()
 		return nil, err
@@ -160,6 +165,28 @@ func OpenWithRetention(path string, logQuota int64, logRetention, metricRetentio
 		return nil, err
 	}
 	return &Store{db: db, logDir: logDir, logQuota: logQuota, logRetention: logRetention, metricRetention: metricRetention}, nil
+}
+
+func ensureNodeCredentialRotationSchema(db *sql.DB) error {
+	var exists int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=12`).Scan(&exists); err != nil || exists != 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`ALTER TABLE nodes ADD COLUMN previous_token_hash TEXT`,
+		`ALTER TABLE nodes ADD COLUMN rotation_requested INTEGER NOT NULL DEFAULT 0`,
+		`INSERT INTO schema_migrations(version) VALUES(12)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("node credential rotation migration: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func ensureAuditSchema(db *sql.DB) error {
@@ -367,6 +394,73 @@ func (s *Store) Authenticate(token string) (Node, error) {
 	return n, nil
 }
 
+func (s *Store) RequestCredentialRotation(id string) error {
+	result, err := s.db.Exec(`UPDATE nodes SET rotation_requested=1 WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return errors.New("node not found")
+	}
+	return nil
+}
+
+func (s *Store) CredentialRotationRequested(token string) (bool, error) {
+	var requested bool
+	var hash = auth.Hash(token)
+	err := s.db.QueryRow(`SELECT rotation_requested FROM nodes WHERE token_hash=? OR previous_token_hash=?`, hash, hash).Scan(&requested)
+	if err != nil {
+		return false, errors.New("invalid node credential")
+	}
+	return requested, nil
+}
+
+func (s *Store) CredentialRotationNode(token string) (Node, bool, error) {
+	var n Node
+	var last string
+	var active bool
+	err := s.db.QueryRow(`SELECT id,name,last_seen,rotation_requested,token_hash=? FROM nodes WHERE token_hash=? OR previous_token_hash=?`, auth.Hash(token), auth.Hash(token), auth.Hash(token)).Scan(&n.ID, &n.Name, &last, &n.RotationRequested, &active)
+	if err != nil {
+		return Node{}, false, errors.New("invalid node credential")
+	}
+	n.LastSeen, _ = time.Parse(time.RFC3339Nano, last)
+	return n, active, nil
+}
+
+// RotateCredential also accepts the exact same pending token after a lost HTTP response.
+func (s *Store) RotateCredential(token, next string) error {
+	if len(next) != 64 {
+		return errors.New("invalid replacement credential")
+	}
+	for _, c := range next {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return errors.New("invalid replacement credential")
+		}
+	}
+	oldHash, newHash := auth.Hash(token), auth.Hash(next)
+	if oldHash == newHash {
+		return errors.New("replacement credential must differ")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current, previous sql.NullString
+	var requested bool
+	if err = tx.QueryRow(`SELECT token_hash,previous_token_hash,rotation_requested FROM nodes WHERE token_hash=? OR previous_token_hash=?`, oldHash, oldHash).Scan(&current, &previous, &requested); err != nil {
+		return errors.New("invalid node credential")
+	}
+	if current.String == oldHash && requested {
+		if _, err = tx.Exec(`UPDATE nodes SET token_hash=?,previous_token_hash=?,rotation_requested=0 WHERE token_hash=? AND rotation_requested=1`, newHash, oldHash, oldHash); err != nil {
+			return err
+		}
+	} else if !(previous.Valid && previous.String == oldHash && current.String == newHash) {
+		return errors.New("credential rotation is not pending")
+	}
+	return tx.Commit()
+}
+
 func validNodeName(name string) bool {
 	if len(name) == 0 || len(name) > 128 {
 		return false
@@ -454,7 +548,7 @@ func (s *Store) Touch(id string) error {
 }
 
 func (s *Store) Nodes(online map[string]bool) ([]Node, error) {
-	rows, err := s.db.Query(`SELECT id,name,last_seen FROM nodes ORDER BY name`)
+	rows, err := s.db.Query(`SELECT id,name,last_seen,rotation_requested FROM nodes ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +557,7 @@ func (s *Store) Nodes(online map[string]bool) ([]Node, error) {
 	for rows.Next() {
 		var n Node
 		var t string
-		if err := rows.Scan(&n.ID, &n.Name, &t); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &t, &n.RotationRequested); err != nil {
 			return nil, err
 		}
 		n.LastSeen, _ = time.Parse(time.RFC3339Nano, t)

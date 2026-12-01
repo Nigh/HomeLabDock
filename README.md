@@ -13,6 +13,7 @@ HomeLabDock is a self-hosted connectivity and operations workspace for small hom
 - SQLite with WAL and numbered schema migrations.
 - Administrator login with HTTP-only, SameSite session cookies.
 - Per-host, name-scoped, single-use enrollment token with a 30-minute expiry; persistent Client token is stored as a hash by the Server and saved with mode `0600` by the Client.
+- Authenticated in-place Client credential rotation. A requested Client stages its replacement locally and retries safely if the Server's acknowledgement is lost; revocation remains available for immediate access removal.
 - Outbound Client WebSocket with protocol negotiation, yamux stream multiplexing, reconnect backoff, and bounded concurrency.
 - HTTP(S) telemetry collection runs independently of the WebSocket; existing enrolled Clients can upload observations, discovery, health checks, and queued logs while persistent WebSocket transport is unavailable. SSH still requires WebSocket.
 - Standard SSH byte-stream relay to the Client's configured endpoint and port only. SSH encryption and host keys remain end-to-end.
@@ -132,7 +133,7 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_SERVER` | Client, `labctl` | yes | Server base URL using `https://` in production or `http://` locally. |
 | `HOMELABDOCK_NODE_NAME` | Client | yes | Stable enrolled display name. |
 | `HOMELABDOCK_ENROLLMENT_TOKEN` | Client first start | first start only | One-time, host-scoped credential from the UI. |
-| `HOMELABDOCK_NODE_TOKEN` | Client | no | Optional persistent credential override; normally read from `/data/identity.json`. |
+| `HOMELABDOCK_NODE_TOKEN` | Client | no | Bootstrap credential override, used only before `/data/identity.json` exists. The persisted identity takes precedence so a rotated token survives restarts. |
 | `HOMELABDOCK_SSH_TARGET` | Client | no | Fixed TCP endpoint; default `127.0.0.1:22`. Requested ports must match this configured port. |
 | `HOMELABDOCK_TERMINAL_IDENTITY` | Server | no | Optional SSH private key for browser terminal sessions; file must be outside Git and mode `0600` or stricter. Interactive password auth also works when enabled on the host. |
 | `HOMELABDOCK_TERMINAL_KNOWN_HOSTS` | Server | no | Verified OpenSSH known_hosts file; default `/data/workspace/access/known_hosts`. Strict checking stays enabled. |

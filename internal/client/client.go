@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"github.com/Nigh/HomeLabDock/internal/auth"
 	"github.com/Nigh/HomeLabDock/internal/discovery"
 	"github.com/Nigh/HomeLabDock/internal/healthcheck"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
@@ -51,29 +52,31 @@ type Config struct {
 	OfflineQueueMB                                                               int
 }
 type identity struct {
-	NodeName string `json:"node_name"`
-	Token    string `json:"token"`
+	NodeName     string `json:"node_name"`
+	Token        string `json:"token"`
+	PendingToken string `json:"pending_token,omitempty"`
 }
 type Client struct {
-	cfg         Config
-	log         *slog.Logger
-	tokenMu     sync.RWMutex
-	token       string
-	sem         chan struct{}
-	metrics     *metrics.Collector
-	queue       *metricQueue
-	logQueue    *logQueue
-	fileLogs    *fileCollector
-	pm2Logs     *pm2LogCollector
-	dockerLogs  *dockerLogCollector
-	journalLogs *journalLogCollector
-	docker      *discovery.Docker
-	systemd     *discovery.Systemd
-	pm2         *discovery.PM2
-	process     *discovery.Process
-	frp         *discovery.FRP
-	network     *discovery.Network
-	http        *http.Client
+	cfg          Config
+	log          *slog.Logger
+	tokenMu      sync.RWMutex
+	token        string
+	pendingToken string
+	sem          chan struct{}
+	metrics      *metrics.Collector
+	queue        *metricQueue
+	logQueue     *logQueue
+	fileLogs     *fileCollector
+	pm2Logs      *pm2LogCollector
+	dockerLogs   *dockerLogCollector
+	journalLogs  *journalLogCollector
+	docker       *discovery.Docker
+	systemd      *discovery.Systemd
+	pm2          *discovery.PM2
+	process      *discovery.Process
+	frp          *discovery.FRP
+	network      *discovery.Network
+	http         *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -90,11 +93,15 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.DataDir == "" {
 		cfg.DataDir = "./data"
 	}
-	if cfg.Token == "" {
-		cfg.Token, err = loadIdentity(cfg.DataDir, cfg.Name)
-		if err != nil {
-			return nil, err
-		}
+	saved, err := loadIdentity(cfg.DataDir, cfg.Name)
+	if err != nil {
+		return nil, err
+	}
+	var pendingToken string
+	if saved.Token != "" {
+		cfg.Token, pendingToken = saved.Token, saved.PendingToken
+	} else if cfg.Token == "" {
+		cfg.Token = os.Getenv("HOMELABDOCK_ENROLLMENT_TOKEN")
 	}
 	if cfg.Token == "" {
 		return nil, errors.New("provide HOMELABDOCK_ENROLLMENT_TOKEN on first start")
@@ -137,7 +144,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	queueLimit := cfg.OfflineQueueMB << 20
 	pm2 := discovery.NewPM2(cfg.PM2Homes)
-	return &Client{cfg: cfg, log: log, token: cfg.Token, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemd(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (c *Client) authToken() string {
@@ -154,7 +161,7 @@ func (c *Client) setAuthToken(token string) {
 
 func (c *Client) Run(ctx context.Context) error {
 	var telemetry sync.WaitGroup
-	telemetry.Add(3)
+	telemetry.Add(4)
 	go func() { defer telemetry.Done(); c.collectMetrics(ctx) }()
 	go func() { defer telemetry.Done(); c.collectLogs(ctx) }()
 	go func() {
@@ -167,6 +174,7 @@ func (c *Client) Run(ctx context.Context) error {
 			authorized.Wait()
 		}
 	}()
+	go func() { defer telemetry.Done(); c.rotateCredentials(ctx) }()
 	defer telemetry.Wait()
 	delay := c.cfg.ReconnectMin
 	for {
@@ -310,6 +318,82 @@ func (c *Client) connect(ctx context.Context) error {
 			}
 		}()
 	}
+}
+
+func (c *Client) rotateCredentials(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		c.rotateCredential(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) rotateCredential(ctx context.Context) {
+	base, err := url.Parse(c.cfg.ServerURL)
+	if err != nil {
+		return
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/api/node/credential-rotation"
+	if c.pendingToken == "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+c.authToken())
+		setAccessHeaders(req)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return
+		}
+		var state struct {
+			Requested bool `json:"requested"`
+		}
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&state)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || !state.Requested {
+			return
+		}
+		c.pendingToken, err = auth.NewToken()
+		if err != nil {
+			return
+		}
+		if err = saveIdentity(c.cfg.DataDir, identity{NodeName: c.cfg.Name, Token: c.authToken(), PendingToken: c.pendingToken}); err != nil {
+			c.pendingToken = ""
+			c.log.Error("could not persist pending node credential rotation", "error", err)
+			return
+		}
+	}
+	body, _ := json.Marshal(struct {
+		Token string `json:"token"`
+	}{c.pendingToken})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base.String(), bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+c.authToken())
+	req.Header.Set("Content-Type", "application/json")
+	setAccessHeaders(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return
+	}
+	if err = saveIdentity(c.cfg.DataDir, identity{NodeName: c.cfg.Name, Token: c.pendingToken}); err != nil {
+		c.log.Error("could not persist rotated node credential", "error", err)
+		return
+	}
+	c.setAuthToken(c.pendingToken)
+	c.pendingToken = ""
+	c.log.Info("node credential rotated")
 }
 
 func (c *Client) collectHealthChecks(ctx context.Context) {
@@ -801,22 +885,22 @@ func bridge(ctx context.Context, a, b net.Conn) error {
 	return nil
 }
 
-func loadIdentity(dir, name string) (string, error) {
+func loadIdentity(dir, name string) (identity, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "identity.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return os.Getenv("HOMELABDOCK_ENROLLMENT_TOKEN"), nil
+		return identity{}, nil
 	}
 	if err != nil {
-		return "", err
+		return identity{}, err
 	}
 	var id identity
 	if err = json.Unmarshal(b, &id); err != nil {
-		return "", errors.New("invalid local identity file")
+		return identity{}, errors.New("invalid local identity file")
 	}
 	if id.NodeName != name {
-		return "", errors.New("local identity belongs to a different node name")
+		return identity{}, errors.New("local identity belongs to a different node name")
 	}
-	return id.Token, nil
+	return id, nil
 }
 func saveIdentity(dir string, id identity) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {

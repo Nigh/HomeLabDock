@@ -397,6 +397,51 @@ func TestEnrollmentIsScopedSingleUseAndRevocable(t *testing.T) {
 	}
 }
 
+func TestNodeCredentialRotationIsRetryableAndRejectsOldCredential(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "rotation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	enrollment, err := s.CreateEnrollment("rotate-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, old, err := s.EnrollWithToken(enrollment, "rotate-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Repeat("a", 64)
+	if err = s.RequestCredentialRotation(node.ID); err != nil {
+		t.Fatal(err)
+	}
+	requested, err := s.CredentialRotationRequested(old)
+	if err != nil || !requested {
+		t.Fatalf("rotation request = %v, %v", requested, err)
+	}
+	if err = s.RotateCredential(old, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Authenticate(old); err == nil {
+		t.Fatal("old credential remained authorized")
+	}
+	if requested, err = s.CredentialRotationRequested(old); err != nil || requested {
+		t.Fatalf("old credential rotation status = %v, %v", requested, err)
+	}
+	if got, err := s.Authenticate(next); err != nil || got.ID != node.ID {
+		t.Fatalf("new credential: node=%+v err=%v", got, err)
+	}
+	if err = s.RotateCredential(old, next); err != nil {
+		t.Fatalf("identical retry after lost response: %v", err)
+	}
+	if err = s.RotateCredential(old, strings.Repeat("b", 64)); err == nil {
+		t.Fatal("old credential selected a different replacement")
+	}
+	if err = s.RotateCredential(next, strings.Repeat("b", 64)); err == nil {
+		t.Fatal("unrequested rotation was accepted")
+	}
+}
+
 func TestLogsAreIndexedDurableAndDeduplicated(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(path)

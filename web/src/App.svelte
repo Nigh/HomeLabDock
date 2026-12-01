@@ -3,7 +3,7 @@
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
 
-  type Node = { id: string; name: string; connected: boolean; last_seen: string };
+  type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
   type OperationFile = { path: string; updated_at: string; size: number };
@@ -42,6 +42,7 @@
   let enrollmentError = $state('');
   let creatingEnrollment = $state(false);
   let confirmingRevoke = $state(false);
+  let requestingRotation = $state(false);
   let updatedAt = $state<Date | null>(null);
   let loading = $state(true);
   let logs = $state<LogEntry[]>([]);
@@ -676,6 +677,17 @@
     await refresh();
   }
 
+  async function requestCredentialRotation() {
+    if (!selectedNode || requestingRotation) return;
+    requestingRotation = true;
+    try {
+      const response = await fetch(`/api/nodes/${encodeURIComponent(selectedNode.id)}/credential-rotation`, { method: 'POST' });
+      if (!response.ok) error = 'Could not request Client credential rotation.';
+      else await refresh();
+    } catch { error = 'Could not request Client credential rotation.'; }
+    finally { requestingRotation = false; }
+  }
+
   function setTheme(next: 'xianii' | 'xianii-light') {
     theme = next;
     document.documentElement.dataset.theme = next;
@@ -1018,6 +1030,8 @@
             <p class="detail-note">These runtime observations are candidates and never overwrite declared inventory.</p>
             <button class="primary-button terminal-launch" type="button" onclick={openTerminal} disabled={!selectedNode.connected}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-11-2 12"/></svg>Open SSH terminal</button>
             <div class="revoke-actions">
+              {#if selectedNode.rotation_requested}<p role="status">This Client will rotate its credential on its next successful HTTPS check.</p>{/if}
+              <button class="text-button" onclick={() => void requestCredentialRotation()} disabled={requestingRotation || selectedNode.rotation_requested}>{selectedNode.rotation_requested ? 'Rotation requested' : requestingRotation ? 'Requesting rotation…' : 'Rotate Client credential'}</button>
               {#if confirmingRevoke}<p>This immediately revokes this Client credential.</p><button class="cancel-button" onclick={() => confirmingRevoke = false}>Cancel</button>{/if}
               <button class="revoke-button" onclick={() => void revokeSelected()}>{confirmingRevoke ? 'Confirm revoke' : 'Revoke Client access'}</button>
             </div>

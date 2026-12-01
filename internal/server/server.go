@@ -216,6 +216,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/discoveries", s.queryDiscoveries)
 	mux.HandleFunc("GET /api/discoveries/history", s.queryDiscoveryHistory)
 	mux.HandleFunc("GET /api/node/healthchecks", s.nodeHealthChecks)
+	mux.HandleFunc("GET /api/node/credential-rotation", s.nodeCredentialRotation)
+	mux.HandleFunc("POST /api/node/credential-rotation", s.rotateNodeCredential)
 	mux.HandleFunc("POST /api/node/healthchecks/results", s.ingestHealthChecks)
 	mux.HandleFunc("GET /api/healthchecks", s.queryHealthChecks)
 	mux.HandleFunc("GET /api/operations", s.listOperations)
@@ -234,6 +236,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/inventory", s.getInventory)
 	mux.HandleFunc("PUT /api/inventory/{file}", s.updateInventory)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
+	mux.HandleFunc("POST /api/nodes/{id}/credential-rotation", s.requestNodeCredentialRotation)
 	mux.HandleFunc("GET /api/dial", s.dial)
 	mux.HandleFunc("GET /api/terminal", s.terminal)
 	mux.Handle("/", webui.Handler())
@@ -312,6 +315,61 @@ func (s *Server) nodeHealthChecks(w http.ResponseWriter, r *http.Request) {
 		Schema int `json:"schema_version"`
 		Checks any `json:"checks"`
 	}{1, checks})
+}
+
+func (s *Server) nodeCredentialRotation(w http.ResponseWriter, r *http.Request) {
+	requested, err := s.hub.CredentialRotationRequested(hub.ParseBearer(r))
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Requested bool `json:"requested"`
+	}{requested})
+}
+
+func (s *Server) rotateNodeCredential(w http.ResponseWriter, r *http.Request) {
+	token := hub.ParseBearer(r)
+	node, currentCredential, authErr := s.hub.CredentialRotationNode(token)
+	if authErr != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var input struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.RotateCredential(token, input.Token); err != nil {
+		http.Error(w, "credential rotation rejected", http.StatusUnauthorized)
+		return
+	}
+	if currentCredential && node.RotationRequested {
+		s.recordAudit("node.credential.rotated", node.ID, "success")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) requestNodeCredentialRotation(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.hub.RequestCredentialRotation(id); err != nil {
+		http.Error(w, "could not request credential rotation", http.StatusNotFound)
+		return
+	}
+	s.recordAudit("node.credential.rotation.requested", id, "success")
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (s *Server) ingestHealthChecks(w http.ResponseWriter, r *http.Request) {
