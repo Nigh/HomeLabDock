@@ -201,6 +201,25 @@ for _ in $(seq 1 90); do
 done
 [ "$ready" -eq 1 ] || { echo "offline Client log was not durably replayed after reconnect" >&2; exit 1; }
 
+node_disconnected() {
+	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
+		jq -e '[.nodes[] | select(.name == "e2e-cn" and .connected == false)] | length == 1' >/dev/null
+}
+compose stop client-cn
+ready=0
+for _ in $(seq 1 30); do
+	if node_disconnected; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "disconnected Client was not represented as disconnected" >&2; exit 1; }
+compose start client-cn
+ready=0
+for _ in $(seq 1 90); do
+	if node_ready; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "restarted Client did not reconnect" >&2; exit 1; }
+
 HOMELABDOCK_BACKUP_DATA_DIR="$tmp/data" sh "$root/scripts/backup.sh" "$tmp/server-backup.tar.gz"
 docker run --rm --user 0:0 --network none -v "$tmp/data:/data" --entrypoint sh homelabdock/server:e2e \
 	-ec 'printf "created after backup\n" > /data/restore-sentinel'
@@ -222,4 +241,4 @@ done
 [ "$ready" -eq 1 ] || { echo "health checks did not recover after Server restore" >&2; exit 1; }
 ssh_node e2e-cn 'printf restored-ssh-ok' | grep -Fx 'restored-ssh-ok' >/dev/null
 
-echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, and Server backup/restore recovered the workspace and Client connections."
+echo "Compose e2e passed: two Clients online, health checks healthy from both vantage points, SSH/SCP verified through both reverse streams, a managed service remained available during a Server outage, an offline log was buffered and replayed, Client disconnection and recovery were visible, and Server backup/restore recovered the workspace and Client connections."
