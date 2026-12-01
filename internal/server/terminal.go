@@ -143,6 +143,12 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	case <-inputDone:
 	case <-outputDone:
 	case <-waitDone:
+		drain := time.NewTimer(2 * time.Second)
+		select {
+		case <-outputDone:
+		case <-drain.C:
+		}
+		drain.Stop()
 	}
 	cancel()
 	_ = master.Close()

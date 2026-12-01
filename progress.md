@@ -9,6 +9,7 @@
 - One-time per-host token, 30-minute expiry, hashed verifiers, persistent Client credential, revoke operation.
 - In-place Client credential rotation with authenticated admin request, a persisted Client-side pending credential, and idempotent retry for lost HTTP responses; old credentials do not retain general API authority. Immediate revoke is unchanged.
 - Docker Engine API version negotiation now selects a version supported by both the daemon and Client, covering Engine API v1.40–v1.44; regression tests include Docker 29's v1.44 minimum and older v1.40/v1.41 daemons.
+- Browser terminal now drains bounded PTY output after the OpenSSH process exits, preserving final errors such as strict host-key rejection; the race-enabled OpenSSH/SCP integration case passed five consecutive runs.
 - Outbound WSS Client, protocol negotiation, yamux streams, bounded stream counts, reconnect backoff.
 - Client telemetry collectors start independently of WSS and use authenticated HTTP(S) endpoints, so enrolled nodes continue observations when a proxy allows HTTP but blocks persistent WebSockets; host metrics and logs remain queued through HTTP outages, while discovery and health checks refresh on their next cycle. A test verifies metrics and discovery continue when every WebSocket attempt fails.
 - Client concurrent SSH stream limit is configurable per node from 1 to 256 (32 default), with bounded admission and configuration validation; Server admission allows the same maximum.
