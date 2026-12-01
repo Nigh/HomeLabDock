@@ -159,6 +159,34 @@ func TestWriteTailFrameBoundsSlowWriters(t *testing.T) {
 	}
 }
 
+type stalledTailWriter struct{ net.Conn }
+
+func (w *stalledTailWriter) Header() http.Header { return make(http.Header) }
+func (w *stalledTailWriter) WriteHeader(int)     {}
+func (w *stalledTailWriter) Flush()              {}
+func (w *stalledTailWriter) SetWriteDeadline(deadline time.Time) error {
+	if deadline.IsZero() {
+		return w.Conn.SetWriteDeadline(time.Time{})
+	}
+	return w.Conn.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
+}
+
+func TestWriteTailFrameExitsWhenReaderStalls(t *testing.T) {
+	writerConn, readerConn := net.Pipe()
+	defer writerConn.Close()
+	defer readerConn.Close()
+	result := make(chan error, 1)
+	go func() { result <- writeTailFrame(&stalledTailWriter{Conn: writerConn}, "blocked frame") }()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("tail write succeeded while the reader was stalled")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tail write remained blocked past its deadline")
+	}
+}
+
 func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 	admin := strings.Repeat("a", 40)
 	app, err := New(t.TempDir(), admin, false, nilLogger())
