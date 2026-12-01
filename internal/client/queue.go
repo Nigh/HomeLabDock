@@ -134,6 +134,7 @@ func (q *jsonLineQueue[T]) FlushBatch(ctx context.Context, batchSize int, send f
 	batchLines := make([][]byte, 0, batchSize)
 	failed := false
 	var sendErr error
+	dropped := 0
 	flush := func() {
 		if len(batch) == 0 || failed {
 			return
@@ -160,10 +161,11 @@ func (q *jsonLineQueue[T]) FlushBatch(ctx context.Context, batchSize int, send f
 					}
 				} else {
 					flush()
-					if !failed {
-						failed, sendErr = true, err
+					if failed {
+						remaining = append(remaining, line...)
+					} else {
+						dropped++
 					}
-					remaining = append(remaining, line...)
 				}
 			} else {
 				remaining = append(remaining, line...)
@@ -188,6 +190,11 @@ func (q *jsonLineQueue[T]) FlushBatch(ctx context.Context, batchSize int, send f
 	}
 	if !failed {
 		remaining = nil
+	}
+	if dropped > 0 {
+		if err = q.addDropped(dropped); err != nil {
+			return err
+		}
 	}
 	if err = q.writeAtomic(q.path(), remaining); err != nil {
 		return err

@@ -110,6 +110,27 @@ func TestMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
 	}
 }
 
+func TestMetricQueueSkipsCorruptRowsAndKeepsFollowingSamples(t *testing.T) {
+	q := newMetricQueue(t.TempDir(), 1<<20)
+	valid, err := json.Marshal(metrics.Snapshot{MemoryTotalBytes: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(q.path(), append(append([]byte("{truncated}\n"), valid...), '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	if err = q.Flush(context.Background(), func(_ context.Context, sample metrics.Snapshot) error {
+		got = append(got, sample.MemoryTotalBytes)
+		return nil
+	}); err != nil || len(got) != 1 || got[0] != 42 {
+		t.Fatalf("valid samples after corrupt row = %v, err=%v", got, err)
+	}
+	if dropped, err := q.DrainDropped(); err != nil || dropped != 1 {
+		t.Fatalf("corrupt row drop count=%d err=%v", dropped, err)
+	}
+}
+
 func TestServiceMetricQueueBatchesAndRetainsUnacknowledgedSamples(t *testing.T) {
 	q := newServiceMetricQueue(t.TempDir(), 1<<20)
 	for index := range 3 {

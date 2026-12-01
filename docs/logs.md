@@ -12,7 +12,7 @@ Journal messages and metadata are untrusted input. HomeLabDock escapes them in t
 
 ## File and Docker sources
 
-Configured files start at EOF on first observation, then collect complete lines incrementally. Docker collection requires access to the Docker Engine socket, which grants extensive control over the host daemon; discovery and logs share the daemon-negotiated Docker API version (v1.40–v1.44). It starts at first observation and does not backfill old logs. The local offline queue is bounded to 8 MiB by default and drops oldest records when full, reporting the dropped count after reconnection.
+Configured files start at EOF on first observation, then collect complete lines incrementally. Docker collection requires access to the Docker Engine socket, which grants extensive control over the host daemon; discovery and logs share the daemon-negotiated Docker API version (v1.40–v1.44). It starts at first observation and does not backfill old logs. The local offline queue is bounded to 8 MiB by default and drops oldest records when full, reporting the dropped count after reconnection. Corrupt JSONL rows are counted and skipped so they cannot wedge later uploads.
 
 ## PM2 logs
 

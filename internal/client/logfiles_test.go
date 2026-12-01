@@ -299,3 +299,26 @@ func TestLogQueueDropsOldestAtConfiguredLimit(t *testing.T) {
 		t.Fatalf("dropped count=%d err=%v", dropped, err)
 	}
 }
+
+func TestLogQueueSkipsCorruptRowsAndKeepsFollowingRecords(t *testing.T) {
+	q := newLogQueue(t.TempDir(), 1<<20)
+	valid, err := json.Marshal(logs.Record{Message: "survives"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(q.path(), append(append([]byte("{truncated}\n"), valid...), '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err = q.Flush(context.Background(), func(_ context.Context, records []logs.Record) error {
+		for _, record := range records {
+			got = append(got, record.Message)
+		}
+		return nil
+	}); err != nil || len(got) != 1 || got[0] != "survives" {
+		t.Fatalf("valid logs after corrupt row = %v, err=%v", got, err)
+	}
+	if dropped, err := q.DrainDropped(); err != nil || dropped != 1 {
+		t.Fatalf("corrupt log row drop count=%d err=%v", dropped, err)
+	}
+}

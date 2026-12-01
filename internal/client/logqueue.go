@@ -81,13 +81,17 @@ func (q *logQueue) trim() error {
 	if err = writeBytesAtomic(q.path(), data); err != nil {
 		return err
 	}
+	return q.addDropped(dropped)
+}
+
+func (q *logQueue) addDropped(n int) error {
 	current := 0
-	if old, readErr := os.ReadFile(q.droppedPath()); readErr == nil {
+	if old, err := os.ReadFile(q.droppedPath()); err == nil {
 		current, _ = strconv.Atoi(strings.TrimSpace(string(old)))
-	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return readErr
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return writeBytesAtomic(q.droppedPath(), []byte(strconv.Itoa(current+dropped)+"\n"))
+	return writeBytesAtomic(q.droppedPath(), []byte(strconv.Itoa(current+n)+"\n"))
 }
 
 func (q *logQueue) DrainDropped() (int, error) {
@@ -129,6 +133,7 @@ func (q *logQueue) FlushBatch(ctx context.Context, batchSize int, send func(cont
 	batchBytes := 0
 	failed := false
 	var sendErr error
+	dropped := 0
 	flush := func() {
 		if len(batch) == 0 || failed {
 			return
@@ -146,14 +151,12 @@ func (q *logQueue) FlushBatch(ctx context.Context, batchSize int, send func(cont
 		if len(line) > 0 {
 			var record logs.Record
 			if json.Unmarshal(line, &record) != nil {
-				failed = true
-				sendErr = errors.New("offline log queue contains invalid JSON")
-				for _, queued := range lines {
-					remaining.Write(queued)
+				flush()
+				if failed {
+					remaining.Write(line)
+				} else {
+					dropped++
 				}
-				lines = nil
-				batch = nil
-				remaining.Write(line)
 			} else if failed {
 				remaining.Write(line)
 			} else {
@@ -176,6 +179,11 @@ func (q *logQueue) FlushBatch(ctx context.Context, batchSize int, send func(cont
 	flush()
 	if closeErr := f.Close(); closeErr != nil {
 		return closeErr
+	}
+	if dropped > 0 {
+		if err = q.addDropped(dropped); err != nil {
+			return err
+		}
 	}
 	if err = writeBytesAtomic(q.path(), remaining.Bytes()); err != nil {
 		return err
