@@ -82,6 +82,36 @@ func TestNetworkCollectorAggregatesAndValidatesSnapshot(t *testing.T) {
 	}
 }
 
+func TestNetworkCollectorAttributesSocketOwners(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "proc")
+	if err := os.MkdirAll(filepath.Join(root, "net"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "123", "fd"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := "sl local_address rem_address st\n0: 0100007F:1F90 08080808:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 42\n"
+	if err := os.WriteFile(filepath.Join(root, "net", "tcp"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "123", "comm"), []byte("nginx\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("socket:[42]", filepath.Join(root, "123", "fd", "7")); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := NewNetwork(root).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Connections) != 1 || len(snapshot.Connections[0].Processes) != 1 || snapshot.Connections[0].Processes[0] != "nginx" {
+		t.Fatalf("socket owner was not attributed: %+v", snapshot.Connections)
+	}
+	if err := snapshot.Validate(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNetworkAggregationCapsGroups(t *testing.T) {
 	rows := make([]NetworkConnection, maxNetRecords+1)
 	for i := range rows {

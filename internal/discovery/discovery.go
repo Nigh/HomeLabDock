@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Service struct {
@@ -137,6 +138,14 @@ func (s Snapshot) Validate(now time.Time) error {
 			}
 		} else if net.ParseIP(connection.RemoteAddress) == nil || connection.RemotePort < 1 {
 			return fmt.Errorf("connected network endpoint at index %d has no remote address", i)
+		}
+		if len(connection.Processes) > maxSocketOwners {
+			return fmt.Errorf("network connection at index %d has too many process names", i)
+		}
+		for _, process := range connection.Processes {
+			if process == "" || len(process) > 15 || strings.ContainsFunc(process, unicode.IsControl) {
+				return fmt.Errorf("invalid process name on network connection at index %d", i)
+			}
 		}
 	}
 	seen := make(map[string]bool, len(s.Services))
