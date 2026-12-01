@@ -39,6 +39,15 @@ export function nodeState(node: { connected: boolean; last_seen: string }, now =
   return age > staleAfterMs ? 'stale' : 'unknown';
 }
 
+export function healthProbeNames(
+  service: { host_id?: string; health_check?: { probe_host_id?: string; probe_host_ids?: string[] } },
+  hosts: Array<{ id: string; name: string }>,
+): string[] {
+  const check = service.health_check;
+  const ids = check?.probe_host_ids?.length ? check.probe_host_ids : check?.probe_host_id ? [check.probe_host_id] : service.host_id ? [service.host_id] : [];
+  return ids.map((id) => hosts.find((host) => host.id === id)?.name ?? id);
+}
+
 export type ObservedSocket = { protocol: string; remote_address?: string; remote_port?: number; state: string; count: number };
 export type ObservedSocketSnapshot = { host: string; collected_at: string; collector_status: string; connections?: ObservedSocket[] };
 export type ObservedServiceLink = { sourceHostID: string; sourceName: string; serviceID: string; protocol: string; port: number; count: number; observedAt: string };

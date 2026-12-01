@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dependencyLayers, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
+import { dependencyLayers, healthProbeNames, healthState, nodeState, observedServiceLinks } from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');
@@ -9,6 +9,13 @@ test('node connectivity separates online, stale, and unknown observations', () =
   assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:58:30Z' }, now), 'unknown');
   assert.equal(nodeState({ connected: false, last_seen: '2026-12-01T00:01:00Z' }, now), 'unknown');
   assert.equal(nodeState({ connected: false, last_seen: 'invalid' }, now), 'unknown');
+});
+
+test('health probes show declared host names and default to the service host', () => {
+  const hosts = [{ id: 'cn', name: 'cn-vps' }, { id: 'us', name: 'us-vps' }];
+  assert.deepEqual(healthProbeNames({ host_id: 'cn', health_check: {} }, hosts), ['cn-vps']);
+  assert.deepEqual(healthProbeNames({ health_check: { probe_host_ids: ['us', 'missing'] } }, hosts), ['us-vps', 'missing']);
+  assert.deepEqual(healthProbeNames({ health_check: { probe_host_ids: [], probe_host_id: 'cn' } }, hosts), ['cn-vps']);
 });
 
 test('health rollup preserves unknown, stale, and mixed vantage states', () => {
