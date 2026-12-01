@@ -18,6 +18,7 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 		}
 	}
 	put("stat", "cpu 100 0 100 700 100 0 0 0\ncpu0 1 0 1 2 0 0 0 0\n")
+	put("diskstats", "   8       0 sda 100 0 20 1 200 0 30 2 0 0 0\n 259       0 nvme0n1 10 0 4 1 20 0 8 1 0 0 0\n")
 	put("meminfo", "MemTotal:       100000 kB\nMemAvailable:    40000 kB\n")
 	put("loadavg", "0.15 0.10 0.05 1/100 20\n")
 	put("uptime", "12345.5 50000.0\n")
@@ -44,11 +45,22 @@ func TestCollectorReadsHostProcAndCalculatesCPUFromTwoSamples(t *testing.T) {
 	if second.NetworkReceivedBytes != 4106 || second.NetworkSentBytes != 8212 {
 		t.Fatalf("unexpected network sample: %+v", second)
 	}
+	if second.DiskReadBytes != 24*512 || second.DiskWriteBytes != 38*512 {
+		t.Fatalf("unexpected disk I/O sample: %+v", second)
+	}
 	if second.UptimeSeconds != 12345.5 || second.Load1 != 0.15 {
 		t.Fatalf("unexpected runtime sample: %+v", second)
 	}
 	disk, err := NewCollector(root, t.TempDir()).Collect()
 	if err != nil || disk.DiskTotalBytes == 0 || disk.DiskAvailableBytes == 0 || disk.DiskUsedPercent == nil {
 		t.Fatalf("optional filesystem metrics unavailable: %+v err=%v", disk, err)
+	}
+}
+
+func TestParseDiskStatsRejectsMalformedCounters(t *testing.T) {
+	for _, input := range []string{"8 0 sda 0", "8 0 sda 0 0 nope 0 0 0 1 0"} {
+		if _, _, err := parseDiskStats([]byte(input)); err == nil {
+			t.Fatalf("expected invalid diskstats input to fail: %q", input)
+		}
 	}
 }

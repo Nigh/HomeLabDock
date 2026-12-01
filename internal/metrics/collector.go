@@ -24,6 +24,8 @@ type Snapshot struct {
 	UptimeSeconds        float64   `json:"uptime_seconds"`
 	NetworkReceivedBytes uint64    `json:"network_received_bytes"`
 	NetworkSentBytes     uint64    `json:"network_sent_bytes"`
+	DiskReadBytes        uint64    `json:"disk_read_bytes,omitempty"`
+	DiskWriteBytes       uint64    `json:"disk_write_bytes,omitempty"`
 	DiskTotalBytes       uint64    `json:"disk_total_bytes,omitempty"`
 	DiskAvailableBytes   uint64    `json:"disk_available_bytes,omitempty"`
 	DiskUsedPercent      *float64  `json:"disk_used_percent,omitempty"`
@@ -98,6 +100,11 @@ func (c *Collector) Collect() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if diskStats, readErr := os.ReadFile(filepath.Join(c.procRoot, "diskstats")); readErr == nil {
+		if s.DiskReadBytes, s.DiskWriteBytes, err = parseDiskStats(diskStats); err != nil {
+			return Snapshot{}, err
+		}
+	}
 	if c.diskRoot != "" {
 		var stat syscall.Statfs_t
 		if err = syscall.Statfs(c.diskRoot, &stat); err != nil {
@@ -112,6 +119,33 @@ func (c *Collector) Collect() (Snapshot, error) {
 		}
 	}
 	return s, nil
+}
+
+func parseDiskStats(data []byte) (uint64, uint64, error) {
+	var readSectors, writeSectors uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) < 10 {
+			return 0, 0, errors.New("invalid /proc/diskstats record")
+		}
+		read, readErr := strconv.ParseUint(fields[5], 10, 64)
+		written, writeErr := strconv.ParseUint(fields[9], 10, 64)
+		if readErr != nil || writeErr != nil {
+			return 0, 0, errors.New("invalid /proc/diskstats counter")
+		}
+		if read > ^uint64(0)-readSectors || written > ^uint64(0)-writeSectors {
+			return 0, 0, errors.New("/proc/diskstats counter overflow")
+		}
+		readSectors += read
+		writeSectors += written
+	}
+	if readSectors > ^uint64(0)/512 || writeSectors > ^uint64(0)/512 {
+		return 0, 0, errors.New("/proc/diskstats byte counter overflow")
+	}
+	return readSectors * 512, writeSectors * 512, nil
 }
 
 func parseCPU(data []byte) (cpuCounters, error) {

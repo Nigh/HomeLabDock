@@ -2,13 +2,14 @@
   import { onMount } from 'svelte';
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
+  import { counterRate } from './metricRate';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
   type OperationFile = { path: string; updated_at: string; size: number };
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
-  type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
+  type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_read_bytes?: number; disk_write_bytes?: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[] };
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
@@ -610,6 +611,23 @@
     }).join(' ');
   }
 
+  function diskIORate(key: 'disk_read_bytes' | 'disk_write_bytes') {
+    const samples = metricHistory.filter((sample) => sample[key] != null);
+    if (samples.length < 2) return null;
+    const previous = samples.at(-2)!;
+    const current = samples.at(-1)!;
+    return counterRate(previous[key], current[key], previous.collected_at, current.collected_at);
+  }
+
+  function formatRate(bytesPerSecond: number | null) {
+    if (bytesPerSecond == null) return '—';
+    const units = ['B/s', 'KiB/s', 'MiB/s', 'GiB/s'];
+    let value = bytesPerSecond;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+  }
+
   function chooseHost(nodeID: string) {
     confirmingRevoke = false;
     selected = selected === nodeID ? null : nodeID;
@@ -1038,7 +1056,7 @@
               <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
               {:else if latestMetric}
-                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}</div>
+                <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}{#if latestMetric.disk_read_bytes != null && latestMetric.disk_write_bytes != null}<div><span>DISK READ</span><strong>{formatRate(diskIORate('disk_read_bytes'))}</strong></div><div><span>DISK WRITE</span><strong>{formatRate(diskIORate('disk_write_bytes'))}</strong></div>{/if}</div>
                 <div class="metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div></div>
                 <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()}</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}

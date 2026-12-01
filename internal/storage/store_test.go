@@ -36,7 +36,7 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	for i, minute := range []int{2, 12, 32, 42} {
 		cpu := float64((i + 1) * 10)
 		at := start.Add(time.Duration(minute) * time.Minute)
-		sample := metrics.Snapshot{CollectedAt: at, CPUPercent: &cpu, MemoryTotalBytes: 1000, MemoryAvailableBytes: 500, MemoryUsedPercent: cpu, Load1: cpu / 10, UptimeSeconds: float64(i + 1), NetworkReceivedBytes: uint64(i + 10)}
+		sample := metrics.Snapshot{CollectedAt: at, CPUPercent: &cpu, MemoryTotalBytes: 1000, MemoryAvailableBytes: 500, MemoryUsedPercent: cpu, Load1: cpu / 10, UptimeSeconds: float64(i + 1), NetworkReceivedBytes: uint64(i + 10), DiskReadBytes: uint64(i+1) * 512, DiskWriteBytes: uint64(i+1) * 1024}
 		payload, marshalErr := json.Marshal(sample)
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
@@ -55,6 +55,9 @@ func TestMetricHistoryDownsamplesToRequestedBucketCount(t *testing.T) {
 	}
 	if points[0].CollectedAt.Before(start) || points[1].CollectedAt.Sub(points[0].CollectedAt) != 30*time.Minute {
 		t.Fatalf("bucket timestamps = %s, %s", points[0].CollectedAt, points[1].CollectedAt)
+	}
+	if points[0].DiskReadBytes != 2*512 || points[1].DiskWriteBytes != 4*1024 {
+		t.Fatalf("disk I/O counters lost during downsampling: %+v", points)
 	}
 	if _, err = s.MetricHistory(node.ID, start, start, 2); err == nil {
 		t.Fatal("empty metric range was accepted")

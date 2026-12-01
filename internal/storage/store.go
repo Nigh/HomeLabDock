@@ -658,6 +658,8 @@ func (s *Store) MetricHistory(nodeID string, since, until time.Time, maxPoints i
 		MAX(json_extract(payload,'$.uptime_seconds')),
 		MAX(json_extract(payload,'$.network_received_bytes')),
 		MAX(json_extract(payload,'$.network_sent_bytes')),
+	MAX(json_extract(payload,'$.disk_read_bytes')),
+	MAX(json_extract(payload,'$.disk_write_bytes')),
 		MAX(json_extract(payload,'$.disk_total_bytes')),
 		AVG(json_extract(payload,'$.disk_available_bytes')),
 		AVG(json_extract(payload,'$.disk_used_percent'))
@@ -672,8 +674,8 @@ func (s *Store) MetricHistory(nodeID string, since, until time.Time, maxPoints i
 	for rows.Next() {
 		var bucket int64
 		var cpu, memoryAvailable, memoryPercent, load1, load5, load15, uptime, diskAvailable, diskPercent sql.NullFloat64
-		var memoryTotal, networkReceived, networkSent, diskTotal sql.NullInt64
-		if err = rows.Scan(&bucket, &cpu, &memoryTotal, &memoryAvailable, &memoryPercent, &load1, &load5, &load15, &uptime, &networkReceived, &networkSent, &diskTotal, &diskAvailable, &diskPercent); err != nil {
+		var memoryTotal, networkReceived, networkSent, diskRead, diskWrite, diskTotal sql.NullInt64
+		if err = rows.Scan(&bucket, &cpu, &memoryTotal, &memoryAvailable, &memoryPercent, &load1, &load5, &load15, &uptime, &networkReceived, &networkSent, &diskRead, &diskWrite, &diskTotal, &diskAvailable, &diskPercent); err != nil {
 			return nil, err
 		}
 		sample := metrics.Snapshot{CollectedAt: time.Unix(bucket, 0).UTC()}
@@ -706,6 +708,12 @@ func (s *Store) MetricHistory(nodeID string, since, until time.Time, maxPoints i
 		}
 		if networkSent.Valid {
 			sample.NetworkSentBytes = uint64(networkSent.Int64)
+		}
+		if diskRead.Valid {
+			sample.DiskReadBytes = uint64(diskRead.Int64)
+		}
+		if diskWrite.Valid {
+			sample.DiskWriteBytes = uint64(diskWrite.Int64)
 		}
 		if diskTotal.Valid {
 			sample.DiskTotalBytes = uint64(diskTotal.Int64)
