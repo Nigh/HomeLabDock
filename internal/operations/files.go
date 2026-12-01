@@ -20,6 +20,7 @@ type File struct {
 	Path      string    `json:"path"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Size      int64     `json:"size"`
+	Affected  []string  `json:"affected,omitempty"`
 }
 
 func List(root string) ([]File, error) {
@@ -51,11 +52,42 @@ func List(root string) ([]File, error) {
 			if err != nil {
 				return nil, err
 			}
-			files = append(files, File{Path: category + "/" + entry.Name(), UpdatedAt: info.ModTime().UTC(), Size: info.Size()})
+			file := File{Path: category + "/" + entry.Name(), UpdatedAt: info.ModTime().UTC(), Size: info.Size()}
+			if info.Size() <= MaxFileSize {
+				content, readErr := Read(root, file.Path)
+				if readErr != nil {
+					return nil, readErr
+				}
+				file.Affected = parseAffected(content)
+			}
+			files = append(files, file)
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
+}
+
+func parseAffected(content []byte) []string {
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "Affected") {
+			continue
+		}
+		var affected []string
+		seen := make(map[string]bool)
+		for _, item := range strings.Split(value, ",") {
+			item = strings.TrimSpace(item)
+			key := strings.ToLower(item)
+			if item == "" || len(item) > 128 || len(affected) == 32 || seen[key] {
+				continue
+			}
+			seen[key] = true
+			affected = append(affected, item)
+		}
+		return affected
+	}
+	return nil
 }
 
 func Read(root, name string) ([]byte, error) {

@@ -201,6 +201,7 @@ const defaultAgents = `# HomeLabDock infrastructure workspace
 - Recent machine-readable audit events are under ` + "`runtime/audit/events.json`" + `; the Server database retains the bounded audit history.
 - Preserve native Compose, PM2, systemd, FRP, proxy, and shell configuration formats. Keep credentials out of plaintext Git files.
 - Make reversible changes, update inventory and persistent configuration, then verify the result. Record unresolved issues and temporary workarounds in ` + "`operations/active/`" + `; delete obsolete records after resolution.
+- Add a machine-readable ` + "`Affected: host-id, service-id`" + ` line to host- or service-specific issues, runbooks, and decisions, using stable IDs from ` + "`inventory/`" + `. Host and service details link to these records.
 - Keep reusable knowledge in runbooks or decisions. Do not duplicate logs, routine shell history, or information already in config files and Git history.
 - Run manual Git sequences with ` + "`flock .homelabdock.lock git ...`" + ` while automatic sync is enabled. Synchronize related changes with meaningful commits. Inspect conflicts before resolving; never force-push or discard remote work.
 - When HomeLabDock Server is unavailable, use the repository clone, snapshots, and separately documented direct/LAN/FRP routes. Do not assume every host remains reachable.

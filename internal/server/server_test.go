@@ -1729,7 +1729,7 @@ func TestOperationsFilesRequireAdminAndStayInAllowedDirectories(t *testing.T) {
 		}
 	}
 	path := origin.URL + "/api/operations/active/relay.md"
-	put, _ := http.NewRequest(http.MethodPut, path, strings.NewReader("# Current relay issue\n"))
+	put, _ := http.NewRequest(http.MethodPut, path, strings.NewReader("# Current relay issue\n\nAffected: nas-home, photos-web\n"))
 	put.Header.Set("Authorization", "Bearer "+admin)
 	response, err := http.DefaultClient.Do(put)
 	if err != nil {
@@ -1751,8 +1751,25 @@ func TestOperationsFilesRequireAdminAndStayInAllowedDirectories(t *testing.T) {
 	}
 	decodeErr := json.NewDecoder(response.Body).Decode(&document)
 	response.Body.Close()
-	if decodeErr != nil || response.StatusCode != http.StatusOK || document.Path != "active/relay.md" || document.Content != "# Current relay issue\n" {
+	if decodeErr != nil || response.StatusCode != http.StatusOK || document.Path != "active/relay.md" || document.Content != "# Current relay issue\n\nAffected: nas-home, photos-web\n" {
 		t.Fatalf("operation read %+v err=%v status=%d", document, decodeErr, response.StatusCode)
+	}
+	list, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/operations", nil)
+	list.Header.Set("Authorization", "Bearer "+admin)
+	listResponse, err := http.DefaultClient.Do(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Files []struct {
+			Path     string   `json:"path"`
+			Affected []string `json:"affected"`
+		} `json:"files"`
+	}
+	listErr := json.NewDecoder(listResponse.Body).Decode(&listed)
+	listResponse.Body.Close()
+	if listErr != nil || listResponse.StatusCode != http.StatusOK || len(listed.Files) != 1 || listed.Files[0].Path != "active/relay.md" || strings.Join(listed.Files[0].Affected, ",") != "nas-home,photos-web" {
+		t.Fatalf("operation metadata list=%+v err=%v status=%d", listed, listErr, listResponse.StatusCode)
 	}
 	bad, _ := http.NewRequest(http.MethodPut, origin.URL+"/api/operations/active/../AGENTS.md", strings.NewReader("owned"))
 	bad.Header.Set("Authorization", "Bearer "+admin)

@@ -3,12 +3,12 @@
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
   import { counterRate, counterRatePath } from './metricRate';
+  import { relatedActiveIssues, type OperationFile } from './operationLinks';
   import { nodeState } from './topologyLayout';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
-  type OperationFile = { path: string; updated_at: string; size: number };
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_read_bytes?: number; disk_write_bytes?: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
@@ -304,9 +304,13 @@
   }
 
   async function selectOperation(path: string) {
-    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
-    try { await openOperation(path); }
-    catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not read this Markdown file.'; }
+    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return false;
+    try { await openOperation(path); return true; }
+    catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not read this Markdown file.'; return false; }
+  }
+
+  async function openActiveIssue(path: string) {
+    if (await selectOperation(path)) view = 'operations';
   }
 
   function newOperation() {
@@ -658,7 +662,7 @@
     try {
       const response = await fetch('/api/me');
       authenticated = response.ok;
-    if (authenticated) { await refresh(); await loadInventory(); }
+    if (authenticated) { await refresh(); await loadInventory(); await loadOperations(false); }
     } catch {
       error = 'HomeLabDock Server is not reachable.';
     } finally {
@@ -680,6 +684,7 @@
       authenticated = true;
       await refresh();
       await loadInventory();
+      await loadOperations(false);
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'Sign in failed. Try again.';
     }
@@ -1051,6 +1056,8 @@
             onSelectHost={(nodeID: string) => chooseHost(nodeID)}
             onEditService={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}
             onLoadCandidates={setTopologyCandidates}
+            {operationFiles}
+            onOpenOperation={openActiveIssue}
           />
         </div>
 
@@ -1071,6 +1078,10 @@
               {#if selectedHost.access_routes?.length}<div><dt>Access routes</dt><dd>{selectedHost.access_routes.join(', ')}</dd></div>{/if}
               {#if selectedHost.notes}<div><dt>Notes</dt><dd>{selectedHost.notes}</dd></div>{/if}
             </dl></section>{/if}
+            {#if selectedHost}
+              {@const hostIssues = relatedActiveIssues(operationFiles, [selectedHost.id, selectedHost.name, selectedHost.hostname])}
+              {#if hostIssues.length}<section class="related-issues host-related-issues" aria-label="Related active issues"><h3>Active issues</h3><ul>{#each hostIssues as issue (issue.path)}<li><button type="button" onclick={() => void openActiveIssue(issue.path)}>{issue.path.split('/').at(-1)?.replace(/\.md$/, '')}<time datetime={issue.updated_at}>Updated {new Date(issue.updated_at).toLocaleDateString()}</time></button></li>{/each}</ul></section>{/if}
+            {/if}
             <section class="metric-section" aria-label="Host metric history">
               <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
               {#if metricLoading}<p class="metric-empty">Loading metrics…</p>

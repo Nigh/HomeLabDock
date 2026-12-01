@@ -4,6 +4,7 @@
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
   import FlowReset from './FlowReset.svelte';
+import { relatedOperationalKnowledge, type OperationFile } from './operationLinks';
 import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, linkRuntimeCandidates, nodeState, observedServiceLinks } from './topologyLayout';
 
   type Host = { id: string; name: string; hostname?: string; location?: string; description?: string; ssh_user?: string; access_routes?: string[]; addresses?: string[]; maintenance?: boolean };
@@ -17,7 +18,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[]; observedAt?: string };
   type GraphNode = Node<GraphData>;
   type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string };
-  type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void };
+  type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; operationFiles: OperationFile[]; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void; onOpenOperation: (path: string) => void };
 
   let props: Props = $props();
   const hosts = $derived(props.hosts);
@@ -27,12 +28,14 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   const discoveries = $derived(props.discoveries);
   const health = $derived(props.health);
   const management = $derived(props.management);
+  const operationFiles = $derived(props.operationFiles);
   const query = $derived(props.query);
   const statusFilter = $derived(props.statusFilter);
   const visible = $derived(props.visible);
   const onSelectHost = $derived(props.onSelectHost);
   const onEditService = $derived(props.onEditService);
   const onLoadCandidates = $derived(props.onLoadCandidates);
+  const onOpenOperation = $derived(props.onOpenOperation);
 
   const nodeTypes = { infra: InfraNode };
   const storageKey = `homelabdock-topology-v1:${typeof location === 'undefined' ? 'server' : location.host}`;
@@ -387,6 +390,9 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
                 {#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}
               </dl>
               <button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>
+              {@const serviceHost = hosts.find((item) => item.id === service.host_id)}
+              {@const serviceKnowledge = relatedOperationalKnowledge(operationFiles, [service.id, service.name, service.runtime_id, serviceHost?.id, serviceHost?.name, serviceHost?.hostname])}
+              {#if serviceKnowledge.length}<section class="related-issues" aria-label="Related operational knowledge"><h4>Operational knowledge</h4><ul>{#each serviceKnowledge as document (document.path)}<li><button type="button" onclick={() => onOpenOperation(document.path)}><span><small>{document.path.split('/')[0]}</small>{document.path.split('/').at(-1)?.replace(/\.md$/, '')}</span><time datetime={document.updated_at}>Updated {new Date(document.updated_at).toLocaleDateString()}</time></button></li>{/each}</ul></section>{/if}
             {/if}
           {:else}
             <p>{data.subtitle}</p>
