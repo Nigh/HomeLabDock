@@ -375,6 +375,7 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		t.Fatalf("filtered live tail checkpoint %d did not advance past the uploaded burst", checkpoint)
 	}
 	resumeRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail?q=needle", nil)
+	resumeRequest = resumeRequest.WithContext(filteredTailCtx)
 	resumeRequest.Header.Set("Last-Event-ID", strconv.FormatInt(checkpoint, 10))
 	resumeResponse, err := adminClient.Do(resumeRequest)
 	if err != nil || resumeResponse.StatusCode != http.StatusOK {
