@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,6 +72,38 @@ func TestConcurrentLogBatchesAreDurableAndQueryable(t *testing.T) {
 	if err = json.Unmarshal(identity, &nodeIdentity); err != nil || nodeIdentity.Token == "" {
 		t.Fatalf("read Client credential: %v", err)
 	}
+	tailRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/logs/tail?q=load-record-", nil)
+	tailRequest.Header.Set("Authorization", "Bearer "+admin)
+	tailResponse, err := client.Do(tailRequest)
+	if err != nil || tailResponse.StatusCode != http.StatusOK {
+		if tailResponse != nil {
+			tailResponse.Body.Close()
+		}
+		t.Fatalf("open live tail: response=%v err=%v", tailResponse, err)
+	}
+	tailReader := bufio.NewReader(tailResponse.Body)
+	if line, readErr := tailReader.ReadString('\n'); readErr != nil || line != ": connected\n" {
+		tailResponse.Body.Close()
+		t.Fatalf("live tail did not connect: %q err=%v", line, readErr)
+	}
+	tailIDs := make(chan string, records)
+	go func() {
+		defer close(tailIDs)
+		for {
+			line, readErr := tailReader.ReadString('\n')
+			if readErr != nil {
+				return
+			}
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var entry logs.Entry
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &entry) == nil && entry.ID != "" {
+				tailIDs <- entry.ID
+			}
+		}
+	}()
+	defer tailResponse.Body.Close()
 
 	start := time.Now().UTC().Add(-time.Duration(records) * time.Millisecond)
 	errs := make(chan error, batchCount)
@@ -116,6 +150,23 @@ func TestConcurrentLogBatchesAreDurableAndQueryable(t *testing.T) {
 	for err = range errs {
 		t.Error(err)
 	}
+	tailReadStarted := time.Now()
+	tailSeen := make(map[string]bool, records)
+	for len(tailSeen) < records {
+		select {
+		case id, ok := <-tailIDs:
+			if !ok {
+				t.Fatalf("live tail closed after %d of %d records", len(tailSeen), records)
+			}
+			if tailSeen[id] {
+				t.Fatalf("live tail duplicated record %q", id)
+			}
+			tailSeen[id] = true
+		case <-time.After(15 * time.Second):
+			t.Fatalf("live tail delivered %d of %d records within 15s", len(tailSeen), records)
+		}
+	}
+	t.Logf("live tail delivered %d records in %s after concurrent upload", records, time.Since(tailReadStarted).Round(time.Millisecond))
 
 	seen := make(map[string]bool, records)
 	for offset := 0; offset < records; offset += 500 {
