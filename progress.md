@@ -1,5 +1,11 @@
 # HomeLabDock implementation progress
 
+## Deployment acceptance (2026-12-04)
+
+- A first deployment completed on one DSM control-plane host and its managed Linux hosts. Clients connected and reported host metrics; Cloudflare Access browser redirection and machine Service Auth passed. Existing direct SSH access remained available, and no SSH daemon, firewall, or reverse-proxy configuration was changed.
+- NAS reboot recovery, backup/restore, interactive browser login, and end-to-end SSH through `labctl` remain unverified. Host-specific paths, domains, resource IDs, and credentials are recorded outside the repository.
+- Production deployment documentation now prefers pulling fixed Docker Hub tags, supports local build-and-transfer through image-only Compose manifests, and keeps runtime configuration in protected environment files. Docker Hub namespace/release credentials are not configured yet; the existing release workflow still publishes to GHCR.
+
 ## Implemented and locally verified
 
 - Git secret scanning now recognizes SOPS metadata by content rather than `.sops.yaml` filename, including YAML, JSON, dotenv, and INI layouts with encrypted MAC metadata. The common credential detector now accepts quoted JSON keys, so plaintext secret assignments beside encrypted SOPS fields remain blocked. Tests cover supported metadata shapes, missing metadata/MAC, encrypted JSON acceptance, and plaintext rejection; scanner recognition remains heuristic and does not decrypt or cryptographically validate ciphertext.

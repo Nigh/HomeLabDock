@@ -1,0 +1,19 @@
+services:
+  homelabdock-client:
+    image: ${HOMELABDOCK_CLIENT_IMAGE:-homelabdock/client}:${HOMELABDOCK_VERSION:?Set a fixed image version}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HOMELABDOCK_SERVER: ${HOMELABDOCK_SERVER:?Set the public server URL}
+      HOMELABDOCK_NODE_NAME: ${HOMELABDOCK_NODE_NAME:?Set the unique node name}
+      HOMELABDOCK_NODE_TOKEN: ${HOMELABDOCK_NODE_TOKEN:?Set the single-use enrollment token}
+      HOMELABDOCK_ACCESS_CLIENT_ID: ${HOMELABDOCK_ACCESS_CLIENT_ID:-}
+      HOMELABDOCK_ACCESS_CLIENT_SECRET: ${HOMELABDOCK_ACCESS_CLIENT_SECRET:-}
+      HOMELABDOCK_SSH_TARGET: ${HOMELABDOCK_SSH_TARGET:-127.0.0.1:22}
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_PROC_ROOT: /host/proc
+      HOMELABDOCK_NETWORK_DISCOVERY: "false"
+      HOMELABDOCK_METRICS_INTERVAL: 30s
+    volumes:
+      - ./data:/data
+      - /proc:/host/proc:ro

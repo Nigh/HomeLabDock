@@ -88,27 +88,13 @@ ssh lab-host
 
 ## Docker deployment
 
-Copy `.env.example` to `.env`, set a strong token from `labctl generate-token`, choose a pinned `CLOUDFLARED_VERSION`, and provide your Cloudflare Tunnel token. Protect the `.env` file (`chmod 600 .env`). Create the bind mount and grant the container UID access before the first start: `mkdir -p data && sudo chown 10001:10001 data && chmod 700 data`. Then:
+For production deployments, use the image-only manifests `deploy/server.host.compose.yml` and `deploy/client.host.compose.yml`. Prefer pulling a fixed image tag from Docker Hub when reachable; otherwise build for the target architecture on a workstation/build host and transfer with `docker save`/`docker load`. Never build on a deployment host. Runtime configuration is supplied through private environment files, not baked into images.
 
-```sh
-docker compose up -d
-```
+See the [deployment guide](docs/deployment.md) for image tags and transfers, private environment files, per-host enrollment, Cloudflare Access, updates, and recovery. The image-only Compose files accept repository names through `HOMELABDOCK_SERVER_IMAGE` and `HOMELABDOCK_CLIENT_IMAGE` and a fixed tag through `HOMELABDOCK_VERSION`.
 
-In Cloudflare Zero Trust, add a Public Hostname to the tunnel and route it to `http://server:8080`. Do not expose the Server container directly to the public Internet. Compose builds the Server image locally, persists state under `./data`, and runs both containers without privileged mode. Set `HOMELABDOCK_VERSION` to a published version when using prebuilt images.
+The root `docker-compose.yml` and `deploy/client.compose.yml` remain source-build examples for development and constrained deployments. They persist data under `./data` and do not publish the Server port. Do not expose Server port 8080 directly to the public Internet.
 
-For DSM model/package checks, Container Manager Project setup, NAS Client collector limits, permissions, and a manual recovery acceptance checklist, see the [Synology deployment guide](docs/synology.md). It is an installation procedure, not a claim of physical DSM validation.
-
-For a managed host, create a private directory and a `deploy/client.compose.yml` environment file with the generated per-host token:
-
-```sh
-mkdir -p data
-sudo chown 10001:10001 data
-chmod 700 data
-# Put the node-specific values from .env.example in a local .env and chmod 600 it.
-docker compose --env-file .env -f deploy/client.compose.yml up -d
-```
-
-The Client example uses host networking so `127.0.0.1:22` reaches the host's OpenSSH daemon, and a read-only `/proc` mount for host metrics. It does not mount the Docker socket, host PID namespace, or host root. Docker socket access is highly privileged even when its filesystem mount is read-only.
+For DSM-specific Container Manager availability, ACL permissions, and collector limitations, see the [Synology notes](docs/synology.md). Compose CLI versions and SSH listener ports are covered in the common [deployment guide](docs/deployment.md). The standard Client uses host networking and mounts `/proc` read-only; it does not mount the Docker socket, host PID namespace, or host root. Docker socket access is highly privileged even when its filesystem mount is read-only.
 
 ### Cloudflare Access
 

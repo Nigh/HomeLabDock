@@ -4,6 +4,8 @@
 
 The current Server persists node identity metadata in SQLite. Its database, WAL, logs, metrics, workspace, settings, credentials, and SSH host key live under the Server data directory. Client credentials and offline queues live in each Client's own `/data` volume.
 
+For production image selection, Docker Hub pulls or local image transfer, and the image-only Server/Client manifests, see the [deployment guide](deployment.md). Keep each host's `.env` and data directory outside Git.
+
 ### Create and restore a Server backup
 
 Run these commands from the directory containing the active `docker-compose.yml`, with the Compose environment loaded. Use an account that can control Docker. The backup script stops the `server` service before archiving so SQLite WAL data and segment maintenance are quiescent, then restarts it only if it was running beforehand:
@@ -40,13 +42,13 @@ If the Server is down, existing services continue running, but HomeLabDock rever
 
 ### Explicitly switch Clients to a recovery Server
 
-Clients use exactly one `HOMELABDOCK_SERVER` URL and do not fail over automatically. Before activating a recovery Server, stop or fence the original Server so two controllers cannot accept node connections at once. After the recovery Server is ready, either point the existing Cloudflare hostname at it or change each Client's protected environment file to the recovery URL. For a Client deployed with `deploy/client.compose.yml`, update the `HOMELABDOCK_SERVER` value in the same `--env-file` used at deployment, then recreate it:
+Clients use exactly one `HOMELABDOCK_SERVER` URL and do not fail over automatically. Before activating a recovery Server, stop or fence the original Server so two controllers cannot accept node connections at once. After the recovery Server is ready, either point the existing Cloudflare hostname at it or change each Client's protected environment file to the recovery URL. For a source-build Client, keep using `deploy/client.compose.yml`; for an image-only production Client, run the command from that host's project directory:
 
 ```sh
-docker compose --env-file .env -f deploy/client.compose.yml up -d --force-recreate homelabdock-client
+docker compose --env-file .env -f docker-compose.yml up -d --force-recreate homelabdock-client
 ```
 
-A full Server data restore preserves the node credential database, so existing Client `identity.json` files remain valid. A Git-only restore creates a fresh database and does not restore node credentials. In that case, enroll each host on the recovery Server, stop its Client, back up its `/data` volume, remove only `/data/identity.json`, set the new one-time `HOMELABDOCK_ENROLLMENT_TOKEN` in the protected Client environment file, and recreate the Client. Keeping the rest of `/data` preserves queued logs, telemetry, and collection cursors. Enrollment tokens and environment files must stay outside Git.
+A full Server data restore preserves the node credential database, so existing Client `identity.json` files remain valid. A Git-only restore creates a fresh database and does not restore node credentials. In that case, enroll each host on the recovery Server, stop its Client, back up its `/data` volume, remove only `/data/identity.json`, set the new one-time token in the protected Client environment file (`HOMELABDOCK_NODE_TOKEN` for the image-only manifest or `HOMELABDOCK_ENROLLMENT_TOKEN` for the source-build example), and recreate the Client. Keeping the rest of `/data` preserves queued logs, telemetry, and collection cursors. Enrollment tokens and environment files must stay outside Git.
 
 When the original Server returns, keep Clients on the chosen active Server while reconciling workspace changes. Fetch and resolve Git divergence, decide which Server data set is authoritative, then change Client URLs or the Cloudflare origin explicitly. HomeLabDock does not automatically switch back or merge SQLite state between Servers.
 

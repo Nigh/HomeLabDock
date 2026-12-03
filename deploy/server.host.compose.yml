@@ -1,0 +1,29 @@
+services:
+  server:
+    image: ${HOMELABDOCK_SERVER_IMAGE:-homelabdock/server}:${HOMELABDOCK_VERSION:?Set a fixed image version}
+    restart: unless-stopped
+    environment:
+      HOMELABDOCK_ADDR: ":8080"
+      HOMELABDOCK_DATA_DIR: /data
+      HOMELABDOCK_ADMIN_TOKEN: ${HOMELABDOCK_ADMIN_TOKEN:?Set the initial administrator token}
+      HOMELABDOCK_COOKIE_SECURE: "true"
+      HOMELABDOCK_LOG_QUOTA_BYTES: ${HOMELABDOCK_LOG_QUOTA_BYTES:-10737418240}
+      HOMELABDOCK_GIT_REMOTE: ${HOMELABDOCK_GIT_REMOTE:-}
+      HOMELABDOCK_GIT_BRANCH: ${HOMELABDOCK_GIT_BRANCH:-main}
+      HOMELABDOCK_GIT_SSH_KEY: ${HOMELABDOCK_GIT_SSH_KEY:-/data/credentials/github_deploy_key}
+      HOMELABDOCK_GIT_KNOWN_HOSTS: ${HOMELABDOCK_GIT_KNOWN_HOSTS:-/data/credentials/github_known_hosts}
+      HOMELABDOCK_TERMINAL_IDENTITY: ${HOMELABDOCK_TERMINAL_IDENTITY:-}
+      HOMELABDOCK_TERMINAL_KNOWN_HOSTS: ${HOMELABDOCK_TERMINAL_KNOWN_HOSTS:-/data/workspace/access/known_hosts}
+    volumes:
+      - ./data:/data
+    expose:
+      - "8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:?Set a pinned Cloudflare image version}
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set the Cloudflare Tunnel token}
+    depends_on:
+      - server
