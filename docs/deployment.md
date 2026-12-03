@@ -84,7 +84,31 @@ HOMELABDOCK_ACCESS_CLIENT_ID=<service-token-client-id>
 HOMELABDOCK_ACCESS_CLIENT_SECRET=<service-token-client-secret>
 ```
 
-For local-transfer deployments, use `HOMELABDOCK_CLIENT_IMAGE=homelabdock/client` and the loaded local tag. The Client uses host networking so the loopback SSH target reaches the host's existing SSH daemon. The Compose file mounts only host `/proc` read-only; optional collectors require separate review. Validate and start with the same Compose commands as above.
+For local-transfer deployments, use `HOMELABDOCK_CLIENT_IMAGE=homelabdock/client` and the loaded local tag. The Client uses host networking so the loopback SSH target reaches the host's existing SSH daemon. The base Compose file mounts only host `/proc` read-only.
+
+### Docker and PM2 collectors
+
+These collectors are enabled by an opt-in overlay because Docker socket access grants near-root control of the host. The overlay enables Docker and PM2 service discovery while defaulting both log uploads off. Copy `deploy/client.collectors.compose.yml` next to the base Compose file and add the socket's numeric group ID to the private `.env`:
+
+```dotenv
+HOMELABDOCK_DOCKER_GID=<output-of-stat--c-%g-/var/run/docker.sock>
+HOMELABDOCK_PM2_SNAPSHOT_DIR=/run/homelabdock
+```
+
+Use `stat -c '%g' /var/run/docker.sock` for the GID. The Compose overlay joins that group, mounts the socket read-only, and mounts the PM2 snapshot directory read-only. A read-only socket mount still permits Docker API control.
+
+Set `HOMELABDOCK_DOCKER_LOGS=true` or `HOMELABDOCK_PM2_LOGS=true` in `.env` only when the corresponding application logs should be uploaded. Both variables default to `false` in this opt-in overlay.
+
+For PM2, configure one line per approved daemon in `pm2-homes.conf` using `user|PM2_HOME|absolute-path-to-pm2|optional-PATH-prefix`. On systemd hosts, install `scripts/pm2-snapshot.sh` and the units in `deploy/`, create the root-owned mode-`0600` config, enable the timer, and run its service once before starting the Client. On other hosts, use a user crontab entry every minute when available, or `scripts/pm2-snapshot-loop.sh` as a boot-triggered task under the PM2 account. Set `TMPDIR` to a temporary filesystem and use a persistent, container-readable snapshot directory. Same-user helper mode needs no root or `runuser`.
+
+Validate and start the Client with both Compose files:
+
+```sh
+docker compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml config --quiet
+docker compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml up -d
+```
+
+For older installations, use `docker-compose` in place of `docker compose`. The two collectors are independent: Docker discovers containers through the host socket; PM2 reads the sanitized snapshot. Neither changes the SSH daemon or Caddy.
 
 The enrollment token is single-use and expires after 30 minutes. After the first connection, the Client stores its long-lived identity in `data/identity.json`; preserve the complete data directory during an ordinary image update. If that identity file is lost, issue a new node-scoped enrollment token in the UI and deploy with a fresh Client data directory. Never reuse one node's identity directory for another node.
 

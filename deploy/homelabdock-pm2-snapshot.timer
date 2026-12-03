@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh HomeLabDock PM2 observations
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -42,6 +42,8 @@ type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
 	SystemdDiscovery                                                             bool
 	SystemdUserDiscovery                                                         bool
+	DockerLogs                                                                   bool
+	PM2Logs                                                                      bool
 	SystemdSnapshot, SystemdUserSnapshot                                         string
 	JournalLogs                                                                  bool
 	NetworkDiscovery                                                             bool
@@ -763,7 +765,7 @@ func (c *Client) uploadServiceMetrics(ctx context.Context, samples []discovery.S
 }
 
 func (c *Client) collectLogs(ctx context.Context) {
-	if len(c.cfg.LogFiles) == 0 && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && c.cfg.DockerSocket == "" && !c.cfg.JournalLogs {
+	if len(c.cfg.LogFiles) == 0 && (!c.cfg.PM2Logs || len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "") && (!c.cfg.DockerLogs || c.cfg.DockerSocket == "") && !c.cfg.JournalLogs {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
@@ -790,7 +792,7 @@ func (c *Client) collectLogsOnce(ctx context.Context) {
 			fileReady = true
 		}
 	}
-	if len(c.cfg.PM2Homes) > 0 || c.cfg.PM2Snapshot != "" {
+	if c.cfg.PM2Logs && (len(c.cfg.PM2Homes) > 0 || c.cfg.PM2Snapshot != "") {
 		pm2Records, err := c.pm2Logs.Collect(ctx)
 		if err != nil {
 			c.log.Warn("read PM2 logs failed", "error", err)
@@ -798,7 +800,7 @@ func (c *Client) collectLogsOnce(ctx context.Context) {
 		records = append(records, pm2Records...)
 		pm2Ready = c.pm2Logs.files.pendingState != nil
 	}
-	if c.cfg.DockerSocket != "" {
+	if c.cfg.DockerLogs && c.cfg.DockerSocket != "" {
 		dockerRecords, err := c.dockerLogs.Collect(ctx)
 		if err != nil {
 			c.log.Warn("read Docker logs failed", "error", err)

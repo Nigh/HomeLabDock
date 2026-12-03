@@ -1,0 +1,14 @@
+[Unit]
+Description=Write sanitized HomeLabDock PM2 observations
+
+[Service]
+Type=oneshot
+User=root
+RuntimeDirectory=homelabdock
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/homelabdock
+TimeoutStartSec=60s
+ExecStart=/usr/local/sbin/homelabdock-pm2-snapshot /etc/homelabdock/pm2-homes.conf /run/homelabdock/pm2.json

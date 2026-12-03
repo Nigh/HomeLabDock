@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,6 +93,41 @@ func TestDockerLogCollectorPersistsCursorAndSuppressesReplayedRecords(t *testing
 	}
 	if _, err = os.Stat(collector.state); err != nil {
 		t.Fatalf("Docker log cursors were not persisted: %v", err)
+	}
+}
+
+func TestDockerDiscoveryCanDisableLogCollection(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	defer func() {
+		_ = server.Close()
+		<-done
+	}()
+
+	dataDir := t.TempDir()
+	c := &Client{
+		cfg: Config{
+			DockerSocket: socket, DockerLogs: false,
+			PM2Snapshot: filepath.Join(t.TempDir(), "missing-pm2.json"), PM2Logs: false,
+			UploadBatchSize: 128,
+		},
+		log:        slog.Default(),
+		logQueue:   newLogQueue(dataDir, 8<<20),
+		dockerLogs: newDockerLogCollector(socket, dataDir),
+	}
+	c.collectLogsOnce(context.Background())
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("Docker API received %d requests while Docker log collection was disabled", got)
 	}
 }
 

@@ -1,0 +1,13 @@
+services:
+  homelabdock-client:
+    group_add:
+      - "${HOMELABDOCK_DOCKER_GID:?Set the Docker socket group ID}"
+    environment:
+      HOMELABDOCK_DOCKER_SOCKET: /var/run/docker.sock
+      HOMELABDOCK_DOCKER_LOGS: ${HOMELABDOCK_DOCKER_LOGS:-false}
+      HOMELABDOCK_PM2_SNAPSHOT: /run/homelabdock/pm2.json
+      HOMELABDOCK_PM2_LOGS: ${HOMELABDOCK_PM2_LOGS:-false}
+    volumes:
+      # Docker socket access grants near-root control of the host.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${HOMELABDOCK_PM2_SNAPSHOT_DIR:-/run/homelabdock}:/run/homelabdock:ro
