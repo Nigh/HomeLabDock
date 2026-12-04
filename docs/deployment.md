@@ -24,6 +24,8 @@ Use one immutable release or commit tag for Server and Client. The production Co
 
 The current release workflow still publishes to GHCR. Docker Hub repositories are not yet configured, so confirm that the selected tag exists there before telling a host to pull it. Enabling Docker Hub release publishing requires the Docker Hub namespace and a repository-scoped publishing token in GitHub Actions secrets.
 
+Compose projects that reference locally loaded image names cannot pull those images from a registry. Confirm that the requested repository and tag are published before using `pull`; otherwise build locally and transfer the image archive.
+
 When the target host can reach Docker Hub:
 
 ```sh
