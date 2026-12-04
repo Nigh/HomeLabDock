@@ -2,9 +2,9 @@
 
 ## Deployment guidance
 
-- Use immutable image tags, local build-and-transfer or a registry pull when the image is published, protected runtime configuration, rollback, and direct SSH preservation.
-- Keep operator-specific hostnames, addresses, SSH aliases, project paths, resource IDs, credentials, and live deployment status outside the public repository.
-- Collector schedules and snapshot files are host-managed; discovery and log upload remain independently configurable.
+- `docs/deployment.md` covers immutable image tags, local build-and-transfer, registry pulls when the image is published, Compose version differences, protected runtime configuration, rollback, and preserving direct SSH access.
+- Keep operator-specific hostnames, addresses, SSH aliases, project paths, Cloudflare resource IDs, credentials, and live deployment status outside this public repository.
+- Docker and PM2 discovery are opt-in Client collectors. Their host-side snapshot schedules and files are operator-managed; log uploads can remain disabled independently.
 
 ## UI/UX production review (2026-12-04)
 
@@ -120,12 +120,12 @@
 
 ## Remaining against the supplied specification
 
-- Local Compose coverage exercises backup/restore and recovery. Restore and reboot behavior on target hardware must be confirmed by each operator.
+- Local Compose coverage exercises backup/restore, recovery, and workspace SSH. Restore and reboot behavior on NAS or other target hardware must be confirmed by each operator.
 - Observed socket edge inference requires explicit host IPs and declared service ports; procfs process-name attribution is best effort and does not prove service ownership. FRP client configuration now draws a dashed edge to a uniquely matched declared host and labels configured forwarding ports; it remains configuration evidence and cannot prove FRPS identity, active tunnel state, or forwarded service health. Systemd user managers must already be running; the host helper never enables lingering or starts them. Direct PM2 collection requires `pm2` on PATH and access to each configured daemon socket; the root-owned snapshot helper is available for Docker and multi-user deployments.
 - NAS-backed and cross-border live-tail throughput/network-fault benchmarking and complete physical-device/manual screen-reader review remain. Local 1,024-event streaming completed in 984 ms after concurrent uploads. Slow-reader writes have a 30-second deadline and an eight-stream cap. The authenticated app rendered at 320px and 390px with no horizontal overflow on all seven primary pages; keyboard focus rings and 44px mobile action targets were measured, and the log filters/pagination were visually checked after correction. Browser-computed contrast scanning found no text below 4.5:1 in either theme. The connected-client topology and host detail were inspected at desktop width; the host detail rendered at 390px without horizontal overflow, including the container resource section. Docker stats arithmetic is covered with a mock Engine response, and local Docker Engine v1.55 collection succeeded; Synology-specific daemon behavior and host hardware calibration remain unverified.
 - Native process candidates provide aggregate RSS, CPU history, and the earliest start time among matching live PIDs; restart counts require systemd or PM2 metadata. Systemd metrics depend on cgroup accounting properties and available `systemctl` access; PM2 metrics depend on `monit` fields in `pm2 jlist`. A combined service-metric snapshot is capped at 128 samples and rotates across collectors when over capacity. SOPS encryption/decryption is supported through the standard CLI in workspace SSH; there is no in-app secret editor or unattended off-host age identity backup.
 - Server settings are editable for storage policy, which still requires a restart. Browser terminal needs a verified `access/known_hosts` file; key-based sessions require an optional server-side identity or mounted SSH agent, while password login depends on host SSH policy.
-- Access-policy, host-reboot, backup/restore, external-network, and hardware acceptance are deployment-specific; local tests do not establish production state.
+- Cloudflare Access, host reboot, backup/restore, cross-border networking, and target hardware acceptance are deployment-specific; local tests do not establish production state. Manual screen-reader/physical-device review and host hardware calibration also remain.
 
 ## Boundaries
 

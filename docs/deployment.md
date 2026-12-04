@@ -24,7 +24,7 @@ Use one immutable release or commit tag for Server and Client. The production Co
 
 The current release workflow still publishes to GHCR. Docker Hub repositories are not yet configured, so confirm that the selected tag exists there before telling a host to pull it. Enabling Docker Hub release publishing requires the Docker Hub namespace and a repository-scoped publishing token in GitHub Actions secrets.
 
-Compose projects that reference locally loaded image names cannot pull those images from a registry. Confirm that the requested repository and tag are published before using `pull`; otherwise build locally and transfer the image archive.
+Compose projects that reference locally loaded image names cannot pull those images from a registry. Confirm that the requested repository and tag are published before using `pull`; otherwise build locally and transfer the image archive. A push to `main` does not publish an image; this repository's workflow publishes to GHCR only for version tags. Docker Hub publishing must be configured separately.
 
 When the target host can reach Docker Hub:
 
@@ -115,6 +115,74 @@ For older installations, use `docker-compose` in place of `docker compose`. The 
 The enrollment token is single-use and expires after 30 minutes. After the first connection, the Client stores its long-lived identity in `data/identity.json`; preserve the complete data directory during an ordinary image update. If that identity file is lost, issue a new node-scoped enrollment token in the UI and deploy with a fresh Client data directory. Never reuse one node's identity directory for another node.
 
 ## Update, redeploy, and recovery
+
+### Deployment layout
+
+Keep actual SSH aliases and project paths in a private operator inventory, not in this public guide. Each deployment uses private project directories for the Server and Clients:
+
+| Role | Project directory | Compose command |
+| --- | --- | --- |
+| Server | `<server-project-directory>` | `docker compose` or `docker-compose` |
+| Client | `<client-project-directory>` | `docker compose` or `docker-compose` |
+
+Each Client uses `docker-compose.yml` and, when collectors are enabled, `client.collectors.compose.yml`. If a Server project also defines a tunnel or proxy service, target only the Server service during an image update. A host-side PM2 snapshot task is independent of the Client image; update it only when its helper or snapshot path changes. Keep each existing `.env`, `data/`, and collector overlay. Protect `.env` files with mode `0600`.
+
+### Repeatable image update
+
+Use the operator's SSH aliases and private project paths. Check each target's architecture with `uname -m`; do not assume all targets match. Start from a clean checkout and use its full commit hash as the immutable version tag. The Dockerfile builds the embedded UI before Go binaries.
+
+```sh
+test -z "$(git status --porcelain)"
+VERSION=$(git rev-parse HEAD)
+PLATFORM=linux/amd64 # Set this from the target hosts' architectures.
+docker buildx build --platform "$PLATFORM" --target server --tag homelabdock/server:"$VERSION" --load .
+docker buildx build --platform "$PLATFORM" --target client --tag homelabdock/client:"$VERSION" --load .
+docker save --output "/tmp/homelabdock-server-$VERSION.tar" homelabdock/server:"$VERSION"
+docker save --output "/tmp/homelabdock-client-$VERSION.tar" homelabdock/client:"$VERSION"
+gzip -1 "/tmp/homelabdock-server-$VERSION.tar"
+gzip -1 "/tmp/homelabdock-client-$VERSION.tar"
+```
+
+Transfer the Client archive to each Client host and the Server archive to the Server host, then load them locally. If `docker` is not on `PATH`, use the executable path discovered on that host.
+
+```sh
+SERVER_HOST="server-alias"
+CLIENT_HOSTS="client-alias-1 client-alias-2"
+
+for host in $CLIENT_HOSTS; do
+  scp "/tmp/homelabdock-client-$VERSION.tar.gz" "$host:/tmp/"
+done
+scp "/tmp/homelabdock-server-$VERSION.tar.gz" "$SERVER_HOST:/tmp/"
+
+for host in $CLIENT_HOSTS; do
+  ssh "$host" "gzip -dc /tmp/homelabdock-client-$VERSION.tar.gz | docker load"
+done
+ssh "$SERVER_HOST" "gzip -dc /tmp/homelabdock-server-$VERSION.tar.gz | docker load"
+```
+
+Set `CLIENT_HOSTS` and `SERVER_HOST` from the private operator inventory before running the transfer commands.
+
+In each listed project directory, change only `HOMELABDOCK_VERSION` in `.env`, then run the matching command:
+
+```sh
+[ "$(grep -c '^HOMELABDOCK_VERSION=' .env)" -eq 1 ]
+sed -i "s/^HOMELABDOCK_VERSION=.*/HOMELABDOCK_VERSION=$VERSION/" .env
+chmod 600 .env
+
+# Run from the Server project's private directory
+docker-compose --env-file .env -f docker-compose.yml config --quiet
+docker-compose --env-file .env -f docker-compose.yml up -d server
+
+# Run from a Client project with collectors enabled
+docker-compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml config --quiet
+docker-compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml up -d homelabdock-client
+
+# Run from a Client project on a host with the Compose plugin
+docker compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml config --quiet
+docker compose --env-file .env -f docker-compose.yml -f client.collectors.compose.yml up -d homelabdock-client
+```
+
+Verify the Server `/healthz`, every Client connection and collector status, and direct SSH through each alias. Keep the previous image tag available for rollback; restore its version in `.env` and run the same Compose `up -d` command. Never run `down -v`.
 
 For an update, keep the existing `.env` and `data/` directories, change only `HOMELABDOCK_VERSION`, then pull or transfer the new image and run `docker compose up -d`. Compose replaces only this project's container. Do not run `down -v` for production projects.
 
