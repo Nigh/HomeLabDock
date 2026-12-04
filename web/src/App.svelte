@@ -29,6 +29,7 @@
   let error = $state('');
   let nodes = $state<Node[]>([]);
   let view = $state<View>('topology');
+  let serverStatus = $state<'checking' | 'online' | 'stale' | 'unavailable'>('checking');
   let filter = $state<'all' | 'online' | 'unknown'>('all');
   let query = $state('');
   let theme = $state<'xianii' | 'xianii-light'>('xianii');
@@ -58,6 +59,7 @@
   let logRange = $state<'1h' | '24h' | '7d' | '30d'>('1h');
   let logOffset = $state(0);
   let inventoryFiles = $state<InventoryFiles>({ 'hosts.yaml': '', 'services.yaml': '', 'connections.yaml': '' });
+  let inventoryOriginalFiles = $state<InventoryFiles>({ 'hosts.yaml': '', 'services.yaml': '', 'connections.yaml': '' });
   let inventoryHosts = $state<DeclaredHost[]>([]);
   let inventoryServices = $state<DeclaredService[]>([]);
   let inventoryConnections = $state<DeclaredConnection[]>([]);
@@ -82,6 +84,8 @@
   let rotatedAdminToken = $state('');
   let settingsDraft = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
   let gitSettingsDraft = $state({ remote: '', branch: 'main' });
+  let settingsOriginal = $state({ logRetentionDays: 30, metricRetentionDays: 30, logQuotaMiB: 10240, logMaintenanceMinutes: 60 });
+  let gitSettingsOriginal = $state({ remote: '', branch: 'main' });
   let observedServices = $state<ObservedService[]>([]);
   let observedServiceHistory = $state<ObservedServiceHistory[]>([]);
   let observedServiceMetrics = $state<ServiceMetric[]>([]);
@@ -108,6 +112,7 @@
   let operationName = $state('');
   let operationContent = $state('');
   let operationOriginal = $state('');
+  let operationCreating = $state(false);
   let operationsLoading = $state(false);
   let operationsSaving = $state(false);
   let operationsMessage = $state('');
@@ -118,13 +123,18 @@
   const staleAfterMs = 90_000;
   const metricRangeMs = { '1h': 3_600_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, '365d': 31_536_000_000 };
   const statusOf = (node: Node) => nodeState(node, Date.now(), staleAfterMs);
+  const inventoryDirty = $derived((Object.keys(inventoryFiles) as (keyof InventoryFiles)[]).some((file) => inventoryFiles[file] !== inventoryOriginalFiles[file]));
+  const operationDirty = $derived(operationContent !== operationOriginal || (!operationPath && operationName.trim() !== ''));
+  const storageSettingsDirty = $derived(settingsDraft.logRetentionDays !== settingsOriginal.logRetentionDays || settingsDraft.metricRetentionDays !== settingsOriginal.metricRetentionDays || settingsDraft.logQuotaMiB !== settingsOriginal.logQuotaMiB || settingsDraft.logMaintenanceMinutes !== settingsOriginal.logMaintenanceMinutes);
+  const gitWorkspaceDirty = $derived(gitSettingsDraft.remote !== gitSettingsOriginal.remote || gitSettingsDraft.branch !== gitSettingsOriginal.branch);
+  const settingsDirty = $derived(storageSettingsDirty || gitWorkspaceDirty);
   const filteredNodes = $derived(nodes.filter((node) => {
     const matchesText = node.name.toLowerCase().includes(query.trim().toLowerCase());
     const status = statusOf(node);
     const matchesState = filter === 'all' || (filter === 'online' && status === 'online') || (filter === 'unknown' && status !== 'online');
     return matchesText && matchesState;
   }));
-  const onlineCount = $derived(nodes.filter((node) => node.connected).length);
+  const onlineCount = $derived(nodes.filter((node) => statusOf(node) === 'online').length);
   const unknownCount = $derived(nodes.length - onlineCount);
   const selectedNode = $derived(nodes.find((node) => node.id === selected) ?? null);
   const selectedHost = $derived(inventoryHosts.find((host) => host.name === selectedNode?.name));
@@ -138,7 +148,8 @@
       if (!response.ok) throw new Error('Could not load node status.');
       const body: { schema_version: number; as_of: string; nodes: Node[] } = await response.json();
       nodes = body.nodes ?? [];
-      updatedAt = new Date(body.as_of);
+      updatedAt = validDate(body.as_of);
+      serverStatus = 'online';
       await loadHealthChecks();
       if (view === 'topology' && topologyCandidates && Date.now() - topologyDiscoveriesAt > 60_000) await loadTopologyDiscoveries();
       if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
@@ -149,6 +160,7 @@
       confirmingRevoke = false;
       error = '';
     } catch {
+      serverStatus = updatedAt ? 'stale' : 'unavailable';
       error = 'Status could not refresh. Check the server connection and try again.';
     } finally {
       loading = false;
@@ -166,7 +178,9 @@
       settingsStatus = loadedSettings;
       const pending = loadedSettings.pending_settings;
       if (pending) settingsDraft = { logRetentionDays: pending.log_retention_days, metricRetentionDays: pending.metric_retention_days, logQuotaMiB: Math.round(pending.log_quota_bytes / 1024 ** 2), logMaintenanceMinutes: Math.round(pending.log_maintenance_interval_seconds / 60) };
+      settingsOriginal = { ...settingsDraft };
       gitSettingsDraft = { remote: loadedSettings.pending_git_remote, branch: loadedSettings.pending_git_branch || 'main' };
+      gitSettingsOriginal = { ...gitSettingsDraft };
     } catch (cause) {
       settingsError = cause instanceof Error ? cause.message : 'Server settings are unavailable.';
       settingsStatus = null;
@@ -208,7 +222,7 @@
   }
 
   async function resetSettings() {
-    if (!window.confirm('Remove the saved Server policy? Environment values will apply after restart and may shorten retention.')) return;
+    if (!window.confirm(`Remove the saved Server policy${settingsDirty ? ' and discard unsaved Settings edits' : ''}? Environment values will apply after restart and may shorten retention.`)) return;
     settingsSaving = true;
     settingsError = '';
     settingsMessage = '';
@@ -236,6 +250,7 @@
   }
 
   async function resetGitWorkspaceSettings() {
+    if (settingsDirty && !window.confirm('Discard unsaved Settings edits and use the environment Git values?')) return;
     gitSettingsSaving = true;
     gitSettingsError = '';
     gitSettingsMessage = '';
@@ -271,7 +286,7 @@
         const first = operationFiles.find((file) => file.path.startsWith(`${operationCategory}/`));
         if (first) await openOperation(first.path);
       } else if (operationPath && !current) {
-        operationPath = ''; operationName = ''; operationContent = '';
+        operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = ''; operationCreating = false;
       }
     } catch (reason) {
       operationsMessage = reason instanceof Error ? reason.message : 'Could not load operational knowledge.';
@@ -301,29 +316,33 @@
     operationName = body.path.split('/')[1].replace(/\.md$/, '');
     operationContent = body.content;
     operationOriginal = body.content;
+    operationCreating = false;
     operationsMessage = '';
   }
 
   async function selectOperation(path: string) {
-    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return false;
+    if (operationDirty && !confirm('Discard unsaved Markdown changes?')) return false;
     try { await openOperation(path); return true; }
     catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not read this Markdown file.'; return false; }
   }
 
   async function openActiveIssue(path: string) {
-    if (await selectOperation(path)) view = 'operations';
+    if (!allowViewChange('operations')) return;
+    if (await selectOperation(path)) { view = 'operations'; closeMobileNavigation(); }
   }
 
   function newOperation() {
-    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
+    if (operationDirty && !confirm('Discard unsaved Markdown changes?')) return;
     operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+    operationCreating = true;
     operationsMessage = 'New Markdown file. Choose a name and save.';
   }
 
   function chooseOperationCategory(category: OperationCategory) {
-    if (operationName && operationContent !== operationOriginal && !confirm('Discard unsaved Markdown changes?')) return;
+    if (operationDirty && !confirm('Discard unsaved Markdown changes?')) return;
     operationCategory = category;
     operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+    operationCreating = false;
     void loadOperations();
   }
 
@@ -341,6 +360,7 @@
       if (!response.ok) throw new Error(await response.text() || 'Could not save Markdown file.');
       operationPath = path;
       operationOriginal = operationContent;
+      operationCreating = false;
       operationsMessage = 'Saved. Git sync includes this file after its secret scan.';
       await loadOperations(false);
     } catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not save Markdown file.'; }
@@ -354,6 +374,7 @@
       const response = await fetch(`/api/operations/${operationPath}`, { method: 'DELETE' });
       if (!response.ok) throw new Error(await response.text() || 'Could not delete Markdown file.');
       operationPath = ''; operationName = ''; operationContent = ''; operationOriginal = '';
+      operationCreating = false;
       operationsMessage = 'Deleted. Git history retains the prior version after synchronization.';
       await loadOperations(false);
     } catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not delete Markdown file.'; }
@@ -420,6 +441,7 @@
 
   async function loadGitStatus() {
     gitLoading = true;
+    gitMessage = '';
     try {
       const response = await fetch('/api/git/status');
       if (!response.ok) throw new Error('Could not load Git synchronization status.');
@@ -447,6 +469,7 @@
       if (!response.ok) throw new Error('Could not load declared inventory.');
       const body: { files: InventoryFiles; inventory: { hosts: DeclaredHost[]; services: DeclaredService[]; connections: DeclaredConnection[] } } = await response.json();
       inventoryFiles = body.files;
+      inventoryOriginalFiles = { ...body.files };
       inventoryHosts = body.inventory.hosts ?? [];
       inventoryServices = body.inventory.services ?? [];
       inventoryConnections = body.inventory.connections ?? [];
@@ -460,11 +483,17 @@
   async function saveInventory() {
     inventorySaving = true;
     inventoryMessage = '';
+    const drafts = { ...inventoryFiles };
+    const originals = { ...inventoryOriginalFiles };
+    const savedFile = inventoryFile;
     try {
-      const response = await fetch(`/api/inventory/${inventoryFile}`, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: inventoryFiles[inventoryFile] });
+      const response = await fetch(`/api/inventory/${savedFile}`, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: drafts[savedFile] });
       if (!response.ok) throw new Error(await response.text() || 'Inventory validation failed.');
-      inventoryMessage = 'Saved and validated.';
       await loadInventory();
+      for (const file of Object.keys(drafts) as (keyof InventoryFiles)[]) {
+        if (file !== savedFile && drafts[file] !== originals[file]) inventoryFiles[file] = drafts[file];
+      }
+      inventoryMessage = 'Saved and validated.';
     } catch (reason) {
       inventoryMessage = reason instanceof Error ? reason.message : 'Could not save inventory.';
     } finally {
@@ -666,6 +695,7 @@
       authenticated = response.ok;
     if (authenticated) { await refresh(); await loadInventory(); await loadOperations(false); }
     } catch {
+      serverStatus = 'unavailable';
       error = 'HomeLabDock Server is not reachable.';
     } finally {
       loading = false;
@@ -693,6 +723,7 @@
   }
 
   async function logout() {
+    if (!allowViewChange('topology')) return;
     await fetch('/api/logout', { method: 'POST' });
     authenticated = false;
     nodes = [];
@@ -759,8 +790,84 @@
     localStorage.setItem('homelabdock-theme', next);
   }
 
+  function allowViewChange(next: View) {
+    if (next === view) return true;
+    if (view === 'settings' && settingsDirty) {
+      if (!confirm('Discard unsaved settings changes?')) return false;
+      settingsDraft = { ...settingsOriginal };
+      gitSettingsDraft = { ...gitSettingsOriginal };
+    }
+    if (view === 'inventory' && inventoryDirty) {
+      if (!confirm('Discard unsaved inventory changes?')) return false;
+      inventoryFiles = { ...inventoryOriginalFiles };
+    }
+    if (view === 'operations' && operationDirty) {
+      if (!confirm('Discard unsaved Markdown changes?')) return false;
+      operationContent = operationOriginal;
+      if (!operationPath) operationName = '';
+      operationCreating = false;
+    }
+    return true;
+  }
+
+  function closeMobileNavigation() {
+    document.querySelector<HTMLDetailsElement>('.mobile-more')?.removeAttribute('open');
+  }
+
+  async function navigate(next: View, file?: keyof InventoryFiles) {
+    if (next === view) { closeMobileNavigation(); return; }
+    if (!allowViewChange(next)) return;
+    view = next;
+    closeMobileNavigation();
+    if (next === 'logs') await loadLogs(0);
+    else if (next === 'inventory') {
+      await loadInventory();
+      if (file) inventoryFile = file;
+    } else if (next === 'operations') await loadOperations(true);
+    else if (next === 'git') await loadGitStatus();
+    else if (next === 'settings') await loadSettings();
+  }
+
+  async function refreshCurrentView() {
+    if (view === 'inventory') {
+      if (inventoryDirty && !confirm('Discard unsaved inventory changes and reload?')) return;
+      await loadInventory();
+    } else if (view === 'operations') {
+      if (operationDirty && !confirm('Discard unsaved Markdown changes and reload?')) return;
+      if (operationDirty) {
+        operationContent = operationOriginal;
+        if (!operationPath) operationName = '';
+        operationCreating = false;
+      }
+      const path = operationPath;
+      await loadOperations(false);
+      if (path && operationFiles.some((file) => file.path === path)) {
+        try { await openOperation(path); }
+        catch (reason) { operationsMessage = reason instanceof Error ? reason.message : 'Could not read this Markdown file.'; }
+      }
+    } else if (view === 'logs') await loadLogs();
+    else if (view === 'git') await loadGitStatus();
+    else if (view === 'settings') {
+      if (settingsDirty && !confirm('Discard unsaved settings changes and reload?')) return;
+      await loadSettings();
+    }
+    else await refresh();
+  }
+
+  function validDate(value?: string | null) {
+    const timestamp = value ? Date.parse(value) : Number.NaN;
+    return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp) : null;
+  }
+
+  function formatDate(value?: string | null, dateOnly = false) {
+    const date = validDate(value);
+    return date ? date.toLocaleString([], dateOnly ? { dateStyle: 'medium' } : undefined) : 'Not observed';
+  }
+
   function timeAgo(value: string) {
-    const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+    const date = validDate(value);
+    if (!date) return 'Not observed';
+    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
     if (seconds < 60) return `${seconds}s ago`;
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
     if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
@@ -784,6 +891,13 @@
       logsLive = false;
       logsLiveMessage = '';
     }
+  });
+
+  $effect(() => {
+    if (!inventoryDirty && !operationDirty && !settingsDirty) return;
+    const warnBeforeLeave = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warnBeforeLeave);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeave);
   });
 </script>
 
@@ -810,12 +924,16 @@
       </form>
       <p class="secure-note"><svg class="lock-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="8.5" width="11" height="8" rx="1.5"/><path d="M7 8.5V6a3 3 0 0 1 6 0v2.5"/></svg> Protected by an HTTP-only session</p>
     </section>
-    <aside class="auth-aside" aria-hidden="true">
-      <div class="auth-orbit orbit-one"></div><div class="auth-orbit orbit-two"></div>
-      <div class="auth-center"><span class="center-dot"></span><span>CONTROL PLANE</span></div>
-      <div class="auth-line line-one"></div><div class="auth-line line-two"></div><div class="auth-line line-three"></div>
-      <div class="auth-node auth-node-one"></div><div class="auth-node auth-node-two"></div><div class="auth-node auth-node-three"></div>
-      <div class="auth-aside-caption">One clear view of a distributed home lab.</div>
+    <aside class="auth-aside" aria-label="HomeLabDock capabilities">
+      <div class="auth-aside-content">
+        <h2>Built around the tools you already use.</h2>
+        <p>One operating view for distributed hosts, without replacing their service managers.</p>
+        <ul>
+          <li><strong>Declared and observed stay distinct</strong><span>Compare intended infrastructure with what Clients report.</span></li>
+          <li><strong>Reachability has context</strong><span>See connection state, freshness, and operational notes together.</span></li>
+          <li><strong>SSH remains standard</strong><span>Use ordinary SSH with verified host keys through the Client relay.</span></li>
+        </ul>
+      </div>
     </aside>
   </main>
 {:else}
@@ -825,32 +943,44 @@
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M6 23.5V8.5h5.1l4.9 6.1 4.9-6.1H26v15h-5v-7.4l-5 5.8-5-5.8v7.4H6Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="25.5" cy="25.5" r="2" fill="currentColor"/></svg></span>
         <span>HomeLabDock</span>
       </a>
-      <div class="workspace-label">WORKSPACE</div>
       <nav aria-label="Primary navigation">
-        <button class:active={view === 'topology'} onclick={() => view = 'topology'} aria-label="Topology" title="Topology" aria-current={view === 'topology' ? 'page' : undefined}>
+        <div class="nav-section-label">Observe</div>
+        <button class:active={view === 'topology'} onclick={() => void navigate('topology')} title="Topology" aria-current={view === 'topology' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/><path d="m9 6-4 7m6-7 4 7M6 15h8"/></svg><span class="nav-label">Topology</span>
         </button>
-        <button class:active={view === 'hosts'} onclick={() => view = 'hosts'} aria-label="Hosts" title="Hosts" aria-current={view === 'hosts' ? 'page' : undefined}>
+        <button class:active={view === 'hosts'} onclick={() => void navigate('hosts')} title="Hosts" aria-current={view === 'hosts' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="5" rx="1"/><rect x="3" y="12" width="14" height="5" rx="1"/><path d="M6 5.5h.1m-.1 9h.1"/></svg><span class="nav-label">Hosts</span><span class="nav-count">{nodes.length}</span>
         </button>
-        <button class:active={view === 'logs'} onclick={() => { view = 'logs'; void loadLogs(); }} aria-label="Logs" title="Logs" aria-current={view === 'logs' ? 'page' : undefined}>
+        <button class:active={view === 'logs'} onclick={() => void navigate('logs')} title="Logs" aria-current={view === 'logs' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12M4 8h12M4 12h8M4 16h12"/></svg><span class="nav-label">Logs</span>
         </button>
-        <button class:active={view === 'inventory'} onclick={() => { view = 'inventory'; void loadInventory(); }} aria-label="Inventory" title="Inventory" aria-current={view === 'inventory' ? 'page' : undefined}>
+        <div class="nav-section-label nav-workspace-label">Workspace</div>
+        <button class:active={view === 'inventory'} onclick={() => void navigate('inventory')} title="Inventory" aria-current={view === 'inventory' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h3"/></svg><span class="nav-label">Inventory</span>
         </button>
-        <button class:active={view === 'operations'} onclick={() => { view = 'operations'; chooseOperationCategory(operationCategory); }} aria-label="Operations" title="Operations" aria-current={view === 'operations' ? 'page' : undefined}>
+        <button class:active={view === 'operations'} onclick={() => void navigate('operations')} title="Operations" aria-current={view === 'operations' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v12H4zM7 7h6M7 10h6M7 13h4"/><path d="M14 14v4m-2-2h4"/></svg><span class="nav-label">Operations</span>
         </button>
-        <button class:active={view === 'git'} onclick={() => { view = 'git'; void loadGitStatus(); }} aria-label="Git" title="Git" aria-current={view === 'git' ? 'page' : undefined}>
+        <button class:active={view === 'git'} onclick={() => void navigate('git')} title="Git" aria-current={view === 'git' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="10" r="2"/><path d="M6 6v8m2-4h4m-6-4a4 4 0 0 0 4 4"/></svg><span class="nav-label">Git</span>
         </button>
-        <button class:active={view === 'settings'} onclick={() => { view = 'settings'; void loadSettings(); }} aria-label="Settings" title="Settings" aria-current={view === 'settings' ? 'page' : undefined}>
+        <div class="nav-section-label nav-settings-label">System</div>
+        <button class:active={view === 'settings'} onclick={() => void navigate('settings')} title="Settings" aria-current={view === 'settings' ? 'page' : undefined}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2.5v2m0 11v2m7.5-7.5h-2m-11 0h-2m12.8-5.3-1.4 1.4m-7.8 7.8-1.4 1.4m10.6 0-1.4-1.4m-7.8-7.8L5.7 4.7"/></svg><span class="nav-label">Settings</span>
         </button>
+        <details class="mobile-more">
+          <summary><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="16" cy="10" r="1"/></svg><span>More</span></summary>
+          <div class="mobile-more-menu" aria-label="More navigation">
+            <button class:active={view === 'inventory'} onclick={() => void navigate('inventory')}><span>Inventory</span></button>
+            <button class:active={view === 'operations'} onclick={() => void navigate('operations')}><span>Operations</span></button>
+            <button class:active={view === 'git'} onclick={() => void navigate('git')}><span>Git workspace</span></button>
+            <button class:active={view === 'settings'} onclick={() => void navigate('settings')}><span>Settings</span></button>
+            <button onclick={() => { closeMobileNavigation(); void logout(); }}><span>Sign out</span></button>
+          </div>
+        </details>
       </nav>
       <div class="sidebar-bottom">
-        <div class="server-chip"><span class="status-dot online"></span><div><strong>Server</strong><small>Connected locally</small></div></div>
+        <div class="server-chip"><span class="status-dot" class:online={serverStatus === 'online'} class:stale={serverStatus === 'stale'} class:unknown={serverStatus === 'checking' || serverStatus === 'unavailable'}></span><div><strong>Server</strong><small>{serverStatus === 'online' ? 'Reachable' : serverStatus === 'stale' ? 'Last response may be stale' : serverStatus === 'checking' ? 'Checking connection' : 'Unavailable'}</small></div></div>
         <button class="user-button" onclick={logout}><span class="user-avatar">OP</span><span class="user-meta"><strong>Operator</strong><small>Administrator</small></span><span class="logout-glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M6 14 14 6m-7 0h7v7"/></svg></span></button>
       </div>
     </aside>
@@ -859,7 +989,7 @@
       <header class="topbar">
         <div class="breadcrumb"><span>Infrastructure</span><span class="crumb-separator">/</span><strong>{view === 'topology' ? 'Topology' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Logs' : view === 'inventory' ? 'Inventory' : view === 'operations' ? 'Operations' : view === 'settings' ? 'Settings' : 'Git sync'}</strong></div>
         <div class="top-actions">
-          <span class="live-state"><span class="status-dot online"></span>Server online</span>
+          <span class="live-state"><span class="status-dot" class:online={serverStatus === 'online'} class:stale={serverStatus === 'stale'} class:unknown={serverStatus === 'checking' || serverStatus === 'unavailable'}></span>{serverStatus === 'online' ? 'Server reachable' : serverStatus === 'stale' ? 'Status may be stale' : serverStatus === 'checking' ? 'Checking Server' : 'Server unavailable'}</span>
           <button class="icon-button theme-button" aria-label={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'xianii' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => setTheme(theme === 'xianii' ? 'xianii-light' : 'xianii')}>
             {#if theme === 'xianii'}<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2m0 12v2M2 10h2m12 0h2M4.3 4.3l1.4 1.4m8.6 8.6 1.4 1.4m0-11.4-1.4 1.4m-8.6 8.6-1.4 1.4"/></svg>{:else}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.7A7 7 0 0 1 7.3 3.5a7 7 0 1 0 9.2 9.2Z"/></svg>{/if}
           </button>
@@ -871,7 +1001,7 @@
           <div><h1>{view === 'topology' ? 'Infrastructure map' : view === 'hosts' ? 'Hosts' : view === 'logs' ? 'Centralized logs' : view === 'inventory' ? 'Declared inventory' : view === 'operations' ? 'Operational knowledge' : view === 'settings' ? 'Settings' : 'Git workspace'}</h1><p>{view === 'logs' ? 'Filter collected records and export matching history.' : view === 'inventory' ? 'Edit the human-readable files that describe intended state.' : view === 'operations' ? 'Keep active issues, runbooks, and durable decisions current.' : view === 'git' ? 'Track and synchronize declared infrastructure and operational knowledge.' : view === 'settings' ? 'Review effective server policy and jump to operational configuration.' : 'See which hosts are connected to your HomeLabDock Server.'}</p></div>
           <div class="heading-actions">
           <button class="enroll-button" onclick={openEnrollment}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span>Enroll host</span></button>
-          <button class="refresh-button" onclick={() => view === 'logs' ? void loadLogs() : view === 'git' ? void loadGitStatus() : view === 'operations' ? void loadOperations(false) : view === 'settings' ? void loadSettings() : void refresh()} disabled={loading || logsLoading || gitLoading || operationsLoading || settingsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
+          <button class="refresh-button" onclick={() => void refreshCurrentView()} disabled={loading || logsLoading || inventoryLoading || gitLoading || operationsLoading || settingsLoading} aria-label="Refresh view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 0 1-10.2 4.2M4 10a6 6 0 0 1 10.2-4.2M4 14v-3h3m9-5v3h-3"/></svg><span>Refresh</span></button>
           </div>
         </div>
 
@@ -893,7 +1023,7 @@
             <label class="logs-search"><span>Text search</span><input bind:value={logQuery} placeholder="Search message or source" /></label>
             <label><span>Range</span><select bind:value={logRange} onchange={() => { logOffset = 0; void loadLogs(0); }}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></label>
             <button class="refresh-button" type="submit" disabled={logsLoading}>Search</button>
-            <button class="refresh-button" type="button" onclick={exportLogs}>Export matching logs</button>
+            <button class="refresh-button" type="button" onclick={exportLogs} disabled={logsLoading || logs.length === 0}>Export matching logs</button>
             <button class="refresh-button" type="button" aria-pressed={logsLive} onclick={() => { logsLive = !logsLive; startLogTail(); }}>{logsLive ? 'Stop live tail' : 'Live tail'}</button>
             {#if logsLiveMessage}<span class="logs-live-state" aria-live="polite">{logsLiveMessage}</span>{/if}
             <span class="logs-range">{logRange === '1h' ? 'Last hour' : `Last ${logRange}`} · 100 per page</span>
@@ -924,7 +1054,7 @@
                   {#if rotatedAdminToken}<label>New token — copy it to a secure password manager<input type="text" readonly aria-label="New administrator token, shown once" value={rotatedAdminToken} onfocus={(event) => event.currentTarget.select()} /></label>{/if}
                   {#if adminTokenMessage}<p class="settings-feedback" role="status">{adminTokenMessage}</p>{/if}{#if adminTokenError}<p class="settings-feedback settings-feedback-error" role="alert">{adminTokenError}</p>{/if}
                 </form>
-                <div class="settings-actions"><button class="text-button" onclick={() => view = 'hosts'}>Manage hosts and revoke access</button></div>
+                <div class="settings-actions"><button class="text-button" onclick={() => void navigate('hosts')}>Manage hosts and revoke access</button></div>
               </section>
 
               <section class="settings-group" aria-labelledby="settings-storage">
@@ -939,7 +1069,7 @@
                   <div class="settings-actions"><button class="primary-button" type="submit" disabled={settingsSaving || settingsLoading}>{settingsSaving ? 'Saving…' : 'Save for next restart'}</button>{#if settingsStatus.settings_source !== 'environment'}<button class="text-button" type="button" onclick={() => void resetSettings()} disabled={settingsSaving}>Use environment values</button>{/if}</div>
                   {#if settingsMessage}<p class="settings-feedback" role="status">{settingsMessage}</p>{/if}{#if settingsError}<p class="settings-feedback settings-feedback-error" role="alert">{settingsError}</p>{/if}
                 </form>
-                <div class="settings-actions"><button class="text-button" onclick={() => view = 'logs'}>Review collected logs</button><button class="text-button" onclick={() => { view = 'inventory'; void loadInventory(); }}>Configure health checks in inventory</button></div>
+                <div class="settings-actions"><button class="text-button" onclick={() => void navigate('logs')}>Review collected logs</button><button class="text-button" onclick={() => void navigate('inventory')}>Configure health checks in inventory</button></div>
               </section>
 
               <section class="settings-group" aria-labelledby="settings-workspace">
@@ -953,25 +1083,25 @@
                   {#if gitSettingsMessage}<p class="settings-feedback" role="status">{gitSettingsMessage}</p>{/if}{#if gitSettingsError}<p class="settings-feedback settings-feedback-error" role="alert">{gitSettingsError}</p>{/if}
                 </form>
                 {#if settingsStatus.pending_git_restart}<p class="settings-form-note">Pending remote: {settingsStatus.pending_git_remote || 'local only'} · branch: {settingsStatus.pending_git_branch}. Restart the Server to apply it.</p>{/if}
-                <div class="settings-actions"><button class="text-button" onclick={() => { view = 'git'; void loadGitStatus(); }}>Open Git synchronization</button><a class="text-button" href="https://github.com/Nigh/HomeLabDock/blob/main/docs/recovery.md" target="_blank" rel="noreferrer">Read recovery guide</a></div>
+                <div class="settings-actions"><button class="text-button" onclick={() => void navigate('git')}>Open Git synchronization</button><a class="text-button" href="https://github.com/Nigh/HomeLabDock/blob/main/docs/recovery.md" target="_blank" rel="noreferrer">Read recovery guide</a></div>
               </section>
               <p class="settings-note">Credential values are never returned by status views. The administrator token is stored outside the synchronized workspace; Git credentials and the age identity stay private to the Server.</p>
             {/if}
           </section>
         {:else if view === 'git'}
           <section class="git-panel" aria-label="Git synchronization status">
-            <header><div><span class="section-kicker">INFRASTRUCTURE REPOSITORY</span><h2>{gitStatus?.remote || 'No Git remote configured'}</h2><p>Branch {gitStatus?.branch || 'main'} · credentials are read from the Server data directory.</p></div><button class="primary-button" onclick={() => void syncGit()} disabled={!gitStatus?.remote || gitStatus.syncing}>{gitStatus?.syncing ? 'Syncing…' : 'Sync now'}</button></header>
+            <header><div><h2>{gitStatus?.remote || (gitLoading && !gitStatus ? 'Loading Git workspace…' : 'No Git remote configured')}</h2><p>{!gitStatus ? 'Checking synchronization configuration…' : gitStatus.remote ? `Branch ${gitStatus.branch || 'main'} · credentials are read from the Server data directory.` : 'This workspace is local to the Server until a remote is configured.'}</p></div>{#if gitStatus?.remote}<button class="primary-button" onclick={() => void syncGit()} disabled={gitStatus.syncing}>{gitStatus.syncing ? 'Syncing…' : 'Sync now'}</button>{:else if gitStatus}<button class="text-button git-settings-link" onclick={() => void navigate('settings')}>Configure in Settings</button>{:else}<button class="text-button git-settings-link" disabled>Checking…</button>{/if}</header>
             {#if gitLoading && !gitStatus}<div class="logs-empty">Loading Git status…</div>
-            {:else if gitStatus}<dl><div><dt>Local revision</dt><dd>{gitStatus.local_revision || 'No commit yet'}</dd></div><div><dt>Remote revision</dt><dd>{gitStatus.remote_revision || 'Not fetched'}</dd></div><div><dt>Local changes / divergence</dt><dd>{gitStatus.pending_changes ? 'Pending' : 'Clean'}</dd></div><div><dt>Last successful fetch</dt><dd>{gitStatus.last_fetch ? new Date(gitStatus.last_fetch).toLocaleString() : 'Never'}</dd></div><div><dt>Last successful push</dt><dd>{gitStatus.last_push ? new Date(gitStatus.last_push).toLocaleString() : 'Never'}</dd></div><div><dt>Conflict state</dt><dd class:git-error={gitStatus.conflict}>{gitStatus.conflict ? 'Resolve with Git' : 'None'}</dd></div></dl>
+            {:else if gitStatus}<dl><div><dt>Local revision</dt><dd>{gitStatus.local_revision || 'No commit yet'}</dd></div><div><dt>Remote revision</dt><dd>{gitStatus.remote_revision || 'Not fetched'}</dd></div><div><dt>Local changes / divergence</dt><dd>{gitStatus.pending_changes ? 'Pending' : 'Clean'}</dd></div><div><dt>Last successful fetch</dt><dd>{formatDate(gitStatus.last_fetch)}</dd></div><div><dt>Last successful push</dt><dd>{formatDate(gitStatus.last_push)}</dd></div><div><dt>Conflict state</dt><dd class:git-error={gitStatus.conflict}>{gitStatus.conflict ? 'Resolve with Git' : 'None'}</dd></div></dl>
               {#if gitStatus.error || gitMessage}<p class="git-notice" role="status">{gitMessage || gitStatus.error}</p>{/if}
               <p class="git-help">A divergence stops automatic sync without force-pushing or discarding either side. Resolve it in the workspace with Git, then run sync again.</p>
             {:else}<p class="git-notice" role="alert">{gitMessage || 'Git status unavailable.'}</p>{/if}
           </section>
         {:else if view === 'inventory'}
           <section class="inventory-editor" aria-label="Declared inventory editor">
-            <div class="inventory-tabs" role="group" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button type="button" aria-pressed={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}</button>{/each}</div>
+            <div class="inventory-tabs" role="group" aria-label="Inventory files">{#each Object.keys(inventoryFiles) as file}<button type="button" aria-pressed={inventoryFile === file} class:active={inventoryFile === file} onclick={() => inventoryFile = file as keyof InventoryFiles}>{file}{inventoryFiles[file as keyof InventoryFiles] !== inventoryOriginalFiles[file as keyof InventoryFiles] ? ' · edited' : ''}</button>{/each}</div>
             {#if inventoryLoading}<div class="logs-empty">Loading inventory…</div>{:else}<label class="sr-only" for="inventory-yaml">Edit {inventoryFile}</label><textarea id="inventory-yaml" spellcheck="false" bind:value={inventoryFiles[inventoryFile]}></textarea>{/if}
-            <div class="inventory-footer"><span class:inventory-error={inventoryMessage && inventoryMessage !== 'Saved and validated.'} role="status">{inventoryMessage || 'YAML is validated against known hosts, services, IDs, and connection references before writing.'}</span><button class="primary-button" onclick={() => void saveInventory()} disabled={inventorySaving || inventoryLoading}>{inventorySaving ? 'Saving…' : 'Validate and save'}</button></div>
+            <div class="inventory-footer"><span class:inventory-error={inventoryMessage && inventoryMessage !== 'Saved and validated.'} role="status">{inventoryMessage || (inventoryDirty ? 'Unsaved edits · validate before writing.' : 'YAML is validated against known hosts, services, IDs, and connection references before writing.')}</span><button class="primary-button" onclick={() => void saveInventory()} disabled={inventorySaving || inventoryLoading || !inventoryDirty}>{inventorySaving ? 'Saving…' : 'Validate and save'}</button></div>
           </section>
         {:else if view === 'operations'}
           <section class="operations-panel" aria-label="Operational knowledge editor">
@@ -985,18 +1115,18 @@
               <aside class="operations-files" aria-label={`${operationCategory} Markdown files`}>
                 {#if operationsLoading}<p class="logs-empty">Loading files…</p>
                 {:else if operationFiles.filter((file) => file.path.startsWith(`${operationCategory}/`)).length === 0}<p class="logs-empty">No Markdown files in this category.</p>
-                {:else}{#each operationFiles.filter((file) => file.path.startsWith(`${operationCategory}/`)) as file (file.path)}<button class:selected={operationPath === file.path} onclick={() => void selectOperation(file.path)}><strong>{file.path.split('/').at(-1)?.replace(/\.md$/, '')}</strong><small>{new Date(file.updated_at).toLocaleDateString()} · {file.size} B</small></button>{/each}{/if}
+                {:else}{#each operationFiles.filter((file) => file.path.startsWith(`${operationCategory}/`)) as file (file.path)}<button class:selected={operationPath === file.path} onclick={() => void selectOperation(file.path)}><strong>{file.path.split('/').at(-1)?.replace(/\.md$/, '')}</strong><small>{formatDate(file.updated_at, true)} · {file.size} B</small></button>{/each}{/if}
               </aside>
-              <div class="operations-editor">
+              {#if operationPath || operationCreating}<div class="operations-editor">
                 <div class="operations-toolbar">
-                  <label><span>Filename</span><input bind:value={operationName} placeholder="restart-procedure" aria-label="Markdown filename without extension" disabled={!!operationPath} /></label>
+                  <label><span>Filename</span><input bind:value={operationName} placeholder="restart-procedure" disabled={!!operationPath} /></label>
                   <span class="operation-extension">.md</span>
                   {#if operationPath}<button class="text-button operation-delete" onclick={() => void deleteOperation()} disabled={operationsSaving}>Delete</button>{/if}
                 </div>
                 <label class="sr-only" for="operations-markdown">Edit {operationPath || 'new Markdown file'}</label>
                 <textarea id="operations-markdown" spellcheck="false" bind:value={operationContent} placeholder="# Issue or procedure&#10;&#10;Keep the current operational facts and verification steps here." disabled={operationsLoading && !operationPath}></textarea>
-                <div class="inventory-footer"><span class:inventory-error={operationsMessage && !operationsMessage.startsWith('Saved.') && !operationsMessage.startsWith('Deleted.') && !operationsMessage.startsWith('New Markdown')} role="status">{operationsMessage || 'Plain Markdown only. Keep credentials out; Git sync runs the workspace secret scan.'}</span><button class="primary-button" onclick={() => void saveOperation()} disabled={operationsSaving || operationsLoading}>{operationsSaving ? 'Saving…' : 'Save Markdown'}</button></div>
-              </div>
+                <div class="inventory-footer"><span class:inventory-error={operationsMessage && !operationsMessage.startsWith('Saved.') && !operationsMessage.startsWith('Deleted.') && !operationsMessage.startsWith('New Markdown')} role="status">{operationsMessage || (operationDirty ? 'Unsaved edits · credentials stay out of Markdown.' : 'Plain Markdown only. Git sync runs the workspace secret scan.')}</span><button class="primary-button" onclick={() => void saveOperation()} disabled={operationsSaving || operationsLoading || !operationDirty}>{operationsSaving ? 'Saving…' : 'Save Markdown'}</button></div>
+              </div>{:else}<div class="operations-empty"><p>{operationFiles.some((file) => file.path.startsWith(`${operationCategory}/`)) ? 'Choose a file to review or edit.' : 'No files in this category yet.'}</p><button class="primary-button" onclick={newOperation}>Create a Markdown file</button></div>{/if}
             </div>
           </section>
           <section class="audit-panel" aria-label="Recent audit events">
@@ -1004,24 +1134,24 @@
             {#if auditLoading && auditEvents.length === 0}<p class="logs-empty">Loading audit history…</p>
             {:else if auditError}<p class="logs-empty" role="alert">{auditError}</p>
             {:else if auditEvents.length === 0}<p class="logs-empty">No auditable events have been recorded yet.</p>
-            {:else}<div class="audit-table-wrap"><table class="audit-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th></tr></thead><tbody>{#each auditEvents as event (event.id)}<tr><td><time datetime={event.at}>{new Date(event.at).toLocaleString()}</time></td><td>{event.actor}</td><td>{event.action}</td><td>{event.target || '—'}</td><td>{event.outcome}</td></tr>{/each}</tbody></table></div>{/if}
+            {:else}<div class="audit-table-wrap"><table class="audit-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th></tr></thead><tbody>{#each auditEvents as event (event.id)}<tr><td data-label="Time"><time datetime={event.at}>{formatDate(event.at)}</time></td><td data-label="Actor">{event.actor}</td><td data-label="Action">{event.action}</td><td data-label="Target">{event.target || '—'}</td><td data-label="Outcome">{event.outcome}</td></tr>{/each}</tbody></table></div>{/if}
             <p class="audit-note">The relay records SSH tunnel lifecycle metadata only. End-to-end encrypted SSH contents and shell commands are not visible here.</p>
           </section>
         {:else if view === 'logs'}
           <section class="logs-panel" aria-label="Log records">
             <div class="logs-panel-heading"><strong>{logs.length} records</strong><span>Newest first</span></div>
             {#if logsLoading && logs.length === 0}<div class="logs-empty">Loading log records…</div>
-            {:else if logs.length === 0}<div class="logs-empty">No records match this time range and filter. Configure HOMELABDOCK_LOG_FILES on a Client to start collecting.</div>
-            {:else}<div class="logs-list">{#each logs as entry (`${entry.host}:${entry.id}`)}<article class="log-entry"><time datetime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString()}</time><span class="log-host">{entry.host}</span><span class="log-service">{entry.service}</span><span class="log-severity" data-severity={entry.severity.toLowerCase()}>{entry.severity || '—'}</span><code>{entry.message}</code><small>{entry.source}</small></article>{/each}</div>{/if}
+            {:else if logs.length === 0}<div class="logs-empty">No records match this time range and filters. Widen the range or clear filters. If records are still missing, configure HOMELABDOCK_LOG_FILES on a Client.</div>
+            {:else}<div class="logs-list">{#each logs as entry (`${entry.host}:${entry.id}`)}<article class="log-entry"><time datetime={entry.timestamp}>{formatDate(entry.timestamp)}</time><span class="log-host">{entry.host}</span><span class="log-service">{entry.service}</span><span class="log-severity" data-severity={entry.severity.toLowerCase()}>{entry.severity || '—'}</span><code>{entry.message}</code><small>{entry.source}</small></article>{/each}</div>{/if}
             <div class="logs-pagination"><button class="text-button" onclick={() => void loadLogs(Math.max(0, logOffset - 100))} disabled={logOffset === 0 || logsLoading}>Newer</button><span>{logs.length === 0 ? '0 records' : `${logOffset + 1}–${logOffset + logs.length}`}</span><button class="text-button" onclick={() => void loadLogs(logOffset + 100)} disabled={logs.length < 100 || logsLoading}>Older</button></div>
           </section>
         {:else if loading && nodes.length === 0}
           <div class="empty-surface loading-surface"><span class="loading-mark"></span><p>Loading observed host state…</p></div>
         {:else if nodes.length === 0 && view === 'hosts'}
           <section class="empty-surface" aria-labelledby="empty-title">
-            <div class="empty-diagram" aria-hidden="true"><span class="empty-server"><i></i><i></i><i></i></span><span class="empty-link"></span><span class="empty-host"><i></i><i></i></span></div>
             <h2 id="empty-title">No hosts connected yet</h2>
             <p>Enroll a HomeLabDock Client on a host. It will connect outbound and appear here when the first observation arrives.</p>
+            <button class="primary-button" onclick={openEnrollment}>Enroll a Client</button>
             <span class="empty-hint">Your existing services keep running if this server is offline.</span>
           </section>
         {:else if filteredNodes.length === 0 && view === 'hosts'}
@@ -1034,9 +1164,9 @@
             {#each filteredNodes as node (node.id)}
               {@const status = statusOf(node)}
               <button class="host-row" onclick={() => chooseHost(node.id)} aria-pressed={selected === node.id}>
-                <span class="host-name"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M7 6.5h.1M7 17.5h.1"/></svg></span><strong>{node.name}</strong></span>
+                <span class="host-name"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M7 6.5h.1M7 17.5h.1"/></svg></span><span class="host-copy"><strong>{node.name}</strong><small class="host-last-seen">{timeAgo(node.last_seen)}</small></span></span>
                 <span class="state-label"><i class:online={status === 'online'} class:unknown={status !== 'online'} class="status-dot"></i>{status === 'online' ? 'Connected' : status === 'stale' ? 'Stale' : 'Unknown'}</span>
-                <span class="last-seen"><span>{timeAgo(node.last_seen)}</span><time datetime={node.last_seen}>{new Date(node.last_seen).toLocaleString()}</time></span>
+                <span class="last-seen"><span>{timeAgo(node.last_seen)}</span><time datetime={node.last_seen}>{formatDate(node.last_seen)}</time></span>
                 <span class="row-arrow" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M6 14 14 6m-7 0h7v7"/></svg></span>
               </button>
             {/each}
@@ -1052,11 +1182,13 @@
             discoveries={topologyDiscoveries}
             health={healthStates}
             management={managementLinks}
+            {serverStatus}
             {query}
             statusFilter={filter}
             visible={view === 'topology'}
             onSelectHost={(nodeID: string) => chooseHost(nodeID)}
-            onEditService={() => { view = 'inventory'; inventoryFile = 'services.yaml'; void loadInventory(); }}
+            onEditService={() => void navigate('inventory', 'services.yaml')}
+            onEnrollHost={openEnrollment}
             onLoadCandidates={setTopologyCandidates}
             {operationFiles}
             onOpenOperation={openActiveIssue}
@@ -1068,7 +1200,7 @@
           <aside class="detail-panel" aria-label="Selected host details">
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
             <button class="icon-button close-detail" aria-label="Close host details" onclick={() => { selected = null; confirmingRevoke = false; }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
-            <dl><div><dt>Connection</dt><dd><i class:online={selectedNodeStatus === 'online'} class:stale={selectedNodeStatus === 'stale'} class:unknown={selectedNodeStatus === 'unknown'} class="status-dot"></i>{selectedNodeStatus === 'online' ? 'Connected' : selectedNodeStatus === 'stale' ? 'Stale' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{new Date(selectedNode.last_seen).toLocaleString()}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
+            <dl><div><dt>Connection</dt><dd><i class:online={selectedNodeStatus === 'online'} class:stale={selectedNodeStatus === 'stale'} class:unknown={selectedNodeStatus === 'unknown'} class="status-dot"></i>{selectedNodeStatus === 'online' ? 'Connected' : selectedNodeStatus === 'stale' ? 'Stale' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{formatDate(selectedNode.last_seen)}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
             {#if selectedHost}<section class="declared-host-details" aria-label="Declared host metadata"><h3>Declared metadata</h3><dl>
               {#if selectedHost.hostname}<div><dt>Hostname</dt><dd>{selectedHost.hostname}</dd></div>{/if}
               {#if selectedHost.description}<div><dt>Description</dt><dd>{selectedHost.description}</dd></div>{/if}
@@ -1082,7 +1214,7 @@
             </dl></section>{/if}
             {#if selectedHost}
               {@const hostIssues = relatedActiveIssues(operationFiles, [selectedHost.id, selectedHost.name, selectedHost.hostname])}
-              {#if hostIssues.length}<section class="related-issues host-related-issues" aria-label="Related active issues"><h3>Active issues</h3><ul>{#each hostIssues as issue (issue.path)}<li><button type="button" onclick={() => void openActiveIssue(issue.path)}>{issue.path.split('/').at(-1)?.replace(/\.md$/, '')}<time datetime={issue.updated_at}>Updated {new Date(issue.updated_at).toLocaleDateString()}</time></button></li>{/each}</ul></section>{/if}
+              {#if hostIssues.length}<section class="related-issues host-related-issues" aria-label="Related active issues"><h3>Active issues</h3><ul>{#each hostIssues as issue (issue.path)}<li><button type="button" onclick={() => void openActiveIssue(issue.path)}>{issue.path.split('/').at(-1)?.replace(/\.md$/, '')}<time datetime={issue.updated_at}>Updated {formatDate(issue.updated_at, true)}</time></button></li>{/each}</ul></section>{/if}
             {/if}
             <section class="metric-section" aria-label="Host metric history">
               <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
@@ -1090,12 +1222,12 @@
               {:else if latestMetric}
                 <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div><div><span>NETWORK RX</span><strong>{formatRate(counterHistoryRate('network_received_bytes'))}</strong></div><div><span>NETWORK TX</span><strong>{formatRate(counterHistoryRate('network_sent_bytes'))}</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}{#if latestMetric.disk_read_bytes != null && latestMetric.disk_write_bytes != null}<div><span>DISK READ</span><strong>{formatRate(counterHistoryRate('disk_read_bytes'))}</strong></div><div><span>DISK WRITE</span><strong>{formatRate(counterHistoryRate('disk_write_bytes'))}</strong></div>{/if}</div>
                 <div class="metric-charts host-metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div><div><span>Network received · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network receive throughput history"><path d={networkRatePath('network_received_bytes')} /></svg></div><div><span>Network sent · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network transmit throughput history"><path d={networkRatePath('network_sent_bytes')} /></svg></div></div>
-                <p class="metric-timestamp">Observed {new Date(latestMetric.collected_at).toLocaleString()} · counter resets and gaps break the throughput line.</p>
+                <p class="metric-timestamp">Observed {formatDate(latestMetric.collected_at)} · counter resets and gaps break the throughput line.</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>
-            <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - new Date(discoveryAt).getTime() > 180_000 ? ' · stale' : ''}` : ''}</span></div>
+            <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryStatus === 'disabled' ? 'Disabled' : discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - (validDate(discoveryAt)?.getTime() ?? 0) > 180_000 ? ' · stale' : ''}` : discoveryStatus === 'error' ? 'Unavailable' : 'Not observed'}</span></div>
               {#if serviceDetailsTruncated}<p class="detail-note">Docker lifecycle metadata is sampled across containers in rotating batches; missing fields may be collected on a later cycle.</p>{/if}
-              {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span>{#if service.frp}<small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>{#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}{:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}<small>Configuration candidate · tunnel health not verified</small>{:else if service.runtime === 'systemd'}{#if service.description}<small>{service.description}</small>{/if}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small><small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'pm2'}<small>{service.runtime_id}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{#if service.started_at}<small>Started {new Date(service.started_at).toLocaleString()}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'process'}<small>Process name selector · {service.runtime_id}</small>{#if service.started_at}<small>Started {new Date(service.started_at).toLocaleString()}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else}<small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}{#if service.runtime === 'docker'}{#if service.restart_count != null}<small>{service.restart_count} restarts</small>{/if}{#if service.started_at}<small>Started {new Date(service.started_at).toLocaleString()}</small>{/if}{#if service.exit_code != null}<small>Exit code {service.exit_code}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{/if}{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? new Date(discoveryAt).toLocaleString() : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
+              {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span>{#if service.frp}<small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>{#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}{:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}<small>Configuration candidate · tunnel health not verified</small>{:else if service.runtime === 'systemd'}{#if service.description}<small>{service.description}</small>{/if}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small><small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'pm2'}<small>{service.runtime_id}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'process'}<small>Process name selector · {service.runtime_id}</small>{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else}<small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}{#if service.runtime === 'docker'}{#if service.restart_count != null}<small>{service.restart_count} restarts</small>{/if}{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}{#if service.exit_code != null}<small>Exit code {service.exit_code}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{/if}{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? formatDate(discoveryAt) : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
               {#if observedServices.some((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))}
                 <div class="metric-heading service-history-heading"><h3>Service resource history</h3><label class="filter-select"><span class="sr-only">Service for resource history</span><select bind:value={serviceMetricService} onchange={selectServiceMetric}>{#each observedServices.filter((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime)) as service (service.id)}<option value={service.id}>{service.name} · {service.runtime}</option>{/each}</select></label></div>
                 {#if serviceMetricsTruncated}<p class="detail-note">The Client samples a bounded batch and rotates through additional eligible services between cycles.</p>{/if}
@@ -1105,11 +1237,11 @@
               {/if}
               <div class="metric-heading service-history-heading"><h3>Service state history</h3><span>recent changes · up to 100</span></div>
               {#if discoveryLoading}<p class="metric-empty">Loading service history…</p>
-              {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span>{event.event_type === 'removed' ? 'Removed' : event.event_type === 'added' ? 'Added' : 'Changed'} · {event.service.runtime}{event.event_type === 'removed' ? '' : ` · ${event.service.state}`}{event.event_type !== 'removed' && event.service.health ? ` · ${event.service.health}` : ''}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{new Date(event.observed_at).toLocaleString()}</small></article>{/each}</div><p class="detail-note">Records first sightings, state changes, and removals only after the matching runtime collector reports a complete successful scan. Disabled, failed, legacy, or truncated scans never imply removal.</p>
+              {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span>{event.event_type === 'removed' ? 'Removed' : event.event_type === 'added' ? 'Added' : 'Changed'} · {event.service.runtime}{event.event_type === 'removed' ? '' : ` · ${event.service.state}`}{event.event_type !== 'removed' && event.service.health ? ` · ${event.service.health}` : ''}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{formatDate(event.observed_at)}</small></article>{/each}</div><p class="detail-note">Records first sightings, state changes, and removals only after the matching runtime collector reports a complete successful scan. Disabled, failed, legacy, or truncated scans never imply removal.</p>
               {:else}<p class="metric-empty">No service state changes have been recorded yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed network sockets">
-              <div class="metric-heading"><h3>Network sockets</h3><span>{observedConnections.length} groups{discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}</span></div>
+              <div class="metric-heading"><h3>Network sockets</h3><span>{discoveryStatus === 'disabled' ? 'Disabled' : `${observedConnections.length} groups${discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}`}</span></div>
               {#if discoveryLoading}<p class="metric-empty">Loading network observations…</p>
               {:else if discoveryStatus === 'disabled'}<p class="metric-empty">Network discovery is disabled. Set HOMELABDOCK_NETWORK_DISCOVERY=true on this Client.</p>
               {:else if observedConnections.length}

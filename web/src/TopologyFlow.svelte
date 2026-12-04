@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Background, BackgroundVariant, Controls, MiniMap, Position, SvelteFlow, type Edge, type Node } from '@xyflow/svelte';
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
@@ -17,8 +17,9 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   type Management = { source: string; destination: string; state: string; last_observation: string };
   type GraphData = { kind: 'host' | 'service' | 'external' | 'candidate' | 'server'; refID: string; name: string; subtitle?: string; status?: string; count?: number; collapsed?: boolean; toggle?: () => void; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[]; observedAt?: string; detailsTruncated?: boolean };
   type GraphNode = Node<GraphData>;
-  type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string };
-  type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; operationFiles: OperationFile[]; onSelectHost: (nodeID: string) => void; onEditService: () => void; onLoadCandidates: (enabled: boolean) => void; onOpenOperation: (path: string) => void };
+  type ServerStatus = 'checking' | 'online' | 'stale' | 'unavailable';
+  type GraphInput = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; serverStatus: ServerStatus; query: string; statusFilter: 'all' | 'online' | 'unknown'; collapsedHosts: string[]; showDeclared: boolean; showObserved: boolean; showCandidates: boolean; relationshipFilter: string; mobileLayout: boolean };
+  type Props = { hosts: Host[]; enrolled: ClientNode[]; services: Service[]; connections: Connection[]; discoveries: Discovery[]; health: Health[]; management: Management[]; serverStatus: ServerStatus; query: string; statusFilter: 'all' | 'online' | 'unknown'; visible: boolean; operationFiles: OperationFile[]; onSelectHost: (nodeID: string) => void; onEditService: () => void; onEnrollHost: () => void; onLoadCandidates: (enabled: boolean) => void; onOpenOperation: (path: string) => void };
 
   let props: Props = $props();
   const hosts = $derived(props.hosts);
@@ -28,12 +29,14 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   const discoveries = $derived(props.discoveries);
   const health = $derived(props.health);
   const management = $derived(props.management);
+  const serverStatus = $derived(props.serverStatus);
   const operationFiles = $derived(props.operationFiles);
   const query = $derived(props.query);
   const statusFilter = $derived(props.statusFilter);
   const visible = $derived(props.visible);
   const onSelectHost = $derived(props.onSelectHost);
   const onEditService = $derived(props.onEditService);
+  const onEnrollHost = $derived(props.onEnrollHost);
   const onLoadCandidates = $derived(props.onLoadCandidates);
   const onOpenOperation = $derived(props.onOpenOperation);
 
@@ -45,6 +48,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   let showDeclared = $state(true);
   let showObserved = $state(true);
   let showCandidates = $state(false);
+  let mobileLayout = $state(false);
   let relationshipFilter = $state('all');
   let selectedNodeID = $state('');
   let selectedEdgeID = $state('');
@@ -52,14 +56,23 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   const connectionTypes = $derived([...new Set(connections.map((connection) => connection.type))].sort());
   const selectedNode = $derived(nodes.find((node) => node.id === selectedNodeID));
   const selectedEdge = $derived(edges.find((edge) => edge.id === selectedEdgeID));
-  const graph = $derived.by(() => buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter }));
+  const graph = $derived.by(() => buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, serverStatus, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter, mobileLayout }));
 
-  $effect(() => {
-    const next = graph;
-    untrack(() => applyGraph(next, true));
+  onMount(() => {
+    const media = window.matchMedia('(max-width: 720px)');
+    const update = () => mobileLayout = media.matches;
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
   });
 
   $effect(() => {
+    const next = graph;
+    untrack(() => applyGraph(next, !mobileLayout));
+  });
+
+  $effect(() => {
+    if (mobileLayout) return;
     try {
       const saved = Object.fromEntries(nodes.filter((node) => !node.id.startsWith('candidate:')).map((node) => [node.id, node.position]));
       localStorage.setItem(storageKey, JSON.stringify(saved));
@@ -79,7 +92,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     if (selectedEdgeID && !edges.some((edge) => edge.id === selectedEdgeID)) selectedEdgeID = '';
   }
 
-  function buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter }: GraphInput): { nodes: GraphNode[]; edges: Edge[] } {
+  function buildGraph({ hosts, enrolled, services, connections, discoveries, health, management, serverStatus, query, statusFilter, collapsedHosts, showDeclared, showObserved, showCandidates, relationshipFilter, mobileLayout }: GraphInput): { nodes: GraphNode[]; edges: Edge[] } {
     const text = query.trim().toLowerCase();
     const clientsByName = new Map(enrolled.map((node) => [node.name, node]));
     const discoveredByHost = new Map(discoveries.map((item) => [item.host, item]));
@@ -108,7 +121,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     const graphNodes: GraphNode[] = [];
     const graphEdges: Edge[] = [];
     let candidateCount = 0;
-    const columns = 3;
+    const columns = mobileLayout ? 1 : 3;
     const rowHeights = new Array(Math.ceil(hostModels.length / columns)).fill(210) as number[];
     const childServices = new Map<string, Array<{ service?: Service; candidate?: RuntimeCandidate; observed?: RuntimeCandidate[] }>>();
     for (const model of hostModels) {
@@ -164,7 +177,19 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     const layered = layoutLinks.length > 0;
     const hostPositions = new Map<string, { x: number; y: number }>();
     const externalPositions = new Map<string, { x: number; y: number }>();
-    if (layered) {
+    if (layered && mobileLayout) {
+      let y = 128;
+      for (const model of hostModels) {
+        const collapsed = collapsedHosts.includes(model.key);
+        const itemCount = collapsed ? 0 : childServices.get(model.key)?.length ?? 0;
+        hostPositions.set(model.key, { x: 26, y });
+        y += (collapsed ? 58 : Math.max(82, 80 + itemCount * 54)) + 38;
+      }
+      for (const service of visibleExternal) {
+        externalPositions.set(service.id, { x: 26, y });
+        y += 92;
+      }
+    } else if (layered) {
       const byLayer = new Map<number, string[]>();
       for (const id of layoutNodeIDs) {
         const rank = ranks.get(id) ?? 0;
@@ -190,9 +215,10 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     } else {
       for (const [index, model] of hostModels.entries()) {
         const row = Math.floor(index / columns);
-        hostPositions.set(model.key, { x: 340 + (index % columns) * 340, y: rowY[row] });
+        hostPositions.set(model.key, { x: mobileLayout ? 26 : 340 + (index % columns) * 340, y: mobileLayout ? 128 + rowY[row] - 28 : rowY[row] });
       }
-      for (const [index, service] of visibleExternal.entries()) externalPositions.set(service.id, { x: 1400, y: 28 + index * 88 });
+      const mobileExternalY = 128 + (rowY.at(-1) ?? 28) - 28 + (rowHeights.at(-1) ?? 0) + 38;
+      for (const [index, service] of visibleExternal.entries()) externalPositions.set(service.id, mobileLayout ? { x: 26, y: mobileExternalY + index * 92 } : { x: 1400, y: 28 + index * 88 });
     }
     for (const model of hostModels) {
       const items = childServices.get(model.key) ?? [];
@@ -206,7 +232,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
           graphNodes.push({ id: `service:${service.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'service', refID: service.id, name: service.name, subtitle: `${service.type}${service.runtime ? ` · ${service.runtime}` : ''}`, status: displayState(!!service.maintenance, serviceHealth(service, health)), observed: item.observed } });
         } else if (item.candidate) {
           const candidate = item.candidate;
-          const stale = Date.now() - new Date(discoveredByHost.get(model.name)?.collected_at ?? 0).getTime() > 180_000;
+          const stale = isStale(discoveredByHost.get(model.name)?.collected_at);
           graphNodes.push({ id: `candidate:${model.key}:${candidate.id}`, type: 'infra', parentId: model.key, extent: 'parent', position: { x: 15, y: 55 + serviceIndex * 54 }, width: 260, height: 46, data: { kind: 'candidate', refID: candidate.id, name: candidate.name, subtitle: `${candidate.compose_project ? `${candidate.compose_project}/` : ''}${candidate.compose_service || candidate.image || candidate.runtime}`, status: stale ? 'stale' : candidate.health || candidate.state, candidate, observedAt: discoveredByHost.get(model.name)?.collected_at, detailsTruncated: discoveredByHost.get(model.name)?.service_details_truncated } });
         }
       }
@@ -214,7 +240,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
     for (const service of visibleExternal) {
       graphNodes.push({ id: `service:${service.id}`, type: 'infra', position: externalPositions.get(service.id) ?? { x: 1400, y: 28 }, width: 270, height: 54, data: { kind: 'external', refID: service.id, name: service.name, subtitle: `External · ${service.type}`, status: displayState(!!service.maintenance, serviceHealth(service, health)) } });
     }
-    graphNodes.unshift({ id: 'server:homelabdock', type: 'infra', position: { x: 26, y: 28 }, width: 260, height: 58, data: { kind: 'server', refID: 'homelabdock-server', name: 'HomeLabDock Server', subtitle: 'Control plane', status: 'online' } });
+    graphNodes.unshift({ id: 'server:homelabdock', type: 'infra', position: { x: 26, y: 28 }, width: 260, height: 58, data: { kind: 'server', refID: 'homelabdock-server', name: 'HomeLabDock Server', subtitle: 'Control plane', status: serverStatus === 'unavailable' ? 'offline' : serverStatus === 'checking' ? 'unknown' : serverStatus } });
     const refNode = (id: string) => hostNodes.get(id) ?? serviceNodes.get(id);
     if (showDeclared) {
       const edgeKeys = new Set<string>();
@@ -246,7 +272,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
         if (!target) continue;
         const online = link.state === 'connected' || link.state === 'online';
         const label = online ? 'online' : link.state === 'stale' ? 'stale' : 'unknown';
-        graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: `management · ${label}`, style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
+        graphEdges.push({ id: `management:${client?.id ?? link.source}`, source: 'server:homelabdock', target, type: 'smoothstep', label: `Client · ${label}`, style: online ? 'stroke: var(--color-success); stroke-width: 2' : 'stroke: var(--color-warning); stroke-width: 1.5; stroke-dasharray: 5 4', data: { kind: 'management', refID: client?.id ?? link.source, source: link.source, destination: link.destination, state: link.state, lastObservation: link.last_observation } });
       }
     }
     if (showObserved && showCandidates && showDeclared && (relationshipFilter === 'all' || relationshipFilter === 'observed_network')) {
@@ -294,11 +320,6 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   function selectNode(event: { node: GraphNode }) {
     selectedNodeID = event.node.id;
     selectedEdgeID = '';
-    if (event.node.data.kind === 'host') {
-      const host = hosts.find((item) => item.id === event.node.data.refID);
-      const client = enrolled.find((item) => item.name === (host?.name ?? event.node.data.name));
-      if (client) onSelectHost(client.id);
-    }
   }
 
   function selectEdge(event: { edge: Edge }) {
@@ -315,11 +336,26 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   function prettyState(state: string) {
     return state ? state.replaceAll('_', ' ') : 'Unknown';
   }
+
+  function parsedDate(value?: string | null) {
+    const timestamp = value ? Date.parse(value) : Number.NaN;
+    return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp) : null;
+  }
+
+  function formatDate(value?: string | null, dateOnly = false) {
+    const date = parsedDate(value);
+    return date ? date.toLocaleString([], dateOnly ? { dateStyle: 'medium' } : undefined) : 'Not observed';
+  }
+
+  function isStale(value?: string | null, maxAge = 180_000) {
+    const date = parsedDate(value);
+    return !date || Date.now() - date.getTime() > maxAge;
+  }
 </script>
 
 <section class="topology-panel flow-panel" aria-label="Infrastructure topology graph">
   <div class="topology-heading"><div><h2>Infrastructure topology</h2><p>{hosts.length} declared hosts · {services.filter((service) => !service.external).length} hosted services · {connections.length} relationships · {enrolled.length} Clients</p></div><button class="text-button" type="button" onclick={onEditService}>Edit inventory</button></div>
-  <div class="flow-toolbar" aria-label="Topology filters">
+  <div class="flow-toolbar" role="group" aria-label="Topology filters">
     <label><input type="checkbox" bind:checked={showDeclared} /> Declared</label>
     <label><input type="checkbox" bind:checked={showObserved} /> Observed</label>
     <label><input type="checkbox" checked={showCandidates} disabled={!showObserved} onchange={(event) => { showCandidates = event.currentTarget.checked; onLoadCandidates(showCandidates); }} /> Runtime discovery</label>
@@ -328,16 +364,22 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
   </div>
   {#if showObserved && showCandidates}
     {#if discoveries.length === 0}<p class="candidate-status" role="status">No runtime discovery snapshots are available yet.</p>{/if}
-    {#each discoveries.filter((item) => item.collector_status !== 'ok' || Date.now() - new Date(item.collected_at).getTime() > 180_000) as item (item.host)}
-      <p class="candidate-status" role="status">{item.host}: {item.collector_status === 'disabled' ? 'Runtime collectors disabled' : item.collector_status !== 'ok' ? `Collector error: ${item.collector_error || 'unavailable'}` : `Observation stale · ${new Date(item.collected_at).toLocaleString()}`}</p>
+    {#each discoveries.filter((item) => item.collector_status !== 'ok' || isStale(item.collected_at)) as item (item.host)}
+      <p class="candidate-status" role="status">{item.host}: {item.collector_status === 'disabled' ? 'Runtime collectors disabled' : item.collector_status !== 'ok' ? `Collector error: ${item.collector_error || 'unavailable'}` : `Observation stale · ${formatDate(item.collected_at)}`}</p>
     {/each}
   {/if}
-  <div class="flow-canvas">
-    <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: 0.18 }} minZoom={0.12} maxZoom={2} deleteKey={null} ariaLabelConfig={{ 'node.a11yDescription.default': 'Press Enter or Space to select this infrastructure item. Press Escape to clear selection.', 'node.a11yDescription.keyboardDisabled': 'This infrastructure item is not keyboard movable.', 'edge.a11yDescription.default': 'Press Enter or Space to inspect this infrastructure connection. Press Escape to clear selection.', 'controls.ariaLabel': 'Topology controls', 'controls.zoomIn.ariaLabel': 'Zoom in on topology', 'controls.zoomOut.ariaLabel': 'Zoom out on topology', 'controls.fitView.ariaLabel': 'Fit topology to view', 'controls.interactive.ariaLabel': 'Toggle topology interactivity', 'minimap.ariaLabel': 'Topology overview map', 'handle.ariaLabel': 'Topology connection handle' }}>
+  {#if hosts.length === 0 && enrolled.length === 0 && services.length === 0}
+    <div class="topology-empty">
+      <h3>No infrastructure mapped yet</h3>
+      <p>Enroll a Client to see its host, then add declared services and relationships as you map the lab.</p>
+      <button class="primary-button" type="button" onclick={onEnrollHost}>Enroll a Client</button>
+    </div>
+  {:else}<div class="flow-canvas">
+    <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: '18%' }} minZoom={0.12} maxZoom={2} deleteKey={null} ariaLabelConfig={{ 'node.a11yDescription.default': 'Press Enter or Space to select this infrastructure item. Press Escape to clear selection.', 'node.a11yDescription.keyboardDisabled': 'This infrastructure item is not keyboard movable.', 'edge.a11yDescription.default': 'Press Enter or Space to inspect this infrastructure connection. Press Escape to clear selection.', 'controls.ariaLabel': 'Topology controls', 'controls.zoomIn.ariaLabel': 'Zoom in on topology', 'controls.zoomOut.ariaLabel': 'Zoom out on topology', 'controls.fitView.ariaLabel': 'Fit topology to view', 'controls.interactive.ariaLabel': 'Toggle topology interactivity', 'minimap.ariaLabel': 'Topology overview map', 'handle.ariaLabel': 'Topology connection handle' }}>
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
       <Controls />
       <MiniMap ariaLabel="Infrastructure topology overview map" pannable zoomable />
-      <FlowReset resetRevision={resetRevision} {visible} />
+      <FlowReset resetRevision={resetRevision} {visible} {mobileLayout} />
     </SvelteFlow>
     {#if selectedNode || selectedEdge}
       <aside class="flow-inspector" aria-label="Selected topology detail">
@@ -350,16 +392,16 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
             {@const host = hosts.find((item) => item.id === data.refID)}
             {@const client = enrolled.find((item) => item.name === (host?.name ?? data.name))}
             {#if host}<p>{host.description || host.location || host.hostname || host.id}</p><dl><div><dt>Declared state</dt><dd>{host.maintenance ? 'Maintenance' : 'Normal'}</dd></div>{#if host.ssh_user}<div><dt>SSH user</dt><dd>{host.ssh_user}</dd></div>{/if}<div><dt>Addresses</dt><dd>{host.addresses?.join(', ') || 'Not declared'}</dd></div><div><dt>Access routes</dt><dd>{host.access_routes?.join(', ') || 'Not declared'}</dd></div></dl>{/if}
-            <dl><div><dt>Management</dt><dd>{client?.connected ? 'Connected' : client ? 'Unknown' : 'No enrolled Client'}</dd></div>{#if client}<div><dt>Last seen</dt><dd>{new Date(client.last_seen).toLocaleString()}</dd></div><div><dt>SSH</dt><dd>{client.name}</dd></div>{/if}</dl>
-            {#if client}<button class="text-button" type="button" onclick={() => onSelectHost(client.id)}>Open host details</button>{/if}
+            <dl><div><dt>Management</dt><dd>{client?.connected ? 'Connected' : client ? 'Unknown' : 'No enrolled Client'}</dd></div>{#if client}<div><dt>Last seen</dt><dd>{formatDate(client.last_seen)}</dd></div><div><dt>SSH</dt><dd>{client.name}</dd></div>{/if}</dl>
+            {#if client}<button class="text-button" type="button" onclick={() => { onSelectHost(client.id); selectedNodeID = ''; }}>Open host details</button>{/if}
           {:else if data.kind === 'candidate' && data.candidate}
             <p>{data.candidate.state}{data.candidate.health ? ` · ${data.candidate.health}` : ''}</p>
             {#if data.candidate.frp}
               {@const frp = data.candidate.frp}
-              <dl><div><dt>Evidence</dt><dd>FRP configuration · {frp.role}</dd></div>{#if frp.role === 'client'}<div><dt>Proxy name</dt><dd>{data.candidate.runtime_id}</dd></div><div><dt>Proxy type</dt><dd>{frp.proxy_type}</dd></div><div><dt>FRP server</dt><dd>{frp.server_address}:{frp.server_port}</dd></div><div><dt>Local service</dt><dd>{frp.local_address}:{frp.local_port || 'plugin'}</dd></div><div><dt>Server port</dt><dd>{frp.remote_port || 'Assigned by FRP'}</dd></div>{#if frp.domains?.length}<div><dt>Domains</dt><dd>{frp.domains.join(', ')}</dd></div>{/if}{:else}<div><dt>Bind address</dt><dd>{frp.bind_address || 'Default'}</dd></div>{/if}<div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
+              <dl><div><dt>Evidence</dt><dd>FRP configuration · {frp.role}</dd></div>{#if frp.role === 'client'}<div><dt>Proxy name</dt><dd>{data.candidate.runtime_id}</dd></div><div><dt>Proxy type</dt><dd>{frp.proxy_type}</dd></div><div><dt>FRP server</dt><dd>{frp.server_address}:{frp.server_port}</dd></div><div><dt>Local service</dt><dd>{frp.local_address}:{frp.local_port || 'plugin'}</dd></div><div><dt>Server port</dt><dd>{frp.remote_port || 'Assigned by FRP'}</dd></div>{#if frp.domains?.length}<div><dt>Domains</dt><dd>{frp.domains.join(', ')}</dd></div>{/if}{:else}<div><dt>Bind address</dt><dd>{frp.bind_address || 'Default'}</dd></div>{/if}<div><dt>Observed</dt><dd>{data.observedAt ? formatDate(data.observedAt) : 'Unknown'}</dd></div></dl>
               <p class="inspector-note">This describes configured forwarding only; it does not verify an active tunnel or reachable endpoint.</p>
             {:else}
-              <dl>{#if data.candidate.runtime === 'systemd'}<div><dt>Description</dt><dd>{data.candidate.description || 'Not provided'}</dd></div><div><dt>Substate</dt><dd>{data.candidate.sub_state || 'Not reported'}</dd></div><div><dt>Unit file</dt><dd>{data.candidate.unit_file_state || 'Not reported'}</dd></div><div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div>{:else if data.candidate.runtime === 'pm2'}<div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? new Date(data.candidate.started_at).toLocaleString() : 'Not reported'}</dd></div><div><dt>Namespace</dt><dd>{data.candidate.runtime_id.split('/')[0] || 'default'}</dd></div>{:else if data.candidate.runtime === 'process'}<div><dt>Process name selector</dt><dd>{data.candidate.runtime_id}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? new Date(data.candidate.started_at).toLocaleString() : 'Not reported'}</dd></div><div><dt>Resource sample</dt><dd>CPU and aggregate RSS; no memory limit configured</dd></div>{:else}<div><dt>Compose</dt><dd>{data.candidate.compose_project ? `${data.candidate.compose_project}/${data.candidate.compose_service}` : 'Not labelled'}</dd></div><div><dt>Image</dt><dd>{data.candidate.image || 'Unknown'}</dd></div><div><dt>Ports</dt><dd>{data.candidate.ports?.join(', ') || 'None reported'}</dd></div><div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? new Date(data.candidate.started_at).toLocaleString() : 'Not reported'}</dd></div>{#if data.candidate.exit_code != null}<div><dt>Exit code</dt><dd>{data.candidate.exit_code}</dd></div>{/if}{/if}<div><dt>Observed</dt><dd>{data.observedAt ? new Date(data.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl>
+              <dl>{#if data.candidate.runtime === 'systemd'}<div><dt>Description</dt><dd>{data.candidate.description || 'Not provided'}</dd></div><div><dt>Substate</dt><dd>{data.candidate.sub_state || 'Not reported'}</dd></div><div><dt>Unit file</dt><dd>{data.candidate.unit_file_state || 'Not reported'}</dd></div><div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div>{:else if data.candidate.runtime === 'pm2'}<div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? formatDate(data.candidate.started_at) : 'Not reported'}</dd></div><div><dt>Namespace</dt><dd>{data.candidate.runtime_id.split('/')[0] || 'default'}</dd></div>{:else if data.candidate.runtime === 'process'}<div><dt>Process name selector</dt><dd>{data.candidate.runtime_id}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? formatDate(data.candidate.started_at) : 'Not reported'}</dd></div><div><dt>Resource sample</dt><dd>CPU and aggregate RSS; no memory limit configured</dd></div>{:else}<div><dt>Compose</dt><dd>{data.candidate.compose_project ? `${data.candidate.compose_project}/${data.candidate.compose_service}` : 'Not labelled'}</dd></div><div><dt>Image</dt><dd>{data.candidate.image || 'Unknown'}</dd></div><div><dt>Ports</dt><dd>{data.candidate.ports?.join(', ') || 'None reported'}</dd></div><div><dt>Restarts</dt><dd>{data.candidate.restart_count ?? 'Not reported'}</dd></div><div><dt>Started</dt><dd>{data.candidate.started_at ? formatDate(data.candidate.started_at) : 'Not reported'}</dd></div>{#if data.candidate.exit_code != null}<div><dt>Exit code</dt><dd>{data.candidate.exit_code}</dd></div>{/if}{/if}<div><dt>Observed</dt><dd>{data.observedAt ? formatDate(data.observedAt) : 'Unknown'}</dd></div></dl>
               {#if data.detailsTruncated}<p class="inspector-note">Docker lifecycle metadata is sampled in rotating batches; missing fields may be collected on a later cycle.</p>{/if}
               <p class="inspector-note">Candidate observations do not change declared inventory.</p>
             {/if}
@@ -377,7 +419,7 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
                 {#if data.observed?.length}
                   <div><dt>Matched runtime</dt><dd>{data.observed.map((item) => `${item.runtime_id} · ${item.state}${item.health ? ` · ${item.health}` : ''}`).join('; ')}</dd></div>
                   <div><dt>Deployed image</dt><dd>{[...new Set(data.observed.map((item) => item.image).filter(Boolean))].join(', ') || 'Not reported'}</dd></div>
-                  <div><dt>Runtime observation</dt><dd>{data.observed.map((item) => new Date(item.observed_at).toLocaleString()).join('; ')}</dd></div>
+                  <div><dt>Runtime observation</dt><dd>{data.observed.map((item) => formatDate(item.observed_at)).join('; ')}</dd></div>
                 {/if}
                 <div><dt>Criticality</dt><dd>{service.criticality || 'Not declared'}</dd></div>
                 <div><dt>Tags</dt><dd>{service.tags?.join(', ') || 'Not declared'}</dd></div>
@@ -388,12 +430,12 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
                 <div><dt>Dependencies</dt><dd>{service.depends_on?.join(', ') || 'None declared'}</dd></div>
                 <div><dt>Declared state</dt><dd>{service.maintenance ? 'Maintenance' : 'Normal'}</dd></div>
                 <div><dt>Observed health checks</dt><dd>{prettyState(serviceHealth(service, health))}</dd></div>
-                {#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}</dd></div>{/each}
+                {#each health.filter((item) => item.service_id === service.id) as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {formatDate(result.checked_at)}</dd></div>{/each}
               </dl>
               <button class="text-button" type="button" onclick={onEditService}>Edit service inventory</button>
               {@const serviceHost = hosts.find((item) => item.id === service.host_id)}
               {@const serviceKnowledge = relatedOperationalKnowledge(operationFiles, [service.id, service.name, service.runtime_id, serviceHost?.id, serviceHost?.name, serviceHost?.hostname])}
-              {#if serviceKnowledge.length}<section class="related-issues" aria-label="Related operational knowledge"><h4>Operational knowledge</h4><ul>{#each serviceKnowledge as document (document.path)}<li><button type="button" onclick={() => onOpenOperation(document.path)}><span><small>{document.path.split('/')[0]}</small>{document.path.split('/').at(-1)?.replace(/\.md$/, '')}</span><time datetime={document.updated_at}>Updated {new Date(document.updated_at).toLocaleDateString()}</time></button></li>{/each}</ul></section>{/if}
+              {#if serviceKnowledge.length}<section class="related-issues" aria-label="Related operational knowledge"><h4>Operational knowledge</h4><ul>{#each serviceKnowledge as document (document.path)}<li><button type="button" onclick={() => onOpenOperation(document.path)}><span><small>{document.path.split('/')[0]}</small>{document.path.split('/').at(-1)?.replace(/\.md$/, '')}</span><time datetime={document.updated_at}>Updated {formatDate(document.updated_at, true)}</time></button></li>{/each}</ul></section>{/if}
             {/if}
           {:else}
             <p>{data.subtitle}</p>
@@ -402,15 +444,15 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
           {@const detail = selectedEdge.data as { kind?: string; refID?: string; source?: string; destination?: string; state?: string; lastObservation?: string; sourceName?: string; sourceServiceID?: string; processName?: string; serviceID?: string; protocol?: string; port?: number; count?: number; observedAt?: string; targetHostID?: string; candidateID?: string; serverAddress?: string; serverPort?: number; remotePort?: number; localAddress?: string; localPort?: number }}
           <span class="flow-kicker">{detail.kind === 'management' ? 'OBSERVED MANAGEMENT LINK' : detail.kind === 'observed_network' ? 'UNVERIFIED OBSERVED NETWORK' : detail.kind === 'frp_config' ? 'FRP CONFIGURATION MATCH' : 'DECLARED RELATIONSHIP'}</span>
           <h3>{detail.kind === 'management' ? `${detail.source} → ${detail.destination}` : detail.kind === 'observed_network' ? `${detail.sourceServiceID ? services.find((item) => item.id === detail.sourceServiceID)?.name || detail.sourceServiceID : detail.sourceName} → ${services.find((item) => item.id === detail.serviceID)?.name || detail.serviceID}` : detail.kind === 'frp_config' ? `${detail.sourceName} → ${hosts.find((item) => item.id === detail.targetHostID)?.name || detail.targetHostID}` : connections.find((item) => item.id === detail.refID)?.type.replaceAll('_', ' ') || 'Service dependency'}</h3>
-          {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? new Date(detail.lastObservation).toLocaleString() : 'Unknown'}</dd></div></dl>
-          {:else if detail.kind === 'observed_network'}<dl><div><dt>Evidence</dt><dd>Fresh established TCP socket matched to an explicit host IP and unique declared port</dd></div>{#if detail.processName}<div><dt>Source process</dt><dd>{detail.processName} · exact declared runtime ID</dd></div>{/if}<div><dt>Protocol / port</dt><dd>{detail.protocol?.toUpperCase()} {detail.port}</dd></div><div><dt>Socket count</dt><dd>{detail.count}</dd></div><div><dt>Observed</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This live observation is not verified as a durable dependency and is never saved to inventory.</p>
-          {:else if detail.kind === 'frp_config'}<dl><div><dt>Evidence</dt><dd>FRP client config server address uniquely matches a declared host</dd></div><div><dt>Configured endpoint</dt><dd>{detail.serverAddress}:{detail.serverPort || 'default'}</dd></div><div><dt>Forwarded port</dt><dd>{detail.remotePort || 'Assigned by FRP'} → {detail.localAddress || '127.0.0.1'}:{detail.localPort || 'plugin'}</dd></div><div><dt>Configuration read</dt><dd>{detail.observedAt ? new Date(detail.observedAt).toLocaleString() : 'Unknown'}</dd></div></dl><p class="inspector-note">This is configuration evidence only. The FRP server, active tunnel, and forwarded endpoint health are unknown.</p>
-          {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}{@const connectionResults = connectionHealthResults(connection)}{@const probeNames = connection.health_check ? connectionHealthProbeNames(connection, hosts, services) : []}{@const lastVerified = connectionResults.reduce((latest, item) => !latest || Date.parse(item.checked_at) > Date.parse(latest) ? item.checked_at : latest, '')}<dl><div><dt>Connection ID</dt><dd>{connection.id}</dd></div><div><dt>Source</dt><dd>{services.find((item) => item.id === connection.source)?.name || hosts.find((item) => item.id === connection.source)?.name || connection.source}</dd></div><div><dt>Destination</dt><dd>{services.find((item) => item.id === connection.destination)?.name || hosts.find((item) => item.id === connection.destination)?.name || connection.destination}</dd></div><div><dt>Direction</dt><dd>{connection.direction || 'Not declared'}</dd></div><div><dt>Protocol / ports</dt><dd>{connection.protocol || 'Not declared'} · {connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Logical dependency</dt><dd>{connection.logical_dependency ? 'Yes' : 'No'}</dd></div><div><dt>Underlying transport</dt><dd>{connection.underlying_transport || 'Not declared'}</dd></div><div><dt>Intermediary links</dt><dd>{connection.intermediary_connections?.join(', ') || 'None declared'}</dd></div><div><dt>Criticality</dt><dd>{connection.criticality || 'Not declared'}</dd></div><div><dt>Declared state</dt><dd>{connection.maintenance ? 'Maintenance' : 'Normal'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div>{#if connection.health_check}<div><dt>Health check</dt><dd>{connection.health_check.type} · {connection.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{connection.health_check.timeout_seconds ? `${connection.health_check.timeout_seconds}s` : '5s default'}</dd></div><div><dt>Health</dt><dd>{prettyState(connectionHealthState(connection))}</dd></div><div><dt>Last verified</dt><dd>{lastVerified ? new Date(lastVerified).toLocaleString() : 'Never'}</dd></div>{#each connectionResults as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {new Date(result.checked_at).toLocaleString()}{result.detail ? ` · ${result.detail}` : ''}</dd></div>{/each}{:else}<div><dt>Health</dt><dd>Not monitored</dd></div>{/if}</dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
+          {#if detail.kind === 'management'}<dl><div><dt>State</dt><dd>{prettyState(detail.state || '')}</dd></div><div><dt>Last observation</dt><dd>{detail.lastObservation ? formatDate(detail.lastObservation) : 'Unknown'}</dd></div></dl>
+          {:else if detail.kind === 'observed_network'}<dl><div><dt>Evidence</dt><dd>Fresh established TCP socket matched to an explicit host IP and unique declared port</dd></div>{#if detail.processName}<div><dt>Source process</dt><dd>{detail.processName} · exact declared runtime ID</dd></div>{/if}<div><dt>Protocol / port</dt><dd>{detail.protocol?.toUpperCase()} {detail.port}</dd></div><div><dt>Socket count</dt><dd>{detail.count}</dd></div><div><dt>Observed</dt><dd>{detail.observedAt ? formatDate(detail.observedAt) : 'Unknown'}</dd></div></dl><p class="inspector-note">This live observation is not verified as a durable dependency and is never saved to inventory.</p>
+          {:else if detail.kind === 'frp_config'}<dl><div><dt>Evidence</dt><dd>FRP client config server address uniquely matches a declared host</dd></div><div><dt>Configured endpoint</dt><dd>{detail.serverAddress}:{detail.serverPort || 'default'}</dd></div><div><dt>Forwarded port</dt><dd>{detail.remotePort || 'Assigned by FRP'} → {detail.localAddress || '127.0.0.1'}:{detail.localPort || 'plugin'}</dd></div><div><dt>Configuration read</dt><dd>{detail.observedAt ? formatDate(detail.observedAt) : 'Unknown'}</dd></div></dl><p class="inspector-note">This is configuration evidence only. The FRP server, active tunnel, and forwarded endpoint health are unknown.</p>
+          {:else}{@const connection = connections.find((item) => item.id === detail.refID)}{#if connection}{@const connectionResults = connectionHealthResults(connection)}{@const probeNames = connection.health_check ? connectionHealthProbeNames(connection, hosts, services) : []}{@const lastVerified = connectionResults.reduce((latest, item) => !latest || Date.parse(item.checked_at) > Date.parse(latest) ? item.checked_at : latest, '')}<dl><div><dt>Connection ID</dt><dd>{connection.id}</dd></div><div><dt>Source</dt><dd>{services.find((item) => item.id === connection.source)?.name || hosts.find((item) => item.id === connection.source)?.name || connection.source}</dd></div><div><dt>Destination</dt><dd>{services.find((item) => item.id === connection.destination)?.name || hosts.find((item) => item.id === connection.destination)?.name || connection.destination}</dd></div><div><dt>Direction</dt><dd>{connection.direction || 'Not declared'}</dd></div><div><dt>Protocol / ports</dt><dd>{connection.protocol || 'Not declared'} · {connection.source_port || '—'} → {connection.destination_port || '—'}</dd></div><div><dt>Logical dependency</dt><dd>{connection.logical_dependency ? 'Yes' : 'No'}</dd></div><div><dt>Underlying transport</dt><dd>{connection.underlying_transport || 'Not declared'}</dd></div><div><dt>Intermediary links</dt><dd>{connection.intermediary_connections?.join(', ') || 'None declared'}</dd></div><div><dt>Criticality</dt><dd>{connection.criticality || 'Not declared'}</dd></div><div><dt>Declared state</dt><dd>{connection.maintenance ? 'Maintenance' : 'Normal'}</dd></div><div><dt>Description</dt><dd>{connection.description || 'Not declared'}</dd></div>{#if connection.health_check}<div><dt>Health check</dt><dd>{connection.health_check.type} · {connection.health_check.target || 'Custom command'}</dd></div><div><dt>Probe hosts</dt><dd>{probeNames.join(', ') || 'None configured'}</dd></div><div><dt>Timeout</dt><dd>{connection.health_check.timeout_seconds ? `${connection.health_check.timeout_seconds}s` : '5s default'}</dd></div><div><dt>Health</dt><dd>{prettyState(connectionHealthState(connection))}</dd></div><div><dt>Last verified</dt><dd>{lastVerified ? formatDate(lastVerified) : 'Never'}</dd></div>{#each connectionResults as result (`${result.service_id}-${result.probe_node}`)}<div><dt>{result.probe_node}</dt><dd>{prettyState(result.state)} · {formatDate(result.checked_at)}{result.detail ? ` · ${result.detail}` : ''}</dd></div>{/each}{:else}<div><dt>Health</dt><dd>Not monitored</dd></div>{/if}</dl>{:else}<p>Declared dependency in service inventory.</p>{/if}{/if}
         {/if}
       </aside>
     {/if}
   {#if showObserved && showCandidates}<div class="candidate-limit">Candidates are capped at 100; observed TCP paths at 256.</div>{/if}
-  </div>
+  </div>{/if}
   <div class="flow-legend"><span><i class="legend-declared"></i>Declared relationship</span><span><i class="legend-management"></i>Observed management tunnel</span><span><i class="legend-observed-network"></i>Unverified observed TCP path</span><span><i class="legend-candidate"></i>Unverified runtime candidate</span><small>FRP config matches are dashed and do not imply tunnel health. Drag nodes to arrange; pan, zoom, fit, and minimap controls are available. Layout is saved in this browser.</small></div>
 </section>
 

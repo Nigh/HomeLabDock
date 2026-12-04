@@ -43,7 +43,7 @@ func TestOpenSSHAndSCPThroughLabctlDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerfile := `FROM alpine:3.22
-RUN apk add --no-cache openssh-server rsync \
+RUN apk add --no-cache openssh-server openssh-client rsync \
  && adduser -D -s /bin/sh ops \
  && echo 'ops:integration-test-only' | chpasswd \
  && mkdir -p /run/sshd /home/ops/.ssh /home/ops/upload \
