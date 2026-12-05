@@ -19,7 +19,7 @@ func TestTerminalRequiresAuthenticationAndValidTarget(t *testing.T) {
 	defer app.Shutdown(context.Background())
 	origin := httptest.NewServer(app.Handler())
 	defer origin.Close()
-	endpoint := wsURL(t, origin.URL+"/api/terminal?node=valid-node&port=22&user=ops")
+	endpoint := wsURL(t, origin.URL+"/api/nodes/valid-node/terminal?user=ops")
 	conn, response, err := websocket.DefaultDialer.Dial(endpoint, nil)
 	if err == nil {
 		conn.Close()
@@ -28,11 +28,11 @@ func TestTerminalRequiresAuthenticationAndValidTarget(t *testing.T) {
 	if response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated response: %v %v", response, err)
 	}
-	endpoint = wsURL(t, origin.URL+"/api/terminal?node=bad%3Bname&port=22&user=ops")
+	endpoint = wsURL(t, origin.URL+"/api/nodes/valid-node/terminal?user=bad%3Bname")
 	conn, response, err = websocket.DefaultDialer.Dial(endpoint, authHeader(admin))
 	if err == nil {
 		conn.Close()
-		t.Fatal("invalid terminal node name was accepted")
+		t.Fatal("invalid terminal user was accepted")
 	}
 	if response == nil || response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid target response: %v %v", response, err)

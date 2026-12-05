@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,8 +71,6 @@ type Server struct {
 	gitWG                  sync.WaitGroup
 	terminalSlots          chan struct{}
 	logTailSlots           chan struct{}
-	terminalServerURL      string
-	terminalLabctlPath     string
 	log                    *slog.Logger
 	mu                     sync.RWMutex
 	sessions               map[string]time.Time
@@ -165,7 +162,7 @@ func New(dataDir, adminToken string, secureCookie bool, log *slog.Logger) (*Serv
 		store.Close()
 		return nil, err
 	}
-	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, environmentGitSettings: environmentGitSettings, activeGitSettings: activeGitSettings, pendingGitSettings: activeGitSettings, gitSettingsSource: gitSettingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), logTailSlots: make(chan struct{}, 8), terminalServerURL: terminalServerURL(), terminalLabctlPath: serverEnv("HOMELABEDOCK_LABCTL_PATH", "labctl"), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
+	return &Server{dataDir: dataDir, adminToken: adminToken, secureCookie: secureCookie, logQuotaBytes: logQuota, logRetention: logRetention, metricRetention: metricRetention, settingsPath: settingsPath, environmentSettings: environmentSettings, activeSettings: activeSettings, pendingSettings: activeSettings, settingsSource: settingsSource, environmentGitSettings: environmentGitSettings, activeGitSettings: activeGitSettings, pendingGitSettings: activeGitSettings, gitSettingsSource: gitSettingsSource, hub: hub.New(store, log), workspace: workspace, workspacePath: filepath.Join(dataDir, "workspace"), gitSync: gitSync, terminalSlots: make(chan struct{}, 8), logTailSlots: make(chan struct{}, 8), log: log, sessions: map[string]time.Time{}, logMaintenanceEvery: logMaintenanceEvery}, nil
 }
 
 func serverEnv(key, fallback string) string {
@@ -173,22 +170,6 @@ func serverEnv(key, fallback string) string {
 		return value
 	}
 	return fallback
-}
-
-func terminalServerURL() string {
-	addr := os.Getenv("HOMELABDOCK_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || port == "" {
-		host = "127.0.0.1"
-		port = "8080"
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	return "http://" + net.JoinHostPort(host, port)
 }
 
 func retentionDays(name string, defaultDays int) (time.Duration, error) {
@@ -229,6 +210,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/admin-token", s.rotateAdminToken)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("POST /api/nodes/{id}/refresh", s.refreshNode)
+	mux.HandleFunc("POST /api/nodes/{id}/services/{serviceID}/actions", s.serviceAction)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
@@ -260,7 +242,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.revokeNode)
 	mux.HandleFunc("POST /api/nodes/{id}/credential-rotation", s.requestNodeCredentialRotation)
 	mux.HandleFunc("GET /api/dial", s.dial)
-	mux.HandleFunc("GET /api/terminal", s.terminal)
+	mux.HandleFunc("GET /api/nodes/{id}/terminal", s.nodeTerminal)
 	mux.Handle("/", webui.Handler())
 	return securityHeaders(mux)
 }
@@ -875,12 +857,29 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inventory unavailable", 500)
 		return
 	}
+	latest, err := s.hub.LatestMetrics()
+	if err != nil {
+		http.Error(w, "metrics unavailable", http.StatusInternalServerError)
+		return
+	}
+	type nodeResponse struct {
+		storage.Node
+		LatestMetric *metrics.Snapshot `json:"latest_metric,omitempty"`
+	}
+	response := make([]nodeResponse, len(nodes))
+	for i, node := range nodes {
+		item := nodeResponse{Node: node}
+		if sample, ok := latest[node.ID]; ok {
+			item.LatestMetric = &sample
+		}
+		response[i] = item
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		Schema int       `json:"schema_version"`
 		AsOf   time.Time `json:"as_of"`
 		Nodes  any       `json:"nodes"`
-	}{1, time.Now().UTC(), nodes})
+	}{1, time.Now().UTC(), response})
 }
 
 func (s *Server) refreshNode(w http.ResponseWriter, r *http.Request) {

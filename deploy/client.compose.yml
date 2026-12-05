@@ -14,6 +14,8 @@ services:
       HOMELABDOCK_ACCESS_CLIENT_ID: ${HOMELABDOCK_ACCESS_CLIENT_ID:-}
       HOMELABDOCK_ACCESS_CLIENT_SECRET: ${HOMELABDOCK_ACCESS_CLIENT_SECRET:-}
       HOMELABDOCK_SSH_TARGET: ${HOMELABDOCK_SSH_TARGET:-127.0.0.1:22}
+      HOMELABDOCK_SSH_KNOWN_HOSTS: ${HOMELABDOCK_SSH_KNOWN_HOSTS:-}
+      HOMELABDOCK_SSH_IDENTITY: ${HOMELABDOCK_SSH_IDENTITY:-}
       HOMELABDOCK_DATA_DIR: /data
       HOMELABDOCK_PROC_ROOT: /host/proc
       HOMELABDOCK_FILESYSTEM_ROOT: ${HOMELABDOCK_FILESYSTEM_ROOT:-}
@@ -41,6 +43,9 @@ services:
     volumes:
       - ./data:/data
       - /proc:/host/proc:ro
+      # Optional terminal access: mount the trusted files read-only and set their container paths above.
+      # - /etc/homelabdock/known_hosts:/run/ssh/known_hosts:ro
+      # - /etc/homelabdock/id_ed25519:/run/ssh/id_ed25519:ro
       # Optional and highly privileged: uncomment only if Docker discovery is required.
       # - /var/run/docker.sock:/var/run/docker.sock
       # Optional: mount only the FRP config files listed by HOMELABDOCK_FRP_CONFIGS.

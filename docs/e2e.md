@@ -11,9 +11,10 @@ This stack runs one Server, two Clients, two isolated OpenSSH endpoints, a sampl
    chmod 600 .env.e2e
    ssh-keygen -t ed25519 -f ./e2e-node-operator -N ''
    ssh-keygen -t ed25519 -f ./e2e-admin -N ''
+   install -m 0644 /dev/null ./e2e-client-known_hosts
    ```
 
-   Set `HOMELABDOCK_ADMIN_TOKEN` to at least 32 random characters, `HOMELABDOCK_E2E_PUBLIC_KEY` to `e2e-node-operator.pub`, and `HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY` to `e2e-admin.pub` in `.env.e2e`.
+   Set `HOMELABDOCK_ADMIN_TOKEN` to at least 32 random characters, `HOMELABDOCK_E2E_PUBLIC_KEY` to `e2e-node-operator.pub`, `HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY` to `e2e-admin.pub`, `HOMELABDOCK_E2E_OPERATOR_KEY` to the absolute path of the operator private key, and `HOMELABDOCK_E2E_CLIENT_KNOWN_HOSTS` to an absolute path for the Client trust file. Keep both private files outside Git.
 
 2. Start the Server and local Git remote:
 
@@ -23,19 +24,29 @@ This stack runs one Server, two Clients, two isolated OpenSSH endpoints, a sampl
 
 3. Open `http://127.0.0.1:18080`, sign in, create one-time enrollment tokens for `e2e-cn` and `e2e-us`, and put them in `.env.e2e` as `HOMELABDOCK_E2E_CN_TOKEN` and `HOMELABDOCK_E2E_US_TOKEN`.
 
-4. Start both SSH endpoints, Clients, and sample HTTP service:
+4. Prepare Client-side terminal trust. Start the disposable SSH endpoints, then add their generated public keys to the configured known-hosts file:
+
+   ```sh
+   docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . up -d ssh-test-a ssh-test-b
+   docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . exec -T ssh-test-a cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print "ssh-test-a " $1 " " $2}' >> ./e2e-client-known_hosts
+   docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . exec -T ssh-test-b cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print "ssh-test-b " $1 " " $2}' >> ./e2e-client-known_hosts
+   ```
+
+   These keys are disposable and trusted only for this local test. The operator key must match `HOMELABDOCK_E2E_PUBLIC_KEY` and stay outside Git.
+
+5. Start both Clients and the sample HTTP service:
 
    ```sh
    docker compose --env-file .env.e2e -f deploy/e2e.compose.yml --project-directory . up -d --build
    ```
 
-   The Clients persist exchanged credentials in named volumes. After first enrollment, the one-time token fields can be blanked.
+   The initializer copies the private key and known-hosts file into a named volume owned by the Client UID; the Clients mount it read-only. The Clients persist exchanged credentials in separate named volumes. After first enrollment, the one-time token fields can be blanked.
 
 ## Exercise the workflow
 
 The automated `make e2e-compose` acceptance additionally disconnects one Client container from the bridge network while leaving the Server and peer Client running. It verifies the disconnected state, queues a new log line in the isolated Client, reconnects the same container, and checks automatic reconnect and exactly-once log replay. This is a local link-loss simulation, not a test of Cloudflare or cross-border networks.
 
-Confirm both hosts appear connected. The Compose acceptance also logs into the administrative workspace SSH service with strict host-key checking, rotates the administrator token without restarting SSH, initializes SOPS/age, and encrypts/decrypts a test secret in the workspace. The following minimal service inventory declares `sample-web` as external and probes it from both managed network locations without claiming it runs on either host:
+Confirm both hosts appear connected. When a Client has the strict terminal capability, the Host detail panel's **Open SSH terminal** starts OpenSSH on that Client; the Server relays terminal bytes and can observe plaintext. The Compose acceptance also logs into the administrative workspace SSH service with strict host-key checking, rotates the administrator token without restarting SSH, initializes SOPS/age, and encrypts/decrypts a test secret in the workspace. The following minimal service inventory declares `sample-web` as external and probes it from both managed network locations without claiming it runs on either host:
 
 ```yaml
 schema_version: 1

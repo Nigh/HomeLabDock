@@ -178,7 +178,8 @@ func TestDiscoveryValidationAllowsPartialResultsWhenACollectorFails(t *testing.T
 	snapshot := Snapshot{
 		CollectedAt:     at,
 		CollectorStatus: "error",
-		CollectorError:  "PM2 daemon unavailable",
+		CollectorError:  "Docker socket unavailable",
+		Collectors:      map[string]string{"docker": "error", "network": "ok"},
 		Services:        []Service{{ID: "systemd-ssh", Name: "ssh.service", Runtime: "systemd", RuntimeID: "ssh.service", State: "running", ObservedAt: at}},
 	}
 	if err := snapshot.Validate(at); err != nil {

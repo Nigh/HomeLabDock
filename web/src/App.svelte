@@ -2,15 +2,20 @@
   import { onMount } from 'svelte';
   import TopologyFlow from './TopologyFlow.svelte';
   import TerminalDialog from './TerminalDialog.svelte';
-  import { counterRate, counterRatePath } from './metricRate';
+  import { counterRate, counterRatePath, hostMetricFreshness } from './metricRate';
   import { relatedActiveIssues, type OperationFile } from './operationLinks';
   import { nodeState } from './topologyLayout';
+  import { availableServiceActions, type ServiceAction } from './serviceActions';
 
-  type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean };
+  type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean; latest_metric?: HostMetric | null; features?: string[] };
   type View = 'topology' | 'hosts' | 'logs' | 'inventory' | 'operations' | 'git' | 'settings';
   type OperationCategory = 'active' | 'runbooks' | 'decisions';
   type AuditEvent = { id: number; at: string; actor: string; action: string; target: string; outcome: string };
   type HostMetric = { collected_at: string; cpu_percent?: number; memory_total_bytes: number; memory_available_bytes: number; memory_used_percent: number; load_1: number; uptime_seconds: number; network_received_bytes: number; network_sent_bytes: number; disk_read_bytes?: number; disk_write_bytes?: number; disk_total_bytes?: number; disk_available_bytes?: number; disk_used_percent?: number };
+  type MetricRange = '1h' | '24h' | '7d' | '30d' | '365d';
+  type CachedMetricState = { latestMetric: HostMetric | null; metricHistory: HostMetric[]; metricHistoryRange: MetricRange; failed: boolean };
+  type CachedDiscoveryState = { services: ObservedService[]; serviceHistory: ObservedServiceHistory[]; serviceMetrics: ServiceMetric[]; serviceMetricHistory: ServiceMetric[]; serviceMetricService: string; serviceMetricHistoryRange: MetricRange; serviceMetricsTruncated: boolean; serviceDetailsTruncated: boolean; connections: ObservedConnection[]; networkTruncated: boolean; collectors: Record<string, string>; collectedAt: string | null; status: 'unknown' | 'ok' | 'error' | 'disabled'; error: string; failed: boolean };
+  type ServiceActionState = { running: ServiceAction | null; message: string; error: string; observationAt: string | null };
   type LogEntry = { id: string; timestamp: string; host: string; service: string; source: string; severity: string; message: string };
   type DeclaredHost = { id: string; name: string; hostname?: string; location?: string; description?: string; os?: string; architecture?: string; tags?: string[]; ssh_user?: string; access_routes?: string[]; addresses?: string[]; notes?: string };
   type DeclaredService = { id: string; name: string; host_id?: string; external?: boolean; type: string; runtime?: string; runtime_id?: string; purpose?: string; config_files?: string[]; endpoints?: string[]; ports?: number[]; depends_on?: string[]; health_check?: { type: string; target: string; probe_host_id?: string; probe_host_ids?: string[]; timeout_seconds?: number } };
@@ -23,7 +28,6 @@
   type GitStatus = { remote: string; branch: string; local_revision: string; remote_revision: string; last_fetch?: string; last_push?: string; pending_changes: boolean; conflict: boolean; syncing: boolean; error?: string };
   type RuntimeSettings = { schema_version: number; log_retention_days: number; metric_retention_days: number; log_quota_bytes: number; log_maintenance_interval_seconds: number };
   type SettingsStatus = RuntimeSettings & { schema_version: number; secure_cookie: boolean; session_lifetime_seconds: number; workspace_path: string; git_remote_configured: boolean; git_remote: string; git_branch: string; git_settings_source: string; pending_git_restart: boolean; pending_git_remote: string; pending_git_branch: string; secrets_configured: boolean; secrets_status_unavailable?: boolean; pending_restart: boolean; pending_settings: RuntimeSettings; settings_source: string };
-  type HealthState = { host: string; service_id: string; probe_node: string; state: 'healthy' | 'down' | 'unknown'; checked_at: string; detail?: string };
   let authenticated = $state(false);
   let password = $state('');
   let error = $state('');
@@ -34,11 +38,16 @@
   let query = $state('');
   let theme = $state<'xianii' | 'xianii-light'>('xianii');
   let selected = $state<string | null>(null);
-  let terminalTarget = $state<{ host: string; user: string } | null>(null);
+  let terminalTarget = $state<{ nodeID: string; host: string; user: string } | null>(null);
   let latestMetric = $state<HostMetric | null>(null);
   let metricHistory = $state<HostMetric[]>([]);
   let metricLoading = $state(false);
-  let metricRange = $state<'1h' | '24h' | '7d' | '30d' | '365d'>('1h');
+  let metricFailed = $state(false);
+  let metricRange = $state<MetricRange>('1h');
+  let metricHistoryRange = $state<MetricRange>('1h');
+  let metricCache = $state<Record<string, CachedMetricState>>({});
+  let metricRequest = 0;
+  let metricController: AbortController | null = null;
   let enrollDialog = $state<HTMLDialogElement>();
   let enrollmentName = $state('');
   let enrollmentToken = $state('');
@@ -91,19 +100,30 @@
   let observedServiceMetrics = $state<ServiceMetric[]>([]);
   let serviceMetricHistory = $state<ServiceMetric[]>([]);
   let serviceMetricService = $state('');
+
   let serviceMetricLoading = $state(false);
+  let serviceMetricFailed = $state(false);
+  let serviceMetricHistoryRange = $state<MetricRange>('1h');
   let serviceMetricRequest = 0;
+  let serviceMetricController: AbortController | null = null;
   let serviceMetricsTruncated = $state(false);
+
+
   let serviceDetailsTruncated = $state(false);
   let observedConnections = $state<ObservedConnection[]>([]);
   let networkTruncated = $state(false);
   let discoveryAt = $state<string | null>(null);
   let discoveryStatus = $state<'unknown' | 'ok' | 'error' | 'disabled'>('unknown');
   let discoveryError = $state('');
+  let discoveryCollectors = $state<Record<string, string>>({});
   let discoveryLoading = $state(false);
-  let healthStates = $state<HealthState[]>([]);
-  let topologyDiscoveries = $state<{ host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[]; service_details_truncated?: boolean }[]>([]);
-  let topologyCandidates = $state(false);
+  let discoveryFailed = $state(false);
+  let discoveryCache = $state<Record<string, CachedDiscoveryState>>({});
+  let discoveryRequest = 0;
+  let discoveryController: AbortController | null = null;
+  let serviceActionStates = $state<Record<string, ServiceActionState>>({});
+  let topologyDiscoveries = $state<{ host: string; collected_at: string; collector_status: string; collector_error?: string; collectors?: Record<string, string>; services: ObservedService[]; service_details_truncated?: boolean }[]>([]);
+  let runtimeDiscoveryEnabled = $state(false);
   let topologyDiscoveriesAt = $state(0);
   let topologyDiscoveryRequest = 0;
   let operationFiles = $state<OperationFile[]>([]);
@@ -123,6 +143,7 @@
   const staleAfterMs = 90_000;
   const metricRangeMs = { '1h': 3_600_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, '365d': 31_536_000_000 };
   const statusOf = (node: Node) => nodeState(node, Date.now(), staleAfterMs);
+  const metricFreshness = (node: Node) => hostMetricFreshness(node.connected, node.latest_metric?.collected_at);
   const inventoryDirty = $derived((Object.keys(inventoryFiles) as (keyof InventoryFiles)[]).some((file) => inventoryFiles[file] !== inventoryOriginalFiles[file]));
   const operationDirty = $derived(operationContent !== operationOriginal || (!operationPath && operationName.trim() !== ''));
   const storageSettingsDirty = $derived(settingsDraft.logRetentionDays !== settingsOriginal.logRetentionDays || settingsDraft.metricRetentionDays !== settingsOriginal.metricRetentionDays || settingsDraft.logQuotaMiB !== settingsOriginal.logQuotaMiB || settingsDraft.logMaintenanceMinutes !== settingsOriginal.logMaintenanceMinutes);
@@ -150,10 +171,14 @@
       nodes = body.nodes ?? [];
       updatedAt = validDate(body.as_of);
       serverStatus = 'online';
-      await loadHealthChecks();
-      if (view === 'topology' && topologyCandidates && Date.now() - topologyDiscoveriesAt > 60_000) await loadTopologyDiscoveries();
-      if (selected && !nodes.some((node) => node.id === selected)) { selected = null; latestMetric = null; metricHistory = []; }
-      if (selected) { await loadSelectedMetrics(selected); await loadSelectedDiscoveries(selected); }
+      if (view === 'topology' && runtimeDiscoveryEnabled && Date.now() - topologyDiscoveriesAt > 60_000) await loadTopologyDiscoveries();
+      if (selected && !nodes.some((node) => node.id === selected)) chooseHost(selected);
+      const selectedID = selected;
+      if (selectedID) {
+        await loadSelectedMetrics(selectedID);
+        if (selected === selectedID) await loadSelectedDiscoveries(selectedID);
+      }
+
       if (view === 'logs') await loadLogs();
       if (view === 'git') await loadGitStatus();
       if (view === 'operations') await loadAudit();
@@ -263,14 +288,6 @@
     finally { gitSettingsSaving = false; }
   }
 
-  async function loadHealthChecks() {
-    try {
-      const response = await fetch('/api/healthchecks');
-      if (!response.ok) throw new Error('Health status unavailable');
-      const body: { checks: HealthState[] } = await response.json();
-      healthStates = body.checks ?? [];
-    } catch { healthStates = []; }
-  }
 
   async function loadOperations(selectFirst = true) {
     operationsLoading = true;
@@ -501,89 +518,226 @@
     }
   }
 
+  function cacheSelectedDiscoveries(nodeID: string) {
+    discoveryCache = {
+      ...discoveryCache,
+      [nodeID]: {
+        services: observedServices,
+        collectors: discoveryCollectors,
+        serviceHistory: observedServiceHistory,
+        serviceMetrics: observedServiceMetrics,
+        serviceMetricHistory,
+        serviceMetricService,
+        serviceMetricHistoryRange,
+        serviceMetricsTruncated,
+        serviceDetailsTruncated,
+        connections: observedConnections,
+        networkTruncated,
+        collectedAt: discoveryAt,
+        status: discoveryStatus,
+        error: discoveryError,
+        failed: discoveryFailed
+      }
+    };
+  }
+
   async function loadSelectedDiscoveries(nodeID: string) {
+    const requestID = ++discoveryRequest;
+    discoveryController?.abort();
+    const controller = new AbortController();
+    discoveryController = controller;
     discoveryLoading = true;
+    discoveryFailed = false;
     try {
-      const response = await fetch(`/api/discoveries?node_id=${encodeURIComponent(nodeID)}`);
+      const response = await fetch(`/api/discoveries?node_id=${encodeURIComponent(nodeID)}`, { signal: controller.signal });
       if (!response.ok) throw new Error('Runtime observations are unavailable.');
-      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; services: ObservedService[]; service_metrics?: ServiceMetric[]; service_metrics_truncated?: boolean; service_details_truncated?: boolean; connections?: ObservedConnection[]; network_truncated?: boolean }[] | null } = await response.json();
+      const body: { discoveries?: { collected_at: string; collector_status: 'ok' | 'error' | 'disabled'; collector_error?: string; collectors?: Record<string, string>; services: ObservedService[]; service_metrics?: ServiceMetric[]; service_metrics_truncated?: boolean; service_details_truncated?: boolean; connections?: ObservedConnection[]; network_truncated?: boolean }[] | null } = await response.json();
+      if (requestID !== discoveryRequest || selected !== nodeID) return;
       const latest = body.discoveries?.[0];
       observedServices = latest?.services ?? [];
       observedServiceMetrics = latest?.service_metrics ?? [];
       serviceMetricsTruncated = latest?.service_metrics_truncated ?? false;
       serviceDetailsTruncated = latest?.service_details_truncated ?? false;
-      if (!observedServices.some((service) => service.id === serviceMetricService && ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))) serviceMetricService = observedServices.find((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))?.id ?? '';
+      const nextService = observedServices.some((service) => service.id === serviceMetricService && ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))
+        ? serviceMetricService
+        : observedServices.find((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))?.id ?? '';
+      if (nextService !== serviceMetricService) {
+        serviceMetricRequest++;
+        serviceMetricController?.abort();
+        serviceMetricController = null;
+        serviceMetricLoading = false;
+        serviceMetricHistory = [];
+        serviceMetricHistoryRange = metricRange;
+        serviceMetricFailed = false;
+      }
+      serviceMetricService = nextService;
+
       observedConnections = [...(latest?.connections ?? [])].sort((a, b) => a.protocol.localeCompare(b.protocol) || a.local_port - b.local_port || a.state.localeCompare(b.state) || (a.remote_address ?? '').localeCompare(b.remote_address ?? '') || (a.remote_port ?? 0) - (b.remote_port ?? 0));
       networkTruncated = latest?.network_truncated ?? false;
       discoveryAt = latest?.collected_at || null;
       discoveryStatus = latest?.collector_status ?? 'unknown';
+      discoveryCollectors = latest?.collectors ?? {};
       discoveryError = latest?.collector_error ?? '';
+      discoveryFailed = false;
       try {
-        const historyResponse = await fetch(`/api/discoveries/history?node_id=${encodeURIComponent(nodeID)}&limit=100`);
-        const historyBody: { observations?: ObservedServiceHistory[] } = historyResponse.ok ? await historyResponse.json() : {};
-        observedServiceHistory = historyBody.observations ?? [];
-      } catch { observedServiceHistory = []; }
+        const historyResponse = await fetch(`/api/discoveries/history?node_id=${encodeURIComponent(nodeID)}&limit=100`, { signal: controller.signal });
+        if (requestID !== discoveryRequest || selected !== nodeID) return;
+        if (historyResponse.ok) {
+          const historyBody: { observations?: ObservedServiceHistory[] } = await historyResponse.json();
+          observedServiceHistory = historyBody.observations ?? [];
+        }
+      } catch {
+        if (requestID !== discoveryRequest || selected !== nodeID) return;
+      }
       if (serviceMetricService) await loadSelectedServiceMetrics(nodeID, serviceMetricService);
       else serviceMetricHistory = [];
-    } catch { observedServices = []; observedServiceHistory = []; observedServiceMetrics = []; serviceMetricHistory = []; serviceMetricService = ''; serviceMetricsTruncated = false; serviceDetailsTruncated = false; observedConnections = []; networkTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = ''; }
-    finally { discoveryLoading = false; }
+      if (requestID === discoveryRequest && selected === nodeID) cacheSelectedDiscoveries(nodeID);
+    } catch {
+      if (requestID === discoveryRequest && selected === nodeID) {
+        discoveryFailed = true;
+        discoveryError = 'Refresh failed; showing the last successful observation.';
+        cacheSelectedDiscoveries(nodeID);
+      }
+    } finally {
+      if (requestID === discoveryRequest && selected === nodeID) {
+        discoveryLoading = false;
+        discoveryController = null;
+      }
+    }
   }
+
+  function serviceActionReady(runtime: string) {
+    const observedAt = discoveryAt ? Date.parse(discoveryAt) : NaN;
+    const age = Date.now() - observedAt;
+    return Boolean(selectedNode?.connected && Number.isFinite(observedAt) && age >= -60_000 && age <= 180_000 && discoveryCollectors[runtime] === 'ok');
+  }
+
+  function serviceActionLabel(action: ServiceAction) {
+    return action[0].toUpperCase() + action.slice(1);
+  }
+
+  async function performServiceAction(service: ObservedService, action: ServiceAction) {
+    const node = selectedNode;
+    if (!node || !node.connected || !serviceActionReady(service.runtime) || !availableServiceActions(node.features ?? [], service.runtime, service.state).includes(action)) return;
+    const key = `${node.id}/${service.id}`;
+    if (serviceActionStates[key]?.running) return;
+    const observedAt = discoveryAt;
+    serviceActionStates = { ...serviceActionStates, [key]: { running: action, message: '', error: '', observationAt: observedAt } };
+    try {
+      const response = await fetch(`/api/nodes/${encodeURIComponent(node.id)}/services/${encodeURIComponent(service.id)}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action })
+      });
+      if (!response.ok) {
+        const message = (await response.text()).trim();
+        throw new Error(message || `Service action failed (${response.status}).`);
+      }
+      const result: { status?: string } = await response.json();
+      serviceActionStates = {
+        ...serviceActionStates,
+        [key]: { running: null, message: result.status === 'completed' ? 'Action completed; waiting for updated runtime discovery.' : 'Action completed.', error: '', observationAt: observedAt }
+      };
+      if (selected === node.id) void loadSelectedDiscoveries(node.id);
+    } catch (reason) {
+      serviceActionStates = {
+        ...serviceActionStates,
+        [key]: { running: null, message: '', error: reason instanceof Error ? reason.message : 'Service action failed.', observationAt: null }
+      };
+    }
+  }
+
+
 
   async function loadTopologyDiscoveries() {
     const request = ++topologyDiscoveryRequest;
     try {
       const response = await fetch('/api/discoveries');
       if (!response.ok) throw new Error('Discovery observations are unavailable.');
-      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; services: ObservedService[]; service_details_truncated?: boolean; connections?: ObservedConnection[]; network_truncated?: boolean }[] } = await response.json();
-      if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
+      const body: { discoveries: { host: string; collected_at: string; collector_status: string; collector_error?: string; collectors?: Record<string, string>; services: ObservedService[]; service_details_truncated?: boolean; connections?: ObservedConnection[]; network_truncated?: boolean }[] } = await response.json();
+      if (request !== topologyDiscoveryRequest || !runtimeDiscoveryEnabled) return;
       topologyDiscoveries = body.discoveries ?? [];
       topologyDiscoveriesAt = Date.now();
     } catch {
-      if (request !== topologyDiscoveryRequest || !topologyCandidates) return;
+      if (request !== topologyDiscoveryRequest || !runtimeDiscoveryEnabled) return;
       topologyDiscoveries = [];
       topologyDiscoveriesAt = 0;
     }
   }
 
-  function setTopologyCandidates(enabled: boolean) {
-    topologyCandidates = enabled;
+  function setRuntimeDiscovery(enabled: boolean) {
+    runtimeDiscoveryEnabled = enabled;
     if (!enabled) { topologyDiscoveryRequest++; topologyDiscoveries = []; return; }
     void loadTopologyDiscoveries();
   }
 
+  function cacheSelectedMetrics(nodeID: string) {
+    metricCache = { ...metricCache, [nodeID]: { latestMetric, metricHistory, metricHistoryRange, failed: metricFailed } };
+  }
+
   async function loadSelectedMetrics(nodeID: string) {
+    const requestID = ++metricRequest;
+    metricController?.abort();
+    const controller = new AbortController();
+    metricController = controller;
+    const range = metricRange;
     metricLoading = true;
+    metricFailed = false;
     try {
       const until = new Date();
-      const from = new Date(until.getTime() - metricRangeMs[metricRange]);
-      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`);
+      const from = new Date(until.getTime() - metricRangeMs[range]);
+      const response = await fetch(`/api/metrics?node_id=${encodeURIComponent(nodeID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`, { signal: controller.signal });
       if (!response.ok) throw new Error('Metrics are not available.');
       const body: { points?: HostMetric[] | null; latest?: HostMetric } = await response.json();
-      const points = body.points ?? [];
-      latestMetric = body.latest ?? points.at(-1) ?? null;
-      metricHistory = points;
+      if (requestID !== metricRequest || selected !== nodeID || metricRange !== range) return;
+      latestMetric = nodes.find((node) => node.id === nodeID)?.latest_metric ?? body.latest ?? body.points?.at(-1) ?? latestMetric;
+
+      metricHistory = body.points ?? [];
+      metricHistoryRange = range;
+      cacheSelectedMetrics(nodeID);
     } catch {
-      latestMetric = null;
-      metricHistory = [];
+      if (requestID === metricRequest && selected === nodeID && metricRange === range) {
+        metricFailed = true;
+        cacheSelectedMetrics(nodeID);
+      }
     } finally {
-      metricLoading = false;
+      if (requestID === metricRequest && selected === nodeID) {
+        metricLoading = false;
+        metricController = null;
+      }
     }
   }
 
+
+
   async function loadSelectedServiceMetrics(nodeID: string, serviceID: string) {
     const requestID = ++serviceMetricRequest;
+    serviceMetricController?.abort();
+    const controller = new AbortController();
+    serviceMetricController = controller;
+    const range = metricRange;
     serviceMetricLoading = true;
+    serviceMetricFailed = false;
     try {
       const until = new Date();
-      const from = new Date(until.getTime() - metricRangeMs[metricRange]);
-      const response = await fetch(`/api/service-metrics?node_id=${encodeURIComponent(nodeID)}&service_id=${encodeURIComponent(serviceID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`);
+      const from = new Date(until.getTime() - metricRangeMs[range]);
+      const response = await fetch(`/api/service-metrics?node_id=${encodeURIComponent(nodeID)}&service_id=${encodeURIComponent(serviceID)}&from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}&max_points=500`, { signal: controller.signal });
       if (!response.ok) throw new Error('Container metrics are unavailable.');
       const body: { points?: ServiceMetric[] | null } = await response.json();
-      if (requestID === serviceMetricRequest) serviceMetricHistory = body.points ?? [];
+      if (requestID !== serviceMetricRequest || selected !== nodeID || serviceMetricService !== serviceID || metricRange !== range) return;
+      serviceMetricHistory = body.points ?? [];
+      serviceMetricHistoryRange = range;
+      cacheSelectedDiscoveries(nodeID);
     } catch {
-      if (requestID === serviceMetricRequest) serviceMetricHistory = [];
+      if (requestID === serviceMetricRequest && selected === nodeID && serviceMetricService === serviceID && metricRange === range) {
+        serviceMetricFailed = true;
+        cacheSelectedDiscoveries(nodeID);
+      }
     } finally {
-      if (requestID === serviceMetricRequest) serviceMetricLoading = false;
+      if (requestID === serviceMetricRequest && selected === nodeID && serviceMetricService === serviceID && metricRange === range) {
+        serviceMetricLoading = false;
+        serviceMetricController = null;
+      }
     }
   }
 
@@ -594,9 +748,20 @@
   }
 
   function selectServiceMetric(event: Event) {
+    serviceMetricController?.abort();
+    serviceMetricController = null;
+    serviceMetricRequest++;
     serviceMetricService = (event.currentTarget as HTMLSelectElement).value;
+    serviceMetricHistory = [];
+    serviceMetricHistoryRange = metricRange;
+    serviceMetricFailed = false;
+    serviceMetricLoading = !!serviceMetricService;
     if (selected && serviceMetricService) void loadSelectedServiceMetrics(selected, serviceMetricService);
   }
+
+
+
+
 
   function serviceMetricPath(key: 'cpu_percent' | 'memory_percent') {
     const valueOf = (sample: ServiceMetric) => key === 'cpu_percent'
@@ -608,14 +773,15 @@
     const relativeMemory = key === 'memory_percent' && selectedService?.runtime !== 'docker';
     const maxValue = Math.max(1, ...samples.map((sample) => valueOf(sample) ?? 0));
     const max = relativeMemory ? 100 : Math.max(100, maxValue);
-    const start = Date.now() - metricRangeMs[metricRange];
+    const start = Date.now() - metricRangeMs[serviceMetricHistoryRange];
     return samples.map((sample, index) => {
-      const x = Math.max(0, Math.min(100, (Date.parse(sample.collected_at) - start) * 100 / metricRangeMs[metricRange]));
+      const x = Math.max(0, Math.min(100, (Date.parse(sample.collected_at) - start) * 100 / metricRangeMs[serviceMetricHistoryRange]));
       const value = valueOf(sample) ?? 0;
       const y = 30 - (relativeMemory ? value * 100 / maxValue : value) * 26 / max;
       return `${index === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
     }).join(' ');
   }
+
 
   function formatBytes(value: number) {
     if (value < 1024) return `${value} B`;
@@ -640,13 +806,14 @@
     const samples = metricHistory.filter((sample) => sample[key] != null);
     if (samples.length < 2) return '';
     const max = Math.max(100, ...samples.map((sample) => sample[key] ?? 0));
-    const start = Date.now() - metricRangeMs[metricRange];
+    const start = Date.now() - metricRangeMs[metricHistoryRange];
     return samples.map((sample, index) => {
-      const x = Math.max(0, Math.min(100, (Date.parse(sample.collected_at) - start) * 100 / metricRangeMs[metricRange]));
+      const x = Math.max(0, Math.min(100, (Date.parse(sample.collected_at) - start) * 100 / metricRangeMs[metricHistoryRange]));
       const y = 30 - (sample[key] ?? 0) * 26 / max;
       return `${index === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
     }).join(' ');
   }
+
 
   function counterHistoryRate(key: 'disk_read_bytes' | 'disk_write_bytes' | 'network_received_bytes' | 'network_sent_bytes') {
     const samples = metricHistory.filter((sample) => sample[key] != null);
@@ -657,9 +824,10 @@
   }
 
   function networkRatePath(key: 'network_received_bytes' | 'network_sent_bytes') {
-    const start = Date.now() - metricRangeMs[metricRange];
-    return counterRatePath(metricHistory.map((sample) => ({ collected_at: sample.collected_at, value: sample[key] })), start, metricRangeMs[metricRange]);
+    const start = Date.now() - metricRangeMs[metricHistoryRange];
+    return counterRatePath(metricHistory.map((sample) => ({ collected_at: sample.collected_at, value: sample[key] })), start, metricRangeMs[metricHistoryRange]);
   }
+
 
   function formatRate(bytesPerSecond: number | null) {
     if (bytesPerSecond == null) return '—';
@@ -672,21 +840,84 @@
 
   function chooseHost(nodeID: string) {
     confirmingRevoke = false;
-    selected = selected === nodeID ? null : nodeID;
-    latestMetric = null;
-    metricHistory = [];
-    serviceMetricHistory = []; observedServiceMetrics = []; serviceMetricService = ''; serviceMetricRequest++; serviceMetricsTruncated = false;
-    observedServices = []; observedConnections = []; networkTruncated = false; serviceDetailsTruncated = false; discoveryAt = null; discoveryStatus = 'unknown'; discoveryError = '';
-    if (selected) { void loadSelectedMetrics(selected); void loadSelectedDiscoveries(selected); }
+    if (selected) {
+      cacheSelectedMetrics(selected);
+      cacheSelectedDiscoveries(selected);
+    }
+    const next = selected === nodeID ? null : nodeID;
+    metricRequest++;
+    metricController?.abort();
+    metricController = null;
+    discoveryRequest++;
+    discoveryController?.abort();
+    discoveryController = null;
+    serviceMetricRequest++;
+    serviceMetricController?.abort();
+    serviceMetricController = null;
+    selected = next;
+
+    if (!next) {
+      latestMetric = null;
+      metricHistory = [];
+      metricHistoryRange = metricRange;
+      metricLoading = false;
+      metricFailed = false;
+      observedServices = [];
+      observedServiceHistory = [];
+      observedServiceMetrics = [];
+      serviceMetricHistory = [];
+      serviceMetricService = '';
+      serviceMetricLoading = false;
+      serviceMetricFailed = false;
+      serviceMetricsTruncated = false;
+      serviceDetailsTruncated = false;
+      observedConnections = [];
+      networkTruncated = false;
+      discoveryAt = null;
+      discoveryCollectors = {};
+      discoveryStatus = 'unknown';
+      discoveryError = '';
+      discoveryLoading = false;
+      discoveryFailed = false;
+      return;
+    }
+    const metrics = metricCache[next];
+    latestMetric = metrics?.latestMetric ?? null;
+    metricHistory = metrics?.metricHistory ?? [];
+    metricHistoryRange = metrics?.metricHistoryRange ?? metricRange;
+    metricFailed = metrics?.failed ?? false;
+    metricLoading = true;
+    const discovery = discoveryCache[next];
+    observedServices = discovery?.services ?? [];
+    observedServiceHistory = discovery?.serviceHistory ?? [];
+    observedServiceMetrics = discovery?.serviceMetrics ?? [];
+    serviceMetricHistory = discovery?.serviceMetricHistory ?? [];
+    serviceMetricService = discovery?.serviceMetricService ?? '';
+    serviceMetricHistoryRange = discovery?.serviceMetricHistoryRange ?? metricRange;
+    serviceMetricsTruncated = discovery?.serviceMetricsTruncated ?? false;
+    serviceDetailsTruncated = discovery?.serviceDetailsTruncated ?? false;
+    observedConnections = discovery?.connections ?? [];
+    networkTruncated = discovery?.networkTruncated ?? false;
+    discoveryAt = discovery?.collectedAt ?? null;
+    discoveryCollectors = discovery?.collectors ?? {};
+    discoveryStatus = discovery?.status ?? 'unknown';
+    discoveryError = discovery?.error ?? '';
+    discoveryFailed = discovery?.failed ?? false;
+    discoveryLoading = true;
+    serviceMetricLoading = !!serviceMetricService;
+    serviceMetricFailed = false;
+    void loadSelectedMetrics(next);
+    void loadSelectedDiscoveries(next);
   }
+
 
   function socketAddress(address: string, port: number) {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   }
 
   function openTerminal() {
-    if (!selectedNode) return;
-    terminalTarget = { host: selectedNode.name, user: inventoryHosts.find((host) => host.name === selectedNode.name)?.ssh_user || 'ops' };
+    if (!selectedNode || !selectedNode.features?.includes('terminal_pty_v1')) return;
+    terminalTarget = { nodeID: selectedNode.id, host: selectedNode.name, user: inventoryHosts.find((host) => host.name === selectedNode.name)?.ssh_user || 'ops' };
   }
 
   async function checkSession() {
@@ -1034,7 +1265,7 @@
             <button type="button" aria-pressed={view === 'hosts'} class:selected-tab={view === 'hosts'} onclick={() => view = 'hosts'}>List view <span>{nodes.length}</span></button>
           </div>
           <div class="map-tools">
-            <label class="search-field"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.5"/><path d="m13 13 4 4"/></svg><span class="sr-only">Search hosts</span><input bind:value={query} placeholder="Search hosts" /></label>
+            <label class="search-field"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.5"/><path d="m13 13 4 4"/></svg><span class="sr-only">Search hosts, domains, or external endpoints</span><input bind:value={query} placeholder="Search hosts, domains, or endpoints" /></label>
             <label class="filter-select"><span class="sr-only">Filter host state</span><select bind:value={filter}><option value="all">All states</option><option value="online">Online</option><option value="unknown">Unknown / stale</option></select></label>
           </div>
         </div>{/if}
@@ -1160,18 +1391,22 @@
           <div aria-hidden="true"></div>
         {:else}
           <section class="host-table" aria-label="Managed hosts">
-            <div class="table-head"><span>HOST</span><span>CONNECTION</span><span>LAST OBSERVATION</span><span></span></div>
+            <div class="table-head"><span>HOST</span><span>CONNECTION</span><span>CPU / MEMORY</span><span>LAST OBSERVATION</span><span></span></div>
             {#each filteredNodes as node (node.id)}
               {@const status = statusOf(node)}
-              <button class="host-row" onclick={() => chooseHost(node.id)} aria-pressed={selected === node.id}>
-                <span class="host-name"><span class="node-glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M7 6.5h.1M7 17.5h.1"/></svg></span><span class="host-copy"><strong>{node.name}</strong><small class="host-last-seen">{timeAgo(node.last_seen)}</small></span></span>
+              {@const metricState = metricFreshness(node)}
+              <button class="host-row" onclick={() => chooseHost(node.id)} aria-expanded={selected === node.id} aria-controls={selected === node.id ? 'selected-host-details' : undefined}>
+                <span class="host-name"><span class="node-glyph"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M7 6.5h.1M7 17.5h.1"/></svg></span><span class="host-copy"><strong>{node.name}</strong><small class="host-last-seen">{timeAgo(node.last_seen)}</small></span></span>
                 <span class="state-label"><i class:online={status === 'online'} class:unknown={status !== 'online'} class="status-dot"></i>{status === 'online' ? 'Connected' : status === 'stale' ? 'Stale' : 'Unknown'}</span>
+                <span class="host-metric-summary" class:metric-stale={metricState === 'stale'}><strong>CPU {node.latest_metric?.cpu_percent == null ? '—' : `${node.latest_metric.cpu_percent.toFixed(1)}%`}</strong><strong>MEM {node.latest_metric ? `${node.latest_metric.memory_used_percent.toFixed(1)}%` : '—'}</strong><small>{metricState === 'unknown' ? 'Not observed' : metricState === 'stale' ? `Stale · ${formatDate(node.latest_metric?.collected_at)}` : `Sampled ${formatDate(node.latest_metric?.collected_at)}`}</small></span>
                 <span class="last-seen"><span>{timeAgo(node.last_seen)}</span><time datetime={node.last_seen}>{formatDate(node.last_seen)}</time></span>
                 <span class="row-arrow" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M6 14 14 6m-7 0h7v7"/></svg></span>
               </button>
             {/each}
           </section>
-        {/if}
+          {/if}
+
+
 
         <div class="topology-persistent" hidden={view !== 'topology'}>
           <TopologyFlow
@@ -1180,27 +1415,24 @@
             services={inventoryServices}
             connections={inventoryConnections}
             discoveries={topologyDiscoveries}
-            health={healthStates}
             management={managementLinks}
             {serverStatus}
             {query}
             statusFilter={filter}
             visible={view === 'topology'}
             onSelectHost={(nodeID: string) => chooseHost(nodeID)}
-            onEditService={() => void navigate('inventory', 'services.yaml')}
+            onEditInventory={() => void navigate('inventory', 'services.yaml')}
             onEnrollHost={openEnrollment}
-            onLoadCandidates={setTopologyCandidates}
-            {operationFiles}
-            onOpenOperation={openActiveIssue}
+            onLoadRuntimeDiscovery={setRuntimeDiscovery}
           />
         </div>
 
-        {#if selectedNode}
+        {#if selectedNode && view === 'hosts'}
           {@const selectedNodeStatus = statusOf(selectedNode)}
-          <aside class="detail-panel" aria-label="Selected host details">
+          <aside id="selected-host-details" class="detail-panel host-detail-inline" aria-label="Selected host details">
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
-            <button class="icon-button close-detail" aria-label="Close host details" onclick={() => { selected = null; confirmingRevoke = false; }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
-            <dl><div><dt>Connection</dt><dd><i class:online={selectedNodeStatus === 'online'} class:stale={selectedNodeStatus === 'stale'} class:unknown={selectedNodeStatus === 'unknown'} class="status-dot"></i>{selectedNodeStatus === 'online' ? 'Connected' : selectedNodeStatus === 'stale' ? 'Stale' : 'Unknown'}</dd></div><div><dt>Last observation</dt><dd>{formatDate(selectedNode.last_seen)}</dd></div><div><dt>Stable identifier</dt><dd class="mono-value">{selectedNode.id}</dd></div></dl>
+            <button class="icon-button close-detail" aria-label="Close host details" onclick={() => chooseHost(selectedNode.id)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+
             {#if selectedHost}<section class="declared-host-details" aria-label="Declared host metadata"><h3>Declared metadata</h3><dl>
               {#if selectedHost.hostname}<div><dt>Hostname</dt><dd>{selectedHost.hostname}</dd></div>{/if}
               {#if selectedHost.description}<div><dt>Description</dt><dd>{selectedHost.description}</dd></div>{/if}
@@ -1217,32 +1449,87 @@
               {#if hostIssues.length}<section class="related-issues host-related-issues" aria-label="Related active issues"><h3>Active issues</h3><ul>{#each hostIssues as issue (issue.path)}<li><button type="button" onclick={() => void openActiveIssue(issue.path)}>{issue.path.split('/').at(-1)?.replace(/\.md$/, '')}<time datetime={issue.updated_at}>Updated {formatDate(issue.updated_at, true)}</time></button></li>{/each}</ul></section>{/if}
             {/if}
             <section class="metric-section" aria-label="Host metric history">
-              <div class="metric-heading"><h3>Host metric history</h3><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="365d">Last year</option></select></label></div>
-              {#if metricLoading}<p class="metric-empty">Loading metrics…</p>
+              <div class="metric-heading"><h3>Host metric history</h3><span>{metricLoading ? 'Updating…' : metricFailed ? 'Update failed · last good' : latestMetric && (!selectedNode.connected || !Number.isFinite(Date.parse(latestMetric.collected_at)) || Date.now() - Date.parse(latestMetric.collected_at) > 180_000) ? 'Stale · last good' : ''}</span><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last day</option><option value="7d">Last week</option><option value="30d">Last month</option><option value="365d">Last year</option></select></label></div>
+
+              {#if metricLoading && !latestMetric && metricHistory.length === 0}<p class="metric-empty" role="status">Loading metrics…</p>
+
               {:else if latestMetric}
                 <div class="resource-grid"><div><span>CPU</span><strong>{latestMetric.cpu_percent == null ? '—' : `${latestMetric.cpu_percent.toFixed(1)}%`}</strong></div><div><span>MEMORY</span><strong>{latestMetric.memory_used_percent.toFixed(1)}%</strong></div><div><span>LOAD / 1M</span><strong>{latestMetric.load_1.toFixed(2)}</strong></div><div><span>UPTIME</span><strong>{Math.floor(latestMetric.uptime_seconds / 3600)}h</strong></div><div><span>NETWORK RX</span><strong>{formatRate(counterHistoryRate('network_received_bytes'))}</strong></div><div><span>NETWORK TX</span><strong>{formatRate(counterHistoryRate('network_sent_bytes'))}</strong></div>{#if latestMetric.disk_used_percent != null}<div><span>DISK</span><strong>{latestMetric.disk_used_percent.toFixed(1)}%</strong><small>{((latestMetric.disk_available_bytes ?? 0) / 1024 ** 3).toFixed(1)} GiB free</small></div>{/if}{#if latestMetric.disk_read_bytes != null && latestMetric.disk_write_bytes != null}<div><span>DISK READ</span><strong>{formatRate(counterHistoryRate('disk_read_bytes'))}</strong></div><div><span>DISK WRITE</span><strong>{formatRate(counterHistoryRate('disk_write_bytes'))}</strong></div>{/if}</div>
-                <div class="metric-charts host-metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div><div><span>Network received · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network receive throughput history"><path d={networkRatePath('network_received_bytes')} /></svg></div><div><span>Network sent · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network transmit throughput history"><path d={networkRatePath('network_sent_bytes')} /></svg></div></div>
+                <div class="metric-charts host-metric-charts"><div><span>CPU · {metricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="CPU utilization history"><path d={metricPath('cpu_percent')} /></svg></div><div><span>Memory · {metricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Memory utilization history"><path d={metricPath('memory_used_percent')} /></svg></div><div><span>Network received · {metricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network receive throughput history"><path d={networkRatePath('network_received_bytes')} /></svg></div><div><span>Network sent · {metricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Network transmit throughput history"><path d={networkRatePath('network_sent_bytes')} /></svg></div></div>
+
                 <p class="metric-timestamp">Observed {formatDate(latestMetric.collected_at)} · counter resets and gaps break the throughput line.</p>
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>
-            <section class="metric-section" aria-label="Observed runtime services"><div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryStatus === 'disabled' ? 'Disabled' : discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - (validDate(discoveryAt)?.getTime() ?? 0) > 180_000 ? ' · stale' : ''}` : discoveryStatus === 'error' ? 'Unavailable' : 'Not observed'}</span></div>
+            <section class="metric-section" aria-label="Observed runtime services">
+              <div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryLoading ? 'Updating…' : discoveryFailed ? 'Update failed · last good' : discoveryStatus === 'disabled' ? 'Disabled' : discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - (validDate(discoveryAt)?.getTime() ?? 0) > 180_000 ? ' · stale' : ''}` : discoveryStatus === 'error' ? 'Unavailable' : 'Not observed'}</span></div>
               {#if serviceDetailsTruncated}<p class="detail-note">Docker lifecycle metadata is sampled across containers in rotating batches; missing fields may be collected on a later cycle.</p>{/if}
-              {#if discoveryLoading}<p class="metric-empty">Loading runtime observations…</p>{:else if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}{#if !discoveryLoading && observedServices.length}<div class="observed-services">{#each observedServices as service (service.id)}<article><strong>{service.name}</strong><span>{service.state}{service.health ? ` · ${service.health}` : ''}</span>{#if service.frp}<small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>{#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}{:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}<small>Configuration candidate · tunnel health not verified</small>{:else if service.runtime === 'systemd'}{#if service.description}<small>{service.description}</small>{/if}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small><small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'pm2'}<small>{service.runtime_id}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else if service.runtime === 'process'}<small>Process name selector · {service.runtime_id}</small>{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{:else}<small>{service.compose_project ? `${service.compose_project}/${service.compose_service}` : service.image || service.runtime_id}</small>{#if service.image}<small>{service.image}</small>{/if}{#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}{#if service.runtime === 'docker'}{#if service.restart_count != null}<small>{service.restart_count} restarts</small>{/if}{#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}{#if service.exit_code != null}<small>Exit code {service.exit_code}</small>{/if}<small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>{/if}{/if}</article>{/each}</div><p class="metric-timestamp">Observed {discoveryAt ? formatDate(discoveryAt) : '—'}</p>{:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>{:else if discoveryStatus === 'unknown'}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
+              {#if discoveryLoading && !discoveryAt}<p class="metric-empty" role="status">Loading runtime observations…</p>{/if}
+              {#if discoveryFailed}<p class="metric-empty" role="status">{discoveryError}</p>{/if}
+              {#if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}
+              {#if observedServices.length}
+                <div class="observed-services">
+                  {#each observedServices as service (service.id)}
+                    {@const serviceActions = availableServiceActions(selectedNode.features ?? [], service.runtime, service.state)}
+                    {@const actionKey = `${selectedNode.id}/${service.id}`}
+                    {@const actionState = serviceActionStates[actionKey]}
+                    {@const actionWaitingForObservation = Boolean(actionState?.message && actionState.observationAt === discoveryAt)}
+                    <details class="service-disclosure">
+                      <summary><strong>{service.name}</strong><span>{service.runtime} · {service.state}{service.health ? ` · ${service.health}` : ''}</span></summary>
+                      <div class="service-disclosure-body">
+                        <small>Runtime ID · {service.runtime_id}</small>
+                        {#if service.description}<small>{service.description}</small>{/if}
+                        {#if service.image}<small>Image · {service.image}</small>{/if}
+                        {#if service.compose_project}<small>Compose · {service.compose_project}{service.compose_service ? `/${service.compose_service}` : ''}</small>{/if}
+                        {#if service.sub_state || service.unit_file_state || service.restart_count != null}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{/if}
+                        {#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}
+                        {#if service.exit_code != null}<small>Exit code {service.exit_code}</small>{/if}
+                        {#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}
+                        <small>{serviceMetricLabel(service.id)}{#if observedServiceMetrics.some((sample) => sample.service_id === service.id)} · sampled {timeAgo(observedServiceMetrics.find((sample) => sample.service_id === service.id)?.collected_at || '')}{/if}</small>
+                        {#if service.frp}
+                          <small>FRP {service.frp.role}{service.frp.proxy_type ? ` · ${service.frp.proxy_type}` : ''}</small>
+                          {#if service.frp.role === 'client'}<small>{service.frp.local_address}:{service.frp.local_port || 'plugin'} → {service.frp.server_address}:{service.frp.remote_port || 'assigned'}</small>{#if service.frp.domains?.length}<small>{service.frp.domains.join(', ')}</small>{/if}
+                          {:else}<small>{service.frp.bind_address || 'Default bind'} · {service.ports?.join(', ') || 'default ports'}</small>{/if}
+                          <small>Configuration candidate · tunnel health not verified</small>
+                        {/if}
+                        {#if serviceActions.length}
+                          <div class="service-action-controls" aria-label={`${service.name} lifecycle actions`}>
+                            {#each serviceActions as action (action)}
+                              <button type="button" class="service-action-button" disabled={!serviceActionReady(service.runtime) || Boolean(actionState?.running) || actionWaitingForObservation} onclick={() => void performServiceAction(service, action)}>
+                                {actionState?.running === action ? `${serviceActionLabel(action)}…` : serviceActionLabel(action)}
+                              </button>
+                            {/each}
+                            {#if actionState?.message}<p class="service-action-message" role="status">{actionState.message}</p>{/if}
+                            {#if actionState?.error}<p class="service-action-error" role="alert">{actionState.error}</p>{/if}
+                          </div>
+                        {/if}
+                      </div>
+                    </details>
+                  {/each}
+                </div>
+                <p class="metric-timestamp">Observed {discoveryAt ? formatDate(discoveryAt) : '—'}</p>
+              {:else if discoveryStatus === 'ok'}<p class="metric-empty">No runtime services were reported by this collector.</p>
+              {:else if discoveryStatus === 'unknown' && !discoveryLoading}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
+
               {#if observedServices.some((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))}
-                <div class="metric-heading service-history-heading"><h3>Service resource history</h3><label class="filter-select"><span class="sr-only">Service for resource history</span><select bind:value={serviceMetricService} onchange={selectServiceMetric}>{#each observedServices.filter((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime)) as service (service.id)}<option value={service.id}>{service.name} · {service.runtime}</option>{/each}</select></label></div>
+                <div class="metric-heading service-history-heading"><h3>Service resource history</h3><span>{serviceMetricLoading ? 'Updating…' : serviceMetricFailed ? 'Update failed · last good' : ''}</span><label class="filter-select"><span class="sr-only">Service for resource history</span><select bind:value={serviceMetricService} onchange={selectServiceMetric}>{#each observedServices.filter((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime)) as service (service.id)}<option value={service.id}>{service.name} · {service.runtime}</option>{/each}</select></label></div>
+
                 {#if serviceMetricsTruncated}<p class="detail-note">The Client samples a bounded batch and rotates through additional eligible services between cycles.</p>{/if}
-                {#if serviceMetricLoading}<p class="metric-empty">Loading service history…</p>
-                {:else if serviceMetricHistory.length}<div class="metric-charts service-metric-charts"><div><span>CPU · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Service CPU history"><path d={serviceMetricPath('cpu_percent')} /></svg></div><div><span>{observedServices.find((service) => service.id === serviceMetricService)?.runtime === 'docker' ? 'Memory limit usage' : observedServices.find((service) => service.id === serviceMetricService)?.runtime === 'process' ? 'RSS · relative' : 'Memory · relative'} · {metricRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Service memory history"><path d={serviceMetricPath('memory_percent')} /></svg></div></div><p class="metric-timestamp">Samples are retained for the configured metrics period. PM2, systemd, and configured process candidates report memory without a configured limit.</p>
+                {#if serviceMetricLoading && serviceMetricHistory.length === 0}<p class="metric-empty" role="status">Loading service history…</p>
+
+                {:else if serviceMetricHistory.length}<div class="metric-charts service-metric-charts"><div><span>CPU · {serviceMetricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Service CPU history"><path d={serviceMetricPath('cpu_percent')} /></svg></div><div><span>{observedServices.find((service) => service.id === serviceMetricService)?.runtime === 'docker' ? 'Memory limit usage' : observedServices.find((service) => service.id === serviceMetricService)?.runtime === 'process' ? 'RSS · relative' : 'Memory · relative'} · {serviceMetricHistoryRange}</span><svg viewBox="0 0 100 32" role="img" aria-label="Service memory history"><path d={serviceMetricPath('memory_percent')} /></svg></div></div><p class="metric-timestamp">Samples are retained for the configured metrics period. PM2, systemd, and configured process candidates report memory without a configured limit.</p>
+
                 {:else}<p class="metric-empty">No resource samples in this range. Docker requires Engine access; PM2 requires `monit` data in `pm2 jlist`; systemd requires available cgroup accounting properties.</p>{/if}
               {/if}
               <div class="metric-heading service-history-heading"><h3>Service state history</h3><span>recent changes · up to 100</span></div>
-              {#if discoveryLoading}<p class="metric-empty">Loading service history…</p>
+              {#if discoveryLoading && observedServiceHistory.length === 0}<p class="metric-empty" role="status">Loading service history…</p>
+
               {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span>{event.event_type === 'removed' ? 'Removed' : event.event_type === 'added' ? 'Added' : 'Changed'} · {event.service.runtime}{event.event_type === 'removed' ? '' : ` · ${event.service.state}`}{event.event_type !== 'removed' && event.service.health ? ` · ${event.service.health}` : ''}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{formatDate(event.observed_at)}</small></article>{/each}</div><p class="detail-note">Records first sightings, state changes, and removals only after the matching runtime collector reports a complete successful scan. Disabled, failed, legacy, or truncated scans never imply removal.</p>
               {:else}<p class="metric-empty">No service state changes have been recorded yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed network sockets">
               <div class="metric-heading"><h3>Network sockets</h3><span>{discoveryStatus === 'disabled' ? 'Disabled' : `${observedConnections.length} groups${discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}`}</span></div>
-              {#if discoveryLoading}<p class="metric-empty">Loading network observations…</p>
+              {#if discoveryLoading && observedConnections.length === 0}<p class="metric-empty" role="status">Loading network observations…</p>
+
               {:else if discoveryStatus === 'disabled'}<p class="metric-empty">Network discovery is disabled. Set HOMELABDOCK_NETWORK_DISCOVERY=true on this Client.</p>
               {:else if observedConnections.length}
                 <div class="observed-services">{#each observedConnections.slice(0, 100) as connection (connection.id)}<article><strong>{connection.protocol.toUpperCase()} · {connection.state.replaceAll('_', ' ')}</strong><span>{socketAddress(connection.local_address, connection.local_port)}{connection.remote_address ? ` → ${socketAddress(connection.remote_address, connection.remote_port ?? 0)}` : ''}</span><small>{connection.count} matching socket{connection.count === 1 ? '' : 's'}{connection.processes?.length ? ` · process${connection.processes.length === 1 ? '' : 'es'}: ${connection.processes.join(', ')}` : ''}</small></article>{/each}</div>
@@ -1252,7 +1539,7 @@
               {:else}<p class="metric-empty">No socket observations. Enable network discovery to collect listening ports and TCP states.</p>{/if}
             </section>
             <p class="detail-note">These runtime observations are candidates and never overwrite declared inventory.</p>
-            <button class="primary-button terminal-launch" type="button" onclick={openTerminal} disabled={!selectedNode.connected}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-11-2 12"/></svg>Open SSH terminal</button>
+            <button class="primary-button terminal-launch" type="button" onclick={openTerminal} disabled={!selectedNode.connected || !selectedNode.features?.includes('terminal_pty_v1')} title={selectedNode.features?.includes('terminal_pty_v1') ? 'Open a strict-host-key-verified SSH terminal through this Client' : 'Client must configure verified terminal SSH access first'}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-11-2 12"/></svg>Open SSH terminal</button>
             <div class="revoke-actions">
               {#if selectedNode.rotation_requested}<p role="status">This Client will rotate its credential on its next successful HTTPS check.</p>{/if}
               <button class="text-button" onclick={() => void requestCredentialRotation()} disabled={requestingRotation || selectedNode.rotation_requested}>{selectedNode.rotation_requested ? 'Rotation requested' : requestingRotation ? 'Requesting rotation…' : 'Rotate Client credential'}</button>
@@ -1262,7 +1549,7 @@
           </aside>
         {/if}
 
-        {#if terminalTarget}<TerminalDialog host={terminalTarget.host} initialUser={terminalTarget.user} onClose={() => terminalTarget = null} />{/if}
+        {#if terminalTarget}<TerminalDialog nodeID={terminalTarget.nodeID} host={terminalTarget.host} initialUser={terminalTarget.user} onClose={() => terminalTarget = null} />{/if}
 
         <footer class="page-footer"><span>HomeLabDock keeps services independent of this control plane.</span><span>Refreshes every 15 seconds{updatedAt ? ` · updated ${timeAgo(updatedAt.toISOString())}` : ''}</span></footer>
       </section>

@@ -32,6 +32,9 @@ type Service struct {
 	Ports          []int      `json:"ports,omitempty"`
 	FRP            *FRPProxy  `json:"frp,omitempty"`
 	ObservedAt     time.Time  `json:"observed_at"`
+	pm2Home        string
+	pm2ID          int
+	pm2IDValid     bool
 }
 
 type Snapshot struct {
@@ -100,11 +103,11 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.CollectorError) > 256 {
 		return errors.New("discovery collector error is too long")
 	}
-	if len(s.Collectors) > 5 {
+	if len(s.Collectors) > 6 {
 		return errors.New("too many runtime collector statuses")
 	}
 	for runtime, status := range s.Collectors {
-		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process") || (status != "ok" && status != "error") {
+		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process" && runtime != "network") || (status != "ok" && status != "error") {
 			return errors.New("invalid runtime collector status")
 		}
 	}

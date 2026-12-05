@@ -33,6 +33,7 @@ func NewPM2Snapshot(path string) *PM2 { return &PM2{snapshot: path} }
 type pm2Entry struct {
 	PM2Home string `json:"homelabdock_pm2_home,omitempty"`
 	Name    string `json:"name"`
+	PMID    *int   `json:"pm_id"`
 	Monit   struct {
 		CPU    *float64 `json:"cpu"`
 		Memory *uint64  `json:"memory"`
@@ -332,7 +333,14 @@ func normalizePM2Entries(entries []pm2Entry, home string, at time.Time) ([]Servi
 		identity := filepath.Clean(home) + "/" + namespace + "/" + name
 		serviceID := stableRuntimeID("pm2", identity)
 		restartCount := entry.PM2Env.RestartCount
-		service := Service{ID: serviceID, Name: name, Runtime: "pm2", RuntimeID: namespace + "/" + name, State: state, RestartCount: &restartCount, ObservedAt: at}
+		service := Service{ID: serviceID, Name: name, Runtime: "pm2", RuntimeID: namespace + "/" + name, State: state, RestartCount: &restartCount, ObservedAt: at, pm2Home: filepath.Clean(home)}
+		if entry.PMID != nil {
+			if *entry.PMID < 0 {
+				return nil, nil, errors.New("PM2 returned an invalid process identifier")
+			}
+			service.pm2ID = *entry.PMID
+			service.pm2IDValid = true
+		}
 		if entry.PM2Env.StartedAtMS > 0 {
 			startedAt := time.UnixMilli(entry.PM2Env.StartedAtMS).UTC()
 			if startedAt.After(at.Add(time.Minute)) {

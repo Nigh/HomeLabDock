@@ -296,9 +296,10 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		defer r.Body.Close()
 		var payload struct {
 			Nodes []struct {
-				ID        string `json:"id"`
-				Name      string `json:"name"`
-				Connected bool   `json:"connected"`
+				ID           string            `json:"id"`
+				Name         string            `json:"name"`
+				Connected    bool              `json:"connected"`
+				LatestMetric *metrics.Snapshot `json:"latest_metric"`
 			} `json:"nodes"`
 		}
 		if json.NewDecoder(r.Body).Decode(&payload) != nil {
@@ -307,8 +308,9 @@ func TestEnrollmentAuthenticatedInventoryAndRestrictedTCPRelay(t *testing.T) {
 		if len(payload.Nodes) == 1 {
 			nodeID = payload.Nodes[0].ID
 		}
-		return len(payload.Nodes) == 1 && payload.Nodes[0].Name == "test-node" && payload.Nodes[0].Connected
+		return len(payload.Nodes) == 1 && payload.Nodes[0].Name == "test-node" && payload.Nodes[0].Connected && payload.Nodes[0].LatestMetric != nil
 	})
+
 	waitFor(t, 5*time.Second, func() bool {
 		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/discoveries?node_id="+url.QueryEscape(nodeID), nil)
 		req.Header.Set("Authorization", "Bearer "+admin)
