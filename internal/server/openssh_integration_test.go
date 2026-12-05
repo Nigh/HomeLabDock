@@ -78,6 +78,7 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 		return portErr == nil && portText != ""
 	})
 	knownHosts := filepath.Join(work, "known_hosts")
+	clientKnownHosts := filepath.Join(work, "client_known_hosts")
 	var sshHostKey string
 	waitFor(t, 20*time.Second, func() bool {
 		output, scanErr := exec.CommandContext(ctx, "ssh-keyscan", "-T", "1", "-t", "ed25519", "-p", portText, "127.0.0.1").CombinedOutput()
@@ -96,9 +97,11 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 		}
 		return false
 	})
+	if err = os.WriteFile(clientKnownHosts, []byte("[127.0.0.1]:"+portText+" "+sshHostKey+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	adminToken := strings.Repeat("s", 40)
-	t.Setenv("HOMELABDOCK_TERMINAL_IDENTITY", privateKey)
 	app, err := New(filepath.Join(work, "server-data"), adminToken, false, nilLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +109,6 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 	defer app.Shutdown(context.Background())
 	origin := httptest.NewServer(app.Handler())
 	defer origin.Close()
-	app.terminalServerURL = origin.URL
 	port := net.JoinHostPort("127.0.0.1", portText)
 	nodeNames := []string{"ssh-node", "ssh-node-2"}
 	stops := make([]context.CancelFunc, 0, len(nodeNames))
@@ -116,7 +118,7 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 		if enrollErr != nil {
 			t.Fatal(enrollErr)
 		}
-		agent, clientErr := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: name, SSH: port, DataDir: filepath.Join(work, fmt.Sprintf("client-data-%d", i)), Token: enrollment}, nilLogger())
+		agent, clientErr := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: name, SSH: port, SSHKnownHosts: clientKnownHosts, SSHIdentity: privateKey, DataDir: filepath.Join(work, fmt.Sprintf("client-data-%d", i)), Token: enrollment}, nilLogger())
 		if clientErr != nil {
 			t.Fatal(clientErr)
 		}
@@ -150,6 +152,14 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 		}
 		return true
 	})
+	nodeIDs := make(map[string]string, len(nodeNames))
+	nodes, nodesErr := app.hub.Nodes()
+	if nodesErr != nil {
+		t.Fatal(nodesErr)
+	}
+	for _, node := range nodes {
+		nodeIDs[node.Name] = node.ID
+	}
 
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -160,16 +170,6 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 	build.Dir = repoRoot
 	if output, buildErr := build.CombinedOutput(); buildErr != nil {
 		t.Fatalf("build labctl: %v: %s", buildErr, output)
-	}
-	app.terminalLabctlPath = labctl
-	accessDir := filepath.Join(work, "server-data", "workspace", "access")
-	serverKnownHosts := filepath.Join(accessDir, "known_hosts")
-	knownHostsData, err := os.ReadFile(knownHosts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(serverKnownHosts, knownHostsData, 0600); err != nil {
-		t.Fatal(err)
 	}
 	sshOptions := func(node string) []string {
 		return []string{"-F", "/dev/null", "-p", portText, "-i", privateKey, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=" + node, "-o", "ProxyCommand=" + labctl + " dial " + node + " %p"}
@@ -185,7 +185,7 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 			t.Fatalf("SSH through %s ProxyCommand: %v: %s\nsshd: %s", name, sshErr, output, serverLog)
 		}
 	}
-	terminalURL := wsURL(t, origin.URL+"/api/terminal?node=ssh-node&port="+portText+"&user=ops")
+	terminalURL := wsURL(t, origin.URL+"/api/nodes/"+nodeIDs["ssh-node"]+"/terminal?user=ops")
 	terminalConn, _, err := websocket.DefaultDialer.Dial(terminalURL, authHeader(adminToken))
 	if err != nil {
 		t.Fatalf("open authenticated browser terminal: %v", err)
@@ -234,10 +234,10 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 		}
 		return opened && closed
 	})
-	if err = os.WriteFile(serverKnownHosts, []byte("ssh-node-2 "+sshHostKey+"\n"), 0600); err != nil {
+	if err = os.WriteFile(clientKnownHosts, []byte("ssh-node-2 "+sshHostKey+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	terminalURL = wsURL(t, origin.URL+"/api/terminal?node=ssh-node&port="+portText+"&user=ops")
+	terminalURL = wsURL(t, origin.URL+"/api/nodes/"+nodeIDs["ssh-node"]+"/terminal?user=ops")
 	terminalConn, _, err = websocket.DefaultDialer.Dial(terminalURL, authHeader(adminToken))
 	if err != nil {
 		t.Fatalf("open terminal for unknown-host-key check: %v", err)

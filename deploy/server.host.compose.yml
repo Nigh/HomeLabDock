@@ -12,8 +12,6 @@ services:
       HOMELABDOCK_GIT_BRANCH: ${HOMELABDOCK_GIT_BRANCH:-main}
       HOMELABDOCK_GIT_SSH_KEY: ${HOMELABDOCK_GIT_SSH_KEY:-/data/credentials/github_deploy_key}
       HOMELABDOCK_GIT_KNOWN_HOSTS: ${HOMELABDOCK_GIT_KNOWN_HOSTS:-/data/credentials/github_known_hosts}
-      HOMELABDOCK_TERMINAL_IDENTITY: ${HOMELABDOCK_TERMINAL_IDENTITY:-}
-      HOMELABDOCK_TERMINAL_KNOWN_HOSTS: ${HOMELABDOCK_TERMINAL_KNOWN_HOSTS:-/data/workspace/access/known_hosts}
     volumes:
       - ./data:/data
     expose:

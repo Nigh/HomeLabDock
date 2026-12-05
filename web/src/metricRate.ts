@@ -21,3 +21,10 @@ export function counterRatePath(samples: Array<{ collected_at: string; value?: n
     return point;
   }).filter(Boolean).join(' ');
 }
+
+export function hostMetricFreshness(connected: boolean, collectedAt?: string | null, now = Date.now()): 'unknown' | 'stale' | 'current' {
+  if (!collectedAt) return 'unknown';
+  const age = now - Date.parse(collectedAt);
+  return !connected || !Number.isFinite(age) || age > 180_000 ? 'stale' : 'current';
+}
+

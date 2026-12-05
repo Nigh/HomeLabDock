@@ -29,6 +29,7 @@ type Node struct {
 	ID                string    `json:"id"`
 	Name              string    `json:"name"`
 	Connected         bool      `json:"connected"`
+	Features          []string  `json:"features,omitempty"`
 	LastSeen          time.Time `json:"last_seen"`
 	RotationRequested bool      `json:"rotation_requested,omitempty"`
 }
@@ -656,6 +657,28 @@ func (s *Store) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 			sample.CollectedAt = bucket
 		}
 		out = append(out, sample)
+	}
+	return out, rows.Err()
+}
+func (s *Store) LatestMetrics() (map[string]metrics.Snapshot, error) {
+	rows, err := s.db.Query(`SELECT m.node_id,m.payload FROM metrics m
+		JOIN (SELECT node_id,MAX(collected_at) AS collected_at FROM metrics GROUP BY node_id) latest
+		ON latest.node_id=m.node_id AND latest.collected_at=m.collected_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]metrics.Snapshot)
+	for rows.Next() {
+		var nodeID, payload string
+		var sample metrics.Snapshot
+		if err = rows.Scan(&nodeID, &payload); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(payload), &sample); err != nil {
+			return nil, err
+		}
+		out[nodeID] = sample
 	}
 	return out, rows.Err()
 }

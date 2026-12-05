@@ -2,19 +2,16 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"net"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Nigh/HomeLabDock/internal/hub"
-	"github.com/creack/pty"
+	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/gorilla/websocket"
 )
 
@@ -27,7 +24,7 @@ type terminalControl struct {
 	Rows uint16 `json:"rows"`
 }
 
-func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
+func (s *Server) nodeTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.authed(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -36,43 +33,10 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin rejected", http.StatusForbidden)
 		return
 	}
-	node, user := r.URL.Query().Get("node"), r.URL.Query().Get("user")
-	port, err := hub.ParsePort(r.URL.Query().Get("port"))
-	if !terminalNodePattern.MatchString(node) || !terminalUserPattern.MatchString(user) || err != nil {
+	nodeID, user := r.PathValue("id"), r.URL.Query().Get("user")
+	if !terminalNodePattern.MatchString(nodeID) || !terminalUserPattern.MatchString(user) {
 		http.Error(w, "invalid terminal target", http.StatusBadRequest)
 		return
-	}
-	knownHosts := os.Getenv("HOMELABDOCK_TERMINAL_KNOWN_HOSTS")
-	if knownHosts == "" {
-		accessDir := filepath.Join(s.workspacePath, "access")
-		accessInfo, accessErr := os.Lstat(accessDir)
-		if accessErr != nil || !accessInfo.IsDir() || accessInfo.Mode()&os.ModeSymlink != 0 {
-			http.Error(w, "SSH access directory is unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		knownHosts = filepath.Join(s.workspacePath, "access", "known_hosts")
-	}
-	info, err := os.Lstat(knownHosts)
-	if err != nil || !info.Mode().IsRegular() {
-		http.Error(w, "SSH known_hosts file is unavailable; add the verified host key under workspace access/known_hosts", http.StatusServiceUnavailable)
-		return
-	}
-	if _, err = exec.LookPath("ssh"); err != nil {
-		http.Error(w, "OpenSSH client is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	labctl, err := exec.LookPath(s.terminalLabctlPath)
-	if err != nil {
-		http.Error(w, "labctl is unavailable in the Server container", http.StatusServiceUnavailable)
-		return
-	}
-	identity := os.Getenv("HOMELABDOCK_TERMINAL_IDENTITY")
-	if identity != "" {
-		keyInfo, keyErr := os.Lstat(identity)
-		if keyErr != nil || !keyInfo.Mode().IsRegular() || keyInfo.Mode().Perm()&0077 != 0 || keyInfo.Mode().Perm()&0400 == 0 {
-			http.Error(w, "configured terminal SSH identity must be a regular file with mode 0600 or stricter", http.StatusServiceUnavailable)
-			return
-		}
 	}
 	select {
 	case s.terminalSlots <- struct{}{}:
@@ -81,78 +45,64 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "terminal session limit reached", http.StatusTooManyRequests)
 		return
 	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	terminal, err := s.hub.OpenTerminal(ctx, nodeID, user, 80, 24)
+	if err != nil {
+		http.Error(w, "terminal session unavailable: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	conn, err := terminalUpgrader.Upgrade(w, r, nil)
 	if err != nil {
+		_ = terminal.Close()
 		return
 	}
 	defer conn.Close()
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	proxy := shellQuote(labctl) + " dial " + shellQuote(node) + " %p"
-	args := []string{
-		"-F", "/dev/null", "-tt", "-p", strconv.Itoa(int(port)),
-		"-o", "RequestTTY=force", "-o", "StrictHostKeyChecking=yes",
-		"-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=" + node,
-		"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
-		"-o", "ProxyCommand=" + proxy,
-	}
-	if identity != "" {
-		args = append(args, "-i", identity)
-	}
-	args = append(args, user+"@"+node)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.Env = withEnv(os.Environ(), "HOMELABDOCK_SERVER", s.terminalServerURL)
-	cmd.Env = withEnv(cmd.Env, "HOMELABDOCK_ADMIN_TOKEN", s.adminTokenValue())
-	cmd.WaitDelay = 2 * time.Second
-	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
-	if err != nil {
-		s.log.Error("OpenSSH terminal failed to start", "error", err)
-		_ = conn.WriteMessage(websocket.TextMessage, []byte("Could not start OpenSSH: "+err.Error()))
-		return
-	}
-	target := fmt.Sprintf("%s@%s:%d", user, node, port)
+	defer terminal.Close()
+	target := nodeID + "/" + user
 	s.recordAudit("ssh.terminal.opened", target, "success")
 	defer s.recordAudit("ssh.terminal.closed", target, "closed")
 
-	outputDone := make(chan error, 1)
-	inputDone := make(chan error, 1)
+	conn.SetReadLimit(protocol.MaxTerminalFramePayload)
+	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
+	pingStop := make(chan struct{})
+	pingDone := make(chan struct{})
 	go func() {
-		buf := make([]byte, 32<<10)
+		defer close(pingDone)
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
 		for {
-			n, readErr := master.Read(buf)
-			if n > 0 {
-				_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-				if writeErr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); writeErr != nil {
-					outputDone <- writeErr
+			select {
+			case <-pingStop:
+				return
+			case <-ticker.C:
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
 					return
 				}
 			}
-			if readErr != nil {
-				outputDone <- readErr
-				return
-			}
 		}
 	}()
-	go func() { inputDone <- terminalInput(conn, master) }()
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
-
+	finished := make(chan error, 2)
+	go func() { finished <- relayTerminalOutput(conn, terminal) }()
+	go func() { finished <- relayTerminalInput(conn, terminal) }()
+	received := false
 	select {
 	case <-ctx.Done():
-	case <-inputDone:
-	case <-outputDone:
-	case <-waitDone:
-		drain := time.NewTimer(2 * time.Second)
-		select {
-		case <-outputDone:
-		case <-drain.C:
-		}
-		drain.Stop()
+	case <-finished:
+		received = true
 	}
 	cancel()
-	_ = master.Close()
-	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "session closed"), time.Now().Add(time.Second))
+	close(pingStop)
+	<-pingDone
+	_ = conn.Close()
+	_ = terminal.Close()
+	if !received {
+		<-finished
+	}
+	<-finished
 }
 
 var terminalUpgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 32 << 10, CheckOrigin: func(r *http.Request) bool {
@@ -160,8 +110,7 @@ var terminalUpgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize:
 	return origin == "" || strings.EqualFold(strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://"), r.Host)
 }}
 
-func terminalInput(conn *websocket.Conn, terminal *os.File) error {
-	conn.SetReadLimit(1 << 20)
+func relayTerminalInput(conn *websocket.Conn, terminal net.Conn) error {
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
@@ -169,34 +118,55 @@ func terminalInput(conn *websocket.Conn, terminal *os.File) error {
 		}
 		switch kind {
 		case websocket.BinaryMessage:
-			if _, err = terminal.Write(data); err != nil {
+			if err = protocol.WriteTerminalFrame(terminal, protocol.TerminalFrameInput, data); err != nil {
 				return err
 			}
 		case websocket.TextMessage:
 			var control terminalControl
-			if json.Unmarshal(data, &control) != nil {
-				continue
+			if err = json.Unmarshal(data, &control); err != nil {
+				return errors.New("invalid terminal control message")
 			}
-			if control.Type == "resize" && control.Cols >= 2 && control.Cols <= 500 && control.Rows >= 2 && control.Rows <= 200 {
-				if err = pty.Setsize(terminal, &pty.Winsize{Cols: control.Cols, Rows: control.Rows}); err != nil {
+			switch control.Type {
+			case "ping":
+				continue
+			case "resize":
+				if control.Cols < 20 || control.Cols > 300 || control.Rows < 5 || control.Rows > 100 {
+					return errors.New("terminal resize is outside the allowed dimensions")
+				}
+				var payload [4]byte
+				binary.BigEndian.PutUint16(payload[:2], control.Cols)
+				binary.BigEndian.PutUint16(payload[2:], control.Rows)
+				if err = protocol.WriteTerminalFrame(terminal, protocol.TerminalFrameResize, payload[:]); err != nil {
 					return err
 				}
+			default:
+				return errors.New("unsupported terminal control message")
 			}
+		default:
+			return errors.New("unsupported terminal WebSocket message type")
 		}
 	}
 }
 
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-func withEnv(env []string, key, value string) []string {
-	out := make([]string, 0, len(env)+1)
-	prefix := key + "="
-	for _, item := range env {
-		if !strings.HasPrefix(item, prefix) {
-			out = append(out, item)
+func relayTerminalOutput(conn *websocket.Conn, terminal net.Conn) error {
+	for {
+		frame, err := protocol.ReadTerminalFrame(terminal)
+		if err != nil {
+			return err
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		switch frame.Type {
+		case protocol.TerminalFrameOutput:
+			if err = conn.WriteMessage(websocket.BinaryMessage, frame.Payload); err != nil {
+				return err
+			}
+		case protocol.TerminalFrameExit:
+			if len(frame.Payload) != 0 {
+				return errors.New("invalid terminal exit frame")
+			}
+			return conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"exit"}`))
+		default:
+			return errors.New("unexpected Client terminal frame")
 		}
 	}
-	return append(out, prefix+value)
 }

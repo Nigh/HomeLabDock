@@ -106,6 +106,39 @@ func TestHostMetricBatchReplaysOfflineHistoryAndExpiresOldSamples(t *testing.T) 
 		t.Fatalf("invalid batch partially committed: points=%+v err=%v", points, err)
 	}
 }
+func TestLatestMetricsBatchPreservesOriginalCollectionTime(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "latest-metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	enroll := func(name string) Node {
+		token, createErr := s.CreateEnrollment(name)
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		node, _, enrollErr := s.EnrollWithToken(token, name)
+		if enrollErr != nil {
+			t.Fatal(enrollErr)
+		}
+		return node
+	}
+	withMetrics, withoutMetrics := enroll("with-metrics"), enroll("without-metrics")
+	at := time.Now().UTC().Truncate(time.Minute).Add(23*time.Second + 456*time.Millisecond)
+	if err = s.RecordMetrics(withMetrics.ID, metrics.Snapshot{CollectedAt: at, MemoryTotalBytes: 100, MemoryAvailableBytes: 25, MemoryUsedPercent: 75}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.LatestMetrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != 1 || !latest[withMetrics.ID].CollectedAt.Equal(at) {
+		t.Fatalf("latest metrics = %+v, want original timestamp %s", latest, at)
+	}
+	if _, ok := latest[withoutMetrics.ID]; ok {
+		t.Fatalf("node without a sample received a metric: %+v", latest[withoutMetrics.ID])
+	}
+}
 
 func TestServiceMetricHistoryStoresRetentionSamplesAndDownsamples(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "service-metrics.db"))

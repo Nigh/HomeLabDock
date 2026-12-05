@@ -14,6 +14,7 @@ git_restore_container="homelabdock-e2e-git-restore-$$"
 mkdir -p "$tmp/data"
 printf 'seeded before Client startup\n' >"$tmp/cn.log"
 printf 'seeded before Client startup\n' >"$tmp/us.log"
+: >"$tmp/client_known_hosts"
 chmod 0711 "$tmp"
 export HOMELABDOCK_E2E_DATA_DIR="$tmp/data"
 export COMPOSE_PROJECT_NAME=$project
@@ -46,10 +47,23 @@ HOMELABDOCK_E2E_PUBLIC_KEY='$public_key'
 HOMELABDOCK_E2E_ADMIN_PUBLIC_KEY='$public_key'
 HOMELABDOCK_E2E_CN_LOG=$tmp/cn.log
 HOMELABDOCK_E2E_US_LOG=$tmp/us.log
+HOMELABDOCK_E2E_OPERATOR_KEY=$tmp/operator
+HOMELABDOCK_E2E_CLIENT_KNOWN_HOSTS=$tmp/client_known_hosts
 EOF
 go build -o "$tmp/labctl" "$root/cmd/labctl"
 
 compose up --detach --build git-remote-init server ssh-test-a ssh-test-b sample-web
+ssh_test_a_key=
+ssh_test_b_key=
+for _ in $(seq 1 30); do
+	ssh_test_a_key=$(compose exec --no-TTY ssh-test-a cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print $1 " " $2}')
+	ssh_test_b_key=$(compose exec --no-TTY ssh-test-b cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print $1 " " $2}')
+	[ -n "$ssh_test_a_key" ] && [ -n "$ssh_test_b_key" ] && break
+	sleep 1
+done
+[ -n "$ssh_test_a_key" ] && [ -n "$ssh_test_b_key" ] || { echo "Compose SSH host keys were not generated" >&2; exit 1; }
+printf 'ssh-test-a %s\nssh-test-b %s\n' "$ssh_test_a_key" "$ssh_test_b_key" >"$tmp/client_known_hosts"
+chmod 0644 "$tmp/client_known_hosts"
 mapped_port=$(compose port server 8080)
 refresh_server_url "$mapped_port"
 ready=0
@@ -128,7 +142,7 @@ workspace_ssh() {
 }
 
 compose build client-cn client-us
-compose up --detach --no-deps client-cn client-us
+compose up --detach client-cn client-us
 node_ready() {
 	curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" |
 		jq -e '[.nodes[] | select(.connected)] | map(.name) | sort | . == ["e2e-cn", "e2e-us"]' >/dev/null
@@ -147,6 +161,7 @@ for _ in $(seq 1 90); do
 	sleep 1
 done
 [ "$ready" -eq 1 ] || { echo "both Compose Clients did not connect" >&2; exit 1; }
+curl --silent --fail -H "Authorization: Bearer $admin_token" "$base/api/nodes" | jq -e '[.nodes[] | select(.name == "e2e-cn" or .name == "e2e-us") | select((.features // []) | index("terminal_pty_v1") != null)] | length == 2' >/dev/null || { echo "Compose Clients did not negotiate strict terminal SSH access" >&2; exit 1; }
 
 workspace_key=$(compose exec --no-TTY server cat /data/credentials/workspace_ssh_host_ed25519_key.pub | awk '{print $1 " " $2}')
 printf 'homelabdock-workspace %s\n' "$workspace_key" >>"$tmp/known_hosts"

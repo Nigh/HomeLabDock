@@ -3,11 +3,10 @@
   import type { FitAddon as FitAddonType } from '@xterm/addon-fit';
   import type { Terminal as TerminalType } from '@xterm/xterm';
 
-  let { host, initialUser, onClose }: { host: string; initialUser: string; onClose: () => void } = $props();
+  let { nodeID, host, initialUser, onClose }: { nodeID: string; host: string; initialUser: string; onClose: () => void } = $props();
   let dialog = $state<HTMLDialogElement>();
   let surface = $state<HTMLDivElement>();
   let user = $state('');
-  let port = $state(22);
   let status = $state('Not connected');
   let error = $state('');
   let busy = $state(false);
@@ -15,7 +14,6 @@
   let socket: WebSocket | undefined;
   let terminal: TerminalType | undefined;
   let fit: FitAddonType | undefined;
-  let keepalive: number | undefined;
   let resizeObserver: ResizeObserver | undefined;
 
   onMount(() => {
@@ -59,7 +57,6 @@
     return () => {
       disposed = true;
       resizeObserver?.disconnect();
-      if (keepalive) window.clearInterval(keepalive);
       socket?.close(1000, 'terminal closed');
       terminal?.dispose();
     };
@@ -79,34 +76,41 @@
     error = '';
     busy = true;
     status = 'Connecting…';
-    terminal?.writeln(`\r\nConnecting to ${user}@${host}:${port}…\r\n`);
-    const params = new URLSearchParams({ node: host, user: user.trim(), port: String(port) });
+    terminal?.writeln(`\r\nConnecting to ${user}@${host}…\r\n`);
+    const params = new URLSearchParams({ user: user.trim() });
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    socket = new WebSocket(`${scheme}//${location.host}/api/terminal?${params}`);
+    socket = new WebSocket(`${scheme}//${location.host}/api/nodes/${encodeURIComponent(nodeID)}/terminal?${params}`);
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => {
       busy = false;
       status = 'Connected';
       sendSize();
       terminal?.focus();
-      keepalive = window.setInterval(() => {
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }));
-      }, 25000);
     };
     socket.onmessage = (message) => {
       if (message.data instanceof ArrayBuffer) terminal?.write(new Uint8Array(message.data));
-      else terminal?.writeln(`\r\n${String(message.data)}\r\n`);
+      else {
+        try {
+          const control: { type?: string } = JSON.parse(String(message.data));
+          if (control.type === 'exit') {
+            terminal?.writeln('\r\n[SSH session ended]\r\n');
+            status = 'Session ended';
+          } else {
+            terminal?.writeln(`\r\n${String(message.data)}\r\n`);
+          }
+        } catch {
+          terminal?.writeln(`\r\n${String(message.data)}\r\n`);
+        }
+      }
     };
     socket.onerror = () => {
       busy = false;
       status = 'Connection failed';
-      error = 'SSH could not connect. Check the host is online and its verified host key is in access/known_hosts.';
+      error = 'SSH could not connect. Check the Client is online and has the verified host key in HOMELABDOCK_SSH_KNOWN_HOSTS.';
     };
     socket.onclose = () => {
       busy = false;
-      status = 'Disconnected';
-      if (keepalive) window.clearInterval(keepalive);
-      keepalive = undefined;
+      if (status !== 'Session ended') status = 'Disconnected';
     };
   }
 
@@ -123,11 +127,10 @@
   </header>
   <form class="terminal-connect" onsubmit={connect}>
     <label>SSH user<input bind:value={user} autocomplete="username" maxlength="32" pattern={"[A-Za-z_][A-Za-z0-9._-]{0,31}"} required disabled={status === 'Connected'} /></label>
-    <label>Port<input bind:value={port} type="number" min="1" max="65535" required disabled={status === 'Connected'} /></label>
     <button class="primary-button" type="submit" disabled={!ready || busy || status === 'Connected'}>{busy ? 'Connecting…' : !ready ? 'Loading…' : status === 'Connected' ? 'Connected' : 'Connect'}</button>
     {#if status === 'Connected'}<button class="text-button terminal-disconnect" type="button" onclick={close}>End session</button>{/if}
   </form>
   {#if error}<p class="terminal-error" role="alert">{error}</p>{/if}
   <div class="terminal-surface" bind:this={surface} role="region" aria-label={`Interactive SSH terminal for ${host}`}></div>
-  <footer class="terminal-footer">Uses the host's verified SSH identity over the reverse tunnel. Terminal input and output are not recorded.</footer>
+  <footer class="terminal-footer">OpenSSH runs on the Client. The Server can observe terminal input and output while relaying them; payloads are not persisted.</footer>
 </dialog>
