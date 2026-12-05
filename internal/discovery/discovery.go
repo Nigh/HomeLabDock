@@ -82,6 +82,7 @@ func (b ServiceMetricBatch) Validate(now time.Time) error {
 }
 
 var safeIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
+var safeRuntimeName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var allowedStates = map[string]bool{"running": true, "created": true, "restarting": true, "paused": true, "exited": true, "dead": true, "removing": true, "configured": true}
 
 func StableID(identity string) string {
@@ -103,11 +104,11 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.CollectorError) > 256 {
 		return errors.New("discovery collector error is too long")
 	}
-	if len(s.Collectors) > 6 {
+	if len(s.Collectors) > 32 {
 		return errors.New("too many runtime collector statuses")
 	}
 	for runtime, status := range s.Collectors {
-		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process" && runtime != "network") || (status != "ok" && status != "error") {
+		if !safeRuntimeName.MatchString(runtime) || (status != "ok" && status != "error") {
 			return errors.New("invalid runtime collector status")
 		}
 	}
@@ -157,7 +158,7 @@ func (s Snapshot) Validate(now time.Time) error {
 			return fmt.Errorf("invalid or duplicate discovered service id at index %d", i)
 		}
 		seen[service.ID] = true
-		if service.Name == "" || len(service.Name) > 256 || (service.Runtime != "docker" && service.Runtime != "systemd" && service.Runtime != "pm2" && service.Runtime != "frp" && service.Runtime != "process") || len(service.RuntimeID) > 256 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "docker" && service.Runtime != "pm2" && service.Runtime != "systemd" || *service.RestartCount > 1<<63-1) {
+		if service.Name == "" || len(service.Name) > 256 || !safeRuntimeName.MatchString(service.Runtime) || len(service.RuntimeID) > 256 || len(service.Health) > 64 || len(service.Image) > 512 || len(service.ComposeProject) > 256 || len(service.ComposeService) > 256 || len(service.Description) > 512 || len(service.SubState) > 64 || len(service.UnitFileState) > 32 || !allowedStates[service.State] || service.RestartCount != nil && (service.Runtime != "docker" && service.Runtime != "pm2" && service.Runtime != "systemd" || *service.RestartCount > 1<<63-1) {
 			return fmt.Errorf("invalid discovered service at index %d", i)
 		}
 		if service.StartedAt != nil && ((service.Runtime != "docker" && service.Runtime != "pm2" && service.Runtime != "process") || service.Runtime != "docker" && service.State != "running" || service.StartedAt.IsZero() || service.StartedAt.After(s.CollectedAt.Add(time.Minute))) {
@@ -186,8 +187,8 @@ func (s Snapshot) Validate(now time.Time) error {
 			}
 		} else if service.FRP != nil {
 			return fmt.Errorf("non-FRP candidate at index %d contains FRP metadata", i)
-		} else if service.State == "configured" {
-			return fmt.Errorf("non-FRP candidate at index %d has configured state", i)
+		} else if service.State == "configured" && service.Runtime != "caddy" {
+			return fmt.Errorf("non-configuration candidate at index %d has configured state", i)
 		}
 		if !service.ObservedAt.Equal(s.CollectedAt) {
 			return fmt.Errorf("discovered service %q timestamp does not match snapshot", service.ID)

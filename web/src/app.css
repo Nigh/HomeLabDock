@@ -191,6 +191,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .host-metric-summary.metric-stale small { color: var(--color-warning); }
 .host-detail-inline { position: relative; top: auto; right: auto; width: auto; max-height: none; margin-top: 12px; box-shadow: none; }
 .host-detail-inline .close-detail { position: absolute; }
+.host-detail-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; margin: 8px 0 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.status-value { font: 600 9px var(--font-mono); white-space: nowrap; }
+.status-value.tone-success { color: var(--color-success); }
+.status-value.tone-warning { color: var(--color-warning); }
+.status-value.tone-error { color: var(--color-error); }
+.status-value.tone-neutral { color: var(--muted); }
+.observed-services .status-value { font: inherit; font-weight: 600; }
 .service-disclosure { border-bottom: 1px solid var(--line); }
 .service-disclosure summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 42px; cursor: pointer; }
 .service-disclosure summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }

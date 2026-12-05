@@ -79,6 +79,7 @@ func TestNewRegistersOnlyEnabledBuiltInDiscoveryPlugins(t *testing.T) {
 		PM2Homes:         []string{"/tmp/pm2"},
 		ProcessNames:     []string{"worker"},
 		FRPConfigs:       []string{"/tmp/frpc.ini"},
+		Plugins:          []DiscoveryPlugin{testDiscoveryPlugin{name: "caddy", version: PluginAPIVersion}},
 		NetworkDiscovery: true,
 	}, nil)
 	if err != nil {
@@ -88,7 +89,7 @@ func TestNewRegistersOnlyEnabledBuiltInDiscoveryPlugins(t *testing.T) {
 	for _, plugin := range c.plugins.plugins {
 		got = append(got, plugin.Name())
 	}
-	want := []string{"docker", "pm2", "systemd", "process", "frp", "network"}
+	want := []string{"docker", "pm2", "systemd", "process", "frp", "network", "caddy"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("registered plugins = %v, want %v", got, want)
 	}

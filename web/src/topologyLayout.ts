@@ -30,6 +30,13 @@ export function nodeState(node: { connected: boolean; last_seen: string }, now =
   const age = now - Date.parse(node.last_seen);
   return age > staleAfterMs ? 'stale' : 'unknown';
 }
+export function stateTone(value?: string): 'success' | 'warning' | 'error' | 'neutral' {
+  const state = value?.trim().toLowerCase() ?? '';
+  if (/\b(offline|unavailable|error|failed|unhealthy|exited|dead|disconnected|removed|not found|refused)\b/.test(state)) return 'error';
+  if (/\b(stale|unknown|checking|starting|activating|restarting|created|paused|maintenance|partial|not observed|not running|not connected|inactive|stopped|degraded|pending|time wait|close wait|syn sent|fin wait)\b/.test(state)) return 'warning';
+  if (/\b(online|connected|ok|healthy|running|active|listening|enabled|established|passed|fresh|added)\b/.test(state)) return 'success';
+  return 'neutral';
+}
 
 type EndpointService = { id: string; host_id?: string; external?: boolean; endpoints?: string[]; depends_on?: string[] };
 type EndpointHost = { id: string; name: string; hostname?: string; addresses?: string[] };
@@ -154,23 +161,34 @@ export function declaredRelationships(
     .sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target) || a.type.localeCompare(b.type));
 }
 
+export type RuntimeService = {
+  id: string;
+  name: string;
+  runtime?: string;
+  runtime_id?: string;
+  state?: string;
+  health?: string;
+  description?: string;
+  compose_project?: string;
+  compose_service?: string;
+  ports?: number[];
+  observed_at?: string;
+  frp?: {
+    role: string;
+    domains?: string[];
+    server_address?: string;
+    server_port?: number;
+    remote_port?: number;
+    local_address?: string;
+    local_port?: number;
+  };
+};
 export type RuntimeDiscovery = {
   host: string;
   collected_at: string;
   collector_status: string;
   collectors?: Record<string, string>;
-  services: Array<{
-    id: string;
-    frp?: {
-      role: string;
-      domains?: string[];
-      server_address?: string;
-      server_port?: number;
-      remote_port?: number;
-      local_address?: string;
-      local_port?: number;
-    };
-  }>;
+  services: RuntimeService[];
 };
 export type FRPDomainEvidence = { id: string; hostname: string; sourceID: string; serviceID: string; collectedAt: string; stale: boolean };
 export type FRPServerEvidence = {
@@ -192,6 +210,78 @@ export function observationIsStale(value: string, now = Date.now()): boolean {
   return !Number.isFinite(collected) || now - collected > 180_000 || collected - now > 60_000;
 }
 
+export type CaddyRouteEvidence = {
+  id: string;
+  sourceID: string;
+  serviceID: string;
+  domain: string;
+  port?: number;
+  dockerTarget: string;
+  targetID: string;
+  targetService?: RuntimeService;
+  collectedAt: string;
+  stale: boolean;
+};
+
+function caddyRouteDomain(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  const wildcard = trimmed.startsWith('*.');
+  const hostname = normalizeDomainName(wildcard ? trimmed.slice(2) : trimmed);
+  return hostname ? `${wildcard ? '*.' : ''}${hostname}` : '';
+}
+
+export function caddyRouteEvidence(
+  hosts: EndpointHost[],
+  enrolled: Array<{ id: string; name: string }>,
+  discoveries: RuntimeDiscovery[],
+  now = Date.now(),
+): CaddyRouteEvidence[] {
+  const hostByName = new Map(hosts.map((host) => [host.name, host]));
+  const clientByName = new Map(enrolled.map((client) => [client.name, client]));
+  const routes: CaddyRouteEvidence[] = [];
+  for (const discovery of discoveries) {
+    const client = clientByName.get(discovery.host);
+    const collected = Date.parse(discovery.collected_at);
+    if (!client || discovery.collectors?.caddy !== 'ok' || !Number.isFinite(collected) || collected - now > 60_000) continue;
+    const host = hostByName.get(client.name);
+    const sourceID = host ? `host:${host.id}` : `node:${client.id}`;
+    const stale = observationIsStale(discovery.collected_at, now);
+    const dockerServices = discovery.services.filter((service) => service.runtime === 'docker');
+    for (const service of discovery.services) {
+      if (service.runtime !== 'caddy' || service.state !== 'configured') continue;
+      const domain = caddyRouteDomain(service.name);
+      if (!domain) continue;
+      const composeProject = service.compose_project?.trim() ?? '';
+      const composeService = service.compose_service?.trim() ?? '';
+      const candidates = composeService
+        ? dockerServices.filter((candidate) => candidate.compose_service === composeService && (!composeProject || candidate.compose_project === composeProject))
+        : [];
+      const targetService = candidates.length === 1 ? candidates[0] : undefined;
+      const dockerTarget = targetService
+        ? `${targetService.compose_project ? `${targetService.compose_project}/` : ''}${targetService.compose_service || targetService.name}`
+        : composeService
+          ? `${composeProject ? `${composeProject}/` : ''}${composeService}`
+          : service.description?.trim() || 'Docker target not mapped';
+      const ports = [...new Set(service.ports ?? [])].filter((port) => Number.isInteger(port) && port > 0 && port <= 65535).sort((a, b) => a - b);
+      for (const port of ports.length ? ports : [undefined]) {
+        routes.push({
+          id: `caddy:${client.id}:${service.id}:${port ?? 'unknown'}`,
+          sourceID,
+          serviceID: service.id,
+          domain,
+          port,
+          dockerTarget,
+          targetID: targetService ? `docker:${client.id}:${targetService.id}` : '',
+          targetService,
+          collectedAt: discovery.collected_at,
+          stale,
+        });
+      }
+    }
+  }
+  return routes;
+}
+
 export function frpConfigurationEvidence(
   hosts: EndpointHost[],
   enrolled: Array<{ id: string; name: string }>,
@@ -205,10 +295,10 @@ export function frpConfigurationEvidence(
   for (const discovery of discoveries) {
     const collected = Date.parse(discovery.collected_at);
     if (discovery.collectors?.frp !== 'ok' || !Number.isFinite(collected) || collected - now > 60_000) continue;
-    const host = hostByName.get(discovery.host);
     const client = clientByName.get(discovery.host);
-    const sourceID = host ? `host:${host.id}` : client ? `node:${client.id}` : '';
-    if (!sourceID) continue;
+    if (!client) continue;
+    const host = hostByName.get(client.name);
+    const sourceID = host ? `host:${host.id}` : `node:${client.id}`;
     const stale = observationIsStale(discovery.collected_at, now);
     for (const service of discovery.services) {
       const frp = service.frp;
@@ -220,13 +310,18 @@ export function frpConfigurationEvidence(
       const address = frp.server_address?.trim() ?? '';
       const normalizedAddress = canonicalAddress(address);
       if (!normalizedAddress) continue;
-      const matchingHosts = hosts.filter((candidate) => [candidate.name, candidate.hostname, ...(candidate.addresses ?? [])]
-        .some((alias) => alias && canonicalAddress(alias) === normalizedAddress));
-      if (matchingHosts.length === 1 && matchingHosts[0].id === host?.id) continue;
-      const resolution = matchingHosts.length === 1 ? 'host' : matchingHosts.length > 1 ? 'ambiguous' : 'external';
+      const matchingClients = enrolled.filter((candidate) => {
+        const declaredHost = hostByName.get(candidate.name);
+        return [candidate.name, declaredHost?.hostname, ...(declaredHost?.addresses ?? [])]
+          .some((alias) => alias && canonicalAddress(alias) === normalizedAddress);
+      });
+      const resolution = matchingClients.length === 1 ? 'host' : matchingClients.length > 1 ? 'ambiguous' : 'external';
+      const matchingClient = resolution === 'host' ? matchingClients[0] : undefined;
+      if (matchingClient?.id === client.id) continue;
+      const targetHost = matchingClient ? hostByName.get(matchingClient.name) : undefined;
       servers.push({
         sourceID,
-        targetID: resolution === 'host' ? `host:${matchingHosts[0].id}` : `endpoint:frp:${normalizedAddress}`,
+        targetID: matchingClient ? targetHost ? `host:${targetHost.id}` : `node:${matchingClient.id}` : `endpoint:frp:${normalizedAddress}`,
         targetAddress: address,
         serviceID: service.id,
         serverPort: frp.server_port,

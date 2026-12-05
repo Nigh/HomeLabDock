@@ -51,6 +51,7 @@ type Config struct {
 	PM2Snapshot                                                                                              string
 	ProcessNames                                                                                             []string
 	FRPConfigs                                                                                               []string
+	Plugins                                                                                                  []DiscoveryPlugin
 	LogFiles                                                                                                 []string
 	MetricsInterval                                                                                          time.Duration
 	MaxStreams                                                                                               int
@@ -217,6 +218,11 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 		}
 		if err = plugins.register(plugin); err != nil {
 			return nil, fmt.Errorf("register built-in discovery plugin: %w", err)
+		}
+	}
+	for _, plugin := range cfg.Plugins {
+		if err := plugins.register(plugin); err != nil {
+			return nil, fmt.Errorf("register custom discovery plugin: %w", err)
 		}
 	}
 	return &Client{

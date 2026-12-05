@@ -53,6 +53,23 @@ func TestSnapshotRejectsDuplicateAndOutOfRangeObservations(t *testing.T) {
 		t.Fatal("invalid container port accepted")
 	}
 }
+func TestSnapshotAcceptsCaddyPluginRouteEvidence(t *testing.T) {
+	at := time.Now().UTC()
+	route := Service{
+		ID: "caddy-route", Name: "app.example.net", Runtime: "caddy", RuntimeID: "apps/frontend",
+		State: "configured", ComposeProject: "apps", ComposeService: "frontend", Ports: []int{443}, ObservedAt: at,
+	}
+	snapshot := Snapshot{CollectedAt: at, Collectors: map[string]string{"caddy": "ok"}, Services: []Service{route}}
+	if err := snapshot.Validate(at); err != nil {
+		t.Fatalf("valid Caddy route evidence rejected: %v", err)
+	}
+
+	snapshot.Collectors = map[string]string{"Caddy": "ok"}
+	if err := snapshot.Validate(at); err == nil {
+		t.Fatal("invalid plugin collector name accepted")
+	}
+}
+
 
 func TestProcessDiscoveryAggregatesRSSAndKeepsAbsentSelectors(t *testing.T) {
 	root := t.TempDir()

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  caddyRouteEvidence,
   declaredEndpointDomains,
   declaredRelationships,
   dependencyLayers,
@@ -8,8 +9,9 @@ import {
   nodeState,
   observationIsStale,
   observedHostLinks,
-  topologyLayoutPositions,
   restoreLayoutPositions,
+  stateTone,
+  topologyLayoutPositions,
 } from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
@@ -18,6 +20,19 @@ test('node connectivity separates online, stale, and unknown observations', () =
   assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:57:59Z' }, now), 'stale');
   assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:58:30Z' }, now), 'unknown');
   assert.equal(nodeState({ connected: false, last_seen: 'invalid' }, now), 'unknown');
+});
+test('status tones classify healthy, degraded, failed, and configuration states', () => {
+  assert.equal(stateTone('online'), 'success');
+  assert.equal(stateTone('running'), 'success');
+  assert.equal(stateTone('stale'), 'warning');
+  assert.equal(stateTone('unknown'), 'warning');
+  assert.equal(stateTone('unhealthy'), 'error');
+  assert.equal(stateTone('Update failed · last good'), 'error');
+  assert.equal(stateTone('configured'), 'neutral');
+  assert.equal(stateTone('active'), 'success');
+  assert.equal(stateTone('inactive'), 'warning');
+  assert.equal(stateTone('not running'), 'warning');
+  assert.equal(stateTone('not connected'), 'warning');
 });
 
 test('dependency layers order upstream nodes before dependants and keep cycles stable', () => {
@@ -75,7 +90,7 @@ test('FRP configuration uses successful snapshots, stable domains, unique aliase
     { id: 'frps', name: 'frps', hostname: 'FRPS.EXAMPLE.NET.', addresses: ['192.0.2.20'] },
     { id: 'alias', name: 'backup', addresses: ['192.0.2.20'] },
   ];
-  const enrolled = [{ id: 'client-node', name: 'client' }];
+  const enrolled = [{ id: 'client-node', name: 'client' }, { id: 'frps-node', name: 'frps' }, { id: 'backup-node', name: 'backup' }];
   const proxy = (id, server_address, domains = [], extra = {}) => ({
     id,
     frp: { role: 'client', server_address, server_port: 7000, remote_port: 443, local_address: '127.0.0.1', local_port: 8443, domains, ...extra },
@@ -122,6 +137,43 @@ test('FRP configuration uses successful snapshots, stable domains, unique aliase
   assert.equal(observationIsStale('2026-11-30T23:57:00Z', now), false);
   assert.equal(observationIsStale('2026-11-30T23:56:59Z', now), true);
 });
+test('Caddy plugin routes expose domains and ports and link only to unique Docker Compose targets', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const hosts = [{ id: 'edge', name: 'edge' }];
+  const enrolled = [{ id: 'edge-client', name: 'edge' }];
+  const route = (id, name, compose_service, ports) => ({
+    id, name, runtime: 'caddy', runtime_id: id, state: 'configured',
+    compose_project: compose_service === 'frontend' ? 'apps' : '',
+    compose_service, ports,
+  });
+  const docker = (id, name, compose_project, compose_service) => ({
+    id, name, runtime: 'docker', runtime_id: id, state: 'running', compose_project, compose_service,
+  });
+  const discovery = {
+    host: 'edge',
+    collected_at: '2026-12-01T00:00:00Z',
+    collector_status: 'error',
+    collectors: { caddy: 'ok' },
+    services: [
+      route('web-route', 'App.Example.NET.', 'frontend', [443, 80]),
+      docker('frontend-1', 'frontend-1', 'apps', 'frontend'),
+      route('shared-route', 'shared.example.net', 'shared', [8443]),
+      docker('shared-a', 'shared-a', 'one', 'shared'),
+      docker('shared-b', 'shared-b', 'two', 'shared'),
+    ],
+  };
+  const evidence = caddyRouteEvidence(hosts, enrolled, [discovery], now);
+  assert.deepEqual(evidence.map(({ domain, port, targetID, dockerTarget, stale }) => [domain, port, targetID, dockerTarget, stale]), [
+    ['app.example.net', 80, 'docker:edge-client:frontend-1', 'apps/frontend', false],
+    ['app.example.net', 443, 'docker:edge-client:frontend-1', 'apps/frontend', false],
+    ['shared.example.net', 8443, '', 'shared', false],
+  ]);
+  assert.deepEqual(caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collectors: { caddy: 'error' } }], now), []);
+
+  const stale = caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collected_at: '2026-11-30T23:56:59Z' }], now);
+  assert.equal(stale.every((item) => item.stale), true);
+});
+
 
 test('observed TCP links require fresh unique IP and port matches and project to hosts', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');

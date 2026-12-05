@@ -4,7 +4,7 @@
   import TerminalDialog from './TerminalDialog.svelte';
   import { counterRate, counterRatePath, hostMetricFreshness } from './metricRate';
   import { relatedActiveIssues, type OperationFile } from './operationLinks';
-  import { nodeState } from './topologyLayout';
+  import { nodeState, stateTone } from './topologyLayout';
   import { availableServiceActions, type ServiceAction } from './serviceActions';
 
   type Node = { id: string; name: string; connected: boolean; last_seen: string; rotation_requested?: boolean; latest_metric?: HostMetric | null; features?: string[] };
@@ -1429,8 +1429,14 @@
 
         {#if selectedNode && view === 'hosts'}
           {@const selectedNodeStatus = statusOf(selectedNode)}
+          {@const metricFreshness = metricLoading ? 'Updating…' : metricFailed ? 'Update failed · last good' : latestMetric && (!selectedNode.connected || !Number.isFinite(Date.parse(latestMetric.collected_at)) || Date.now() - Date.parse(latestMetric.collected_at) > 180_000) ? 'Stale · last good' : ''}
+          {@const discoveryAge = discoveryAt ? Date.now() - (validDate(discoveryAt)?.getTime() ?? 0) : 0}
+          {@const discoveryFreshness = discoveryLoading ? 'Updating…' : discoveryFailed ? 'Update failed · last good' : discoveryStatus === 'disabled' ? 'Disabled' : discoveryAt ? `${timeAgo(discoveryAt)}${discoveryAge > 180_000 ? ' · stale' : ''}` : discoveryStatus === 'error' ? 'Unavailable' : 'Not observed'}
+          {@const serviceMetricFreshness = serviceMetricLoading ? 'Updating…' : serviceMetricFailed ? 'Update failed · last good' : ''}
+          {@const socketFreshness = discoveryStatus === 'disabled' ? 'Disabled' : `${observedConnections.length} groups${discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}`}
           <aside id="selected-host-details" class="detail-panel host-detail-inline" aria-label="Selected host details">
             <div><span class="detail-kicker">HOST DETAILS</span><h2>{selectedNode.name}</h2></div>
+            <p class="host-detail-status"><span>Client state</span><strong class={`status-value tone-${stateTone(selectedNodeStatus)}`}>{selectedNodeStatus}</strong></p>
             <button class="icon-button close-detail" aria-label="Close host details" onclick={() => chooseHost(selectedNode.id)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
 
             {#if selectedHost}<section class="declared-host-details" aria-label="Declared host metadata"><h3>Declared metadata</h3><dl>
@@ -1449,7 +1455,7 @@
               {#if hostIssues.length}<section class="related-issues host-related-issues" aria-label="Related active issues"><h3>Active issues</h3><ul>{#each hostIssues as issue (issue.path)}<li><button type="button" onclick={() => void openActiveIssue(issue.path)}>{issue.path.split('/').at(-1)?.replace(/\.md$/, '')}<time datetime={issue.updated_at}>Updated {formatDate(issue.updated_at, true)}</time></button></li>{/each}</ul></section>{/if}
             {/if}
             <section class="metric-section" aria-label="Host metric history">
-              <div class="metric-heading"><h3>Host metric history</h3><span>{metricLoading ? 'Updating…' : metricFailed ? 'Update failed · last good' : latestMetric && (!selectedNode.connected || !Number.isFinite(Date.parse(latestMetric.collected_at)) || Date.now() - Date.parse(latestMetric.collected_at) > 180_000) ? 'Stale · last good' : ''}</span><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last day</option><option value="7d">Last week</option><option value="30d">Last month</option><option value="365d">Last year</option></select></label></div>
+              <div class="metric-heading"><h3>Host metric history</h3><span class={`status-value tone-${stateTone(metricFreshness)}`}>{metricFreshness}</span><label class="filter-select"><span class="sr-only">Metric history range</span><select bind:value={metricRange} onchange={refreshMetricHistories}><option value="1h">Last hour</option><option value="24h">Last day</option><option value="7d">Last week</option><option value="30d">Last month</option><option value="365d">Last year</option></select></label></div>
 
               {#if metricLoading && !latestMetric && metricHistory.length === 0}<p class="metric-empty" role="status">Loading metrics…</p>
 
@@ -1461,11 +1467,11 @@
               {:else}<p class="metric-empty">No host metric sample received yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed runtime services">
-              <div class="metric-heading"><h3>Discovered runtime services</h3><span>{discoveryLoading ? 'Updating…' : discoveryFailed ? 'Update failed · last good' : discoveryStatus === 'disabled' ? 'Disabled' : discoveryAt ? `${timeAgo(discoveryAt)}${Date.now() - (validDate(discoveryAt)?.getTime() ?? 0) > 180_000 ? ' · stale' : ''}` : discoveryStatus === 'error' ? 'Unavailable' : 'Not observed'}</span></div>
+              <div class="metric-heading"><h3>Discovered runtime services</h3><span class={`status-value tone-${stateTone(discoveryFreshness)}`}>{discoveryFreshness}</span></div>
               {#if serviceDetailsTruncated}<p class="detail-note">Docker lifecycle metadata is sampled across containers in rotating batches; missing fields may be collected on a later cycle.</p>{/if}
               {#if discoveryLoading && !discoveryAt}<p class="metric-empty" role="status">Loading runtime observations…</p>{/if}
               {#if discoveryFailed}<p class="metric-empty" role="status">{discoveryError}</p>{/if}
-              {#if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, or FRP discovery on this Client.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}
+              {#if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, FRP, or an optional Client plugin such as Caddy.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}
               {#if observedServices.length}
                 <div class="observed-services">
                   {#each observedServices as service (service.id)}
@@ -1474,13 +1480,13 @@
                     {@const actionState = serviceActionStates[actionKey]}
                     {@const actionWaitingForObservation = Boolean(actionState?.message && actionState.observationAt === discoveryAt)}
                     <details class="service-disclosure">
-                      <summary><strong>{service.name}</strong><span>{service.runtime} · {service.state}{service.health ? ` · ${service.health}` : ''}</span></summary>
+                      <summary><strong>{service.name}</strong><span>{service.runtime} · <span class={`status-value tone-${stateTone(service.state)}`}>{service.state}</span>{#if service.health} · <span class={`status-value tone-${stateTone(service.health)}`}>{service.health}</span>{/if}</span></summary>
                       <div class="service-disclosure-body">
                         <small>Runtime ID · {service.runtime_id}</small>
                         {#if service.description}<small>{service.description}</small>{/if}
                         {#if service.image}<small>Image · {service.image}</small>{/if}
                         {#if service.compose_project}<small>Compose · {service.compose_project}{service.compose_service ? `/${service.compose_service}` : ''}</small>{/if}
-                        {#if service.sub_state || service.unit_file_state || service.restart_count != null}<small>{service.sub_state || service.state}{service.unit_file_state ? ` · ${service.unit_file_state}` : ''}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{/if}
+                        {#if service.sub_state || service.unit_file_state || service.restart_count != null}<small>{#if service.sub_state}<span class={`status-value tone-${stateTone(service.sub_state)}`}>{service.sub_state}</span>{:else}<span class={`status-value tone-${stateTone(service.state)}`}>{service.state}</span>{/if}{#if service.unit_file_state} · <span class={`status-value tone-${stateTone(service.unit_file_state)}`}>{service.unit_file_state}</span>{/if}{service.restart_count != null ? ` · ${service.restart_count} restarts` : ''}</small>{/if}
                         {#if service.started_at}<small>Started {formatDate(service.started_at)}</small>{/if}
                         {#if service.exit_code != null}<small>Exit code {service.exit_code}</small>{/if}
                         {#if service.ports?.length}<small>TCP ports {service.ports.join(', ')}</small>{/if}
@@ -1511,7 +1517,7 @@
               {:else if discoveryStatus === 'unknown' && !discoveryLoading}<p class="metric-empty">No runtime collector status has been reported yet.</p>{/if}
 
               {#if observedServices.some((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime))}
-                <div class="metric-heading service-history-heading"><h3>Service resource history</h3><span>{serviceMetricLoading ? 'Updating…' : serviceMetricFailed ? 'Update failed · last good' : ''}</span><label class="filter-select"><span class="sr-only">Service for resource history</span><select bind:value={serviceMetricService} onchange={selectServiceMetric}>{#each observedServices.filter((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime)) as service (service.id)}<option value={service.id}>{service.name} · {service.runtime}</option>{/each}</select></label></div>
+                <div class="metric-heading service-history-heading"><h3>Service resource history</h3><span class={`status-value tone-${stateTone(serviceMetricFreshness)}`}>{serviceMetricFreshness}</span><label class="filter-select"><span class="sr-only">Service for resource history</span><select bind:value={serviceMetricService} onchange={selectServiceMetric}>{#each observedServices.filter((service) => ['docker', 'pm2', 'systemd', 'process'].includes(service.runtime)) as service (service.id)}<option value={service.id}>{service.name} · {service.runtime}</option>{/each}</select></label></div>
 
                 {#if serviceMetricsTruncated}<p class="detail-note">The Client samples a bounded batch and rotates through additional eligible services between cycles.</p>{/if}
                 {#if serviceMetricLoading && serviceMetricHistory.length === 0}<p class="metric-empty" role="status">Loading service history…</p>
@@ -1523,16 +1529,16 @@
               <div class="metric-heading service-history-heading"><h3>Service state history</h3><span>recent changes · up to 100</span></div>
               {#if discoveryLoading && observedServiceHistory.length === 0}<p class="metric-empty" role="status">Loading service history…</p>
 
-              {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span>{event.event_type === 'removed' ? 'Removed' : event.event_type === 'added' ? 'Added' : 'Changed'} · {event.service.runtime}{event.event_type === 'removed' ? '' : ` · ${event.service.state}`}{event.event_type !== 'removed' && event.service.health ? ` · ${event.service.health}` : ''}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{formatDate(event.observed_at)}</small></article>{/each}</div><p class="detail-note">Records first sightings, state changes, and removals only after the matching runtime collector reports a complete successful scan. Disabled, failed, legacy, or truncated scans never imply removal.</p>
+              {:else if observedServiceHistory.length}<div class="observed-services">{#each observedServiceHistory as event (`${event.service.id}-${event.observed_at}`)}<article><strong>{event.service.name}</strong><span><span class={`status-value tone-${stateTone(event.event_type)}`}>{event.event_type === 'removed' ? 'Removed' : event.event_type === 'added' ? 'Added' : 'Changed'}</span> · {event.service.runtime}{#if event.event_type !== 'removed'} · <span class={`status-value tone-${stateTone(event.service.state)}`}>{event.service.state}</span>{/if}{#if event.event_type !== 'removed' && event.service.health} · <span class={`status-value tone-${stateTone(event.service.health)}`}>{event.service.health}</span>{/if}</span>{#if event.service.image}<small>{event.service.image}</small>{/if}<small>{formatDate(event.observed_at)}</small></article>{/each}</div><p class="detail-note">Records first sightings, state changes, and removals only after the matching runtime collector reports a complete successful scan. Disabled, failed, legacy, or truncated scans never imply removal.</p>
               {:else}<p class="metric-empty">No service state changes have been recorded yet.</p>{/if}
             </section>
             <section class="metric-section" aria-label="Observed network sockets">
-              <div class="metric-heading"><h3>Network sockets</h3><span>{discoveryStatus === 'disabled' ? 'Disabled' : `${observedConnections.length} groups${discoveryAt ? ` · ${timeAgo(discoveryAt)}` : ''}`}</span></div>
+              <div class="metric-heading"><h3>Network sockets</h3><span class={`status-value tone-${stateTone(socketFreshness)}`}>{socketFreshness}</span></div>
               {#if discoveryLoading && observedConnections.length === 0}<p class="metric-empty" role="status">Loading network observations…</p>
 
               {:else if discoveryStatus === 'disabled'}<p class="metric-empty">Network discovery is disabled. Set HOMELABDOCK_NETWORK_DISCOVERY=true on this Client.</p>
               {:else if observedConnections.length}
-                <div class="observed-services">{#each observedConnections.slice(0, 100) as connection (connection.id)}<article><strong>{connection.protocol.toUpperCase()} · {connection.state.replaceAll('_', ' ')}</strong><span>{socketAddress(connection.local_address, connection.local_port)}{connection.remote_address ? ` → ${socketAddress(connection.remote_address, connection.remote_port ?? 0)}` : ''}</span><small>{connection.count} matching socket{connection.count === 1 ? '' : 's'}{connection.processes?.length ? ` · process${connection.processes.length === 1 ? '' : 'es'}: ${connection.processes.join(', ')}` : ''}</small></article>{/each}</div>
+                <div class="observed-services">{#each observedConnections.slice(0, 100) as connection (connection.id)}<article><strong>{connection.protocol.toUpperCase()} · <span class={`status-value tone-${stateTone(connection.state.replaceAll('_', ' '))}`}>{connection.state.replaceAll('_', ' ')}</span></strong><span>{socketAddress(connection.local_address, connection.local_port)}{connection.remote_address ? ` → ${socketAddress(connection.remote_address, connection.remote_port ?? 0)}` : ''}</span><small>{connection.count} matching socket{connection.count === 1 ? '' : 's'}{connection.processes?.length ? ` · process${connection.processes.length === 1 ? '' : 'es'}: ${connection.processes.join(', ')}` : ''}</small></article>{/each}</div>
                 {#if networkTruncated || observedConnections.length > 100}<p class="metric-timestamp" role="status">Showing 100 of at most 512 aggregated groups{networkTruncated ? ' · collector cap reached' : ''}.</p>{/if}
                 <p class="detail-note">Procfs observations include destination IPs. Short-lived sockets are aggregated; these records do not imply a service dependency or create topology edges.</p>
               {:else if discoveryStatus === 'error'}<p class="metric-empty">Network collector error: {discoveryError || 'Previous observations may be retained.'}</p>
