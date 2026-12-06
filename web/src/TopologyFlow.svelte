@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Background, BackgroundVariant, Controls, MarkerType, MiniMap, SvelteFlow, type Edge, type Node } from '@xyflow/svelte';
   import '@xyflow/svelte/dist/style.css';
   import InfraNode from './InfraNode.svelte';
@@ -16,6 +16,7 @@
     observedHostLinks,
     restoreLayoutPositions,
     topologyLayoutPositions,
+    stepForceLayout,
     type FRPDomainEvidence,
     type CaddyRouteEvidence,
     type RuntimeService,
@@ -49,6 +50,7 @@
     caddyRoute?: CaddyRouteEvidence;
     runtimeService?: RuntimeService;
     mobileLayout?: boolean;
+    pinned?: boolean;
   };
   type GraphEdgeData = { kinds: string[]; relationshipTypes: string[]; labels: string[]; evidenceIDs: string[]; evidence: string[]; states: string[]; observedAt: string[] };
   type GraphNode = Node<GraphData>;
@@ -130,9 +132,20 @@
   let relationshipFilter = $state('all');
   let selectedNodeID = $state('');
   let selectedEdgeID = $state('');
-  let resetRevision = $state(0);
+  let hoveredNodeID = $state('');
+  let fitRevision = $state(0);
+  let layoutSaveRevision = $state(0);
   let layoutStorageAvailable = $state(true);
-  let skipNextSave = false;
+  let pinnedNodeIDs = $state.raw<Set<string>>(new Set());
+  let simulationFrame = 0;
+  let simulationAlpha = 0;
+  let simulationCenter = { x: 0, y: 0 };
+  let simulationLinks: Array<readonly [string, string]> = [];
+  let forceVelocities = new Map<string, { x: number; y: number }>();
+  let simulationRunning = false;
+  let reducedMotion = false;
+  let draggedNodeID = '';
+  let fitOnSettle = false;
   const relationshipTypes = $derived([...new Set([...connections.map((connection) => connection.type), 'declared_endpoint', 'service_dependency', 'management', 'observed_network', 'frp_config', 'caddy_config'])].sort());
   const selectedNode = $derived(nodes.find((node) => node.id === selectedNodeID));
   const selectedEdge = $derived(edges.find((edge) => edge.id === selectedEdgeID));
@@ -148,10 +161,18 @@
       layoutStorageAvailable = false;
     }
     const media = window.matchMedia('(max-width: 720px)');
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const update = () => mobileLayout = media.matches;
+    const updateMotion = () => reducedMotion = motion.matches;
     update();
+    updateMotion();
     media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
+    motion.addEventListener('change', updateMotion);
+    return () => {
+      if (simulationFrame) cancelAnimationFrame(simulationFrame);
+      media.removeEventListener('change', update);
+      motion.removeEventListener('change', updateMotion);
+    };
   });
 
   $effect(() => {
@@ -160,14 +181,24 @@
   });
 
   $effect(() => {
-    const currentNodes = nodes;
-    if (mobileLayout) return;
-    if (skipNextSave) {
-      skipNextSave = false;
-      return;
-    }
+    const isVisible = visible;
+    untrack(() => {
+      if (!isVisible) {
+        if (simulationFrame) {
+          cancelAnimationFrame(simulationFrame);
+          simulationFrame = 0;
+        }
+        simulationRunning = false;
+      } else if (simulationAlpha > 0 && nodes.length > 1) {
+        scheduleSimulation();
+      }
+    });
+  });
+  $effect(() => {
+    if (layoutSaveRevision === 0) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(topologyLayoutPositions(currentNodes)));
+      const positions = topologyLayoutPositions(untrack(() => nodes));
+      localStorage.setItem(storageKey, JSON.stringify({ positions, pinned: [...untrack(() => pinnedNodeIDs)] }));
       layoutStorageAvailable = true;
     } catch {
       layoutStorageAvailable = false;
@@ -176,6 +207,7 @@
 
   function applyGraph(built: { nodes: GraphNode[]; edges: GraphEdge[] }, restore: boolean) {
     if (restore) {
+      pinnedNodeIDs = new Set<string>();
       let raw = '';
       try {
         raw = localStorage.getItem(storageKey) ?? '';
@@ -184,16 +216,35 @@
       }
       if (raw) {
         try {
-          built.nodes = restoreLayoutPositions(built.nodes, JSON.parse(raw) as Record<string, { x: number; y: number }>);
+          const saved = JSON.parse(raw) as unknown;
+          if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+            const record = saved as Record<string, unknown>;
+            const positions = 'positions' in record ? record.positions : record;
+            if (Array.isArray(record.pinned)) {
+              pinnedNodeIDs = new Set(record.pinned.filter((id): id is string => typeof id === 'string'));
+            }
+            if (positions && typeof positions === 'object' && !Array.isArray(positions)) {
+              built.nodes = restoreLayoutPositions(built.nodes, positions as Record<string, { x: number; y: number }>);
+            }
+          }
         } catch {
-          // Invalid saved positions leave the generated layout intact.
+          // Invalid saved layout leaves the generated layout intact.
         }
       }
+    } else if (!mobileLayout) {
+      pinnedNodeIDs = new Set<string>();
     }
-    nodes = built.nodes;
-    edges = built.edges;
+    nodes = built.nodes.map((node) => ({
+      ...node,
+      zIndex: 1,
+      data: { ...node.data, pinned: pinnedNodeIDs.has(node.id) },
+    }));
+    edges = built.edges.map((edge) => ({ ...edge, zIndex: 0 }));
     if (selectedNodeID && !nodes.some((node) => node.id === selectedNodeID)) selectedNodeID = '';
     if (selectedEdgeID && !edges.some((edge) => edge.id === selectedEdgeID)) selectedEdgeID = '';
+    if (hoveredNodeID && !nodes.some((node) => node.id === hoveredNodeID)) hoveredNodeID = '';
+    updateHighlights();
+    startForceSimulation(true);
   }
 
   function buildGraph(input: GraphInput): { nodes: GraphNode[]; edges: GraphEdge[] } {
@@ -408,7 +459,6 @@
           observedAt: mergeUnique(prior.observedAt, data.observedAt),
         };
         previous.data = combined;
-        previous.label = combined.labels.join(' · ');
         const control = combined.kinds.includes('management');
         const observed = combined.kinds.some((kind) => kind === 'observed_network' || kind === 'frp_config' || kind === 'caddy_config');
         const color = control ? (combined.states.includes('connected') ? '--color-success' : '--color-warning') : observed ? '--color-warning' : '--color-secondary';
@@ -426,7 +476,7 @@
         source,
         target,
         type: 'default',
-        label: details.label,
+        zIndex: 0,
         markerEnd: { type: MarkerType.ArrowClosed, color: `var(${color})` },
         style: `stroke: var(${color}); stroke-width: ${details.kind === 'management' ? 2 : 1.6}${dashed ? '; stroke-dasharray: 5 4' : ''}`,
         data,
@@ -531,7 +581,6 @@
         }
       }
     }
-
     const layoutNodeIDs = graphNodes.filter((node) => node.id !== 'server:homelabdock').map((node) => node.id);
     const layoutLinks = graphEdges
       .filter((edge) => edge.source !== 'server:homelabdock' && edge.target !== 'server:homelabdock')
@@ -543,17 +592,8 @@
       const rank = ranks.get(node.id) ?? 0;
       byLayer.set(rank, [...(byLayer.get(rank) ?? []), node]);
     }
-    if (mobileLayout) {
-      let y = 128;
-      for (const [rank, layer] of byLayer) {
-        for (const node of layer) {
-          node.position = { x: 24 + rank * 12, y };
-          y += (node.height ?? 116) + 28;
-        }
-      }
-      const serverNode = graphNodes.find((node) => node.id === 'server:homelabdock');
-      if (serverNode) serverNode.position = { x: 24, y: y + 28 };
-    } else if (layoutLinks.length) {
+
+    if (layoutLinks.length) {
       for (const [rank, layer] of byLayer) {
         let y = 28 + rank * 36;
         for (const node of layer) {
@@ -563,35 +603,176 @@
       }
     } else {
       for (const [index, node] of [...byLayer.values()].flat().entries()) {
-        node.position = { x: 280 + (index % 3) * 250, y: 28 + Math.floor(index / 3) * 150 };
+        const angle = index * 2.399963229728653;
+        const radius = 180 + Math.sqrt(index + 1) * 150;
+        node.position = { x: 280 + Math.cos(angle) * radius, y: 180 + Math.sin(angle) * radius };
       }
     }
     for (const node of graphNodes) node.data.mobileLayout = mobileLayout;
     return { nodes: graphNodes, edges: graphEdges };
   }
 
+  function updateHighlights() {
+    const focusNodeID = hoveredNodeID || selectedNodeID;
+    const focusEdge = focusNodeID ? undefined : edges.find((edge) => edge.id === selectedEdgeID);
+    const relatedNodeIDs = new Set<string>();
+    const relatedEdgeIDs = new Set<string>();
+    if (focusNodeID) {
+      relatedNodeIDs.add(focusNodeID);
+      for (const edge of edges) {
+        if (edge.source !== focusNodeID && edge.target !== focusNodeID) continue;
+        relatedEdgeIDs.add(edge.id);
+        relatedNodeIDs.add(edge.source === focusNodeID ? edge.target : edge.source);
+      }
+    } else if (focusEdge) {
+      relatedEdgeIDs.add(focusEdge.id);
+      relatedNodeIDs.add(focusEdge.source);
+      relatedNodeIDs.add(focusEdge.target);
+    }
+    const hasFocus = relatedNodeIDs.size > 0;
+    nodes = nodes.map((node) => ({
+      ...node,
+      class: hasFocus ? relatedNodeIDs.has(node.id) ? 'topology-highlight' : 'topology-dimmed' : undefined,
+    }));
+    edges = edges.map((edge) => ({
+      ...edge,
+      class: hasFocus ? relatedEdgeIDs.has(edge.id) ? 'topology-highlight' : 'topology-dimmed' : undefined,
+    }));
+  }
+
   function selectNode(event: { node: GraphNode }) {
     selectedNodeID = event.node.id;
     selectedEdgeID = '';
+    updateHighlights();
   }
 
   function selectEdge(event: { edge: GraphEdge }) {
     selectedEdgeID = event.edge.id;
     selectedNodeID = '';
+    updateHighlights();
   }
 
-  async function resetLayout() {
-    skipNextSave = true;
+  function hoverNode(event: { node: GraphNode }) {
+    hoveredNodeID = event.node.id;
+    updateHighlights();
+  }
+
+  function leaveNode(event: { node: GraphNode }) {
+    if (hoveredNodeID !== event.node.id) return;
+    hoveredNodeID = '';
+    updateHighlights();
+  }
+
+  function clearSelection() {
+    selectedNodeID = '';
+    selectedEdgeID = '';
+    updateHighlights();
+  }
+
+  function toggleSelectedPin() {
+    if (!selectedNodeID) return;
+    const next = new Set(pinnedNodeIDs);
+    if (next.has(selectedNodeID)) next.delete(selectedNodeID);
+    else next.add(selectedNodeID);
+    pinnedNodeIDs = next;
+    nodes = nodes.map((node) => node.id === selectedNodeID
+      ? { ...node, data: { ...node.data, pinned: next.has(node.id) } }
+      : node);
+    layoutSaveRevision++;
+    forceVelocities.set(selectedNodeID, { x: 0, y: 0 });
+    reheatSimulation();
+  }
+
+  function scheduleSimulation() {
+    if (!visible || simulationFrame) return;
+    simulationRunning = true;
+    simulationFrame = requestAnimationFrame(tickSimulation);
+  }
+
+  function startForceSimulation(fitWhenDone: boolean) {
+    if (simulationFrame) cancelAnimationFrame(simulationFrame);
+    simulationFrame = 0;
+    simulationRunning = false;
+    simulationLinks = edges.map((edge) => [edge.source, edge.target] as const);
+    forceVelocities = new Map();
+    simulationCenter = nodes.length
+      ? nodes.reduce((center, node) => ({ x: center.x + node.position.x / nodes.length, y: center.y + node.position.y / nodes.length }), { x: 0, y: 0 })
+      : { x: 0, y: 0 };
+    simulationAlpha = nodes.length > 1 ? 1 : 0;
+    fitOnSettle = fitWhenDone;
+    if (simulationAlpha > 0) scheduleSimulation();
+    else finishSimulation();
+  }
+
+  function tickSimulation() {
+    simulationFrame = 0;
+    if (!simulationRunning || !visible) return;
+    const forceNodes = nodes.map((node) => ({
+      id: node.id,
+      position: node.position,
+      width: node.width ?? 196,
+      height: node.height ?? 116,
+      fixed: node.id === draggedNodeID || !!node.data.pinned,
+    }));
+    const maxSpeed = stepForceLayout(forceNodes, simulationLinks, forceVelocities, simulationCenter, simulationAlpha);
+    nodes = nodes.map((node, index) => ({ ...node, position: { ...forceNodes[index].position } }));
+    simulationAlpha *= reducedMotion ? 0.9 : 0.975;
+    if (simulationAlpha <= 0.025 && maxSpeed <= 0.14) {
+      finishSimulation();
+      return;
+    }
+    scheduleSimulation();
+  }
+
+  function finishSimulation() {
+    simulationFrame = 0;
+    simulationRunning = false;
+    simulationAlpha = 0;
+    if (fitOnSettle && visible) fitRevision++;
+    fitOnSettle = false;
+    layoutSaveRevision++;
+  }
+
+  function reheatSimulation() {
+    simulationAlpha = Math.max(simulationAlpha, reducedMotion ? 0.4 : 0.6);
+    fitOnSettle = false;
+    scheduleSimulation();
+  }
+
+  function nodeDragStart(event: { targetNode: GraphNode | null }) {
+    if (!event.targetNode) return;
+    draggedNodeID = event.targetNode.id;
+    forceVelocities.set(draggedNodeID, { x: 0, y: 0 });
+    simulationAlpha = Math.max(simulationAlpha, 0.7);
+    fitOnSettle = false;
+    scheduleSimulation();
+  }
+
+  function nodeDrag(event: { targetNode: GraphNode | null }) {
+    if (!event.targetNode) return;
+    draggedNodeID = event.targetNode.id;
+    simulationAlpha = Math.max(simulationAlpha, 0.22);
+    fitOnSettle = false;
+    scheduleSimulation();
+  }
+
+  function nodeDragStop(event: { targetNode: GraphNode | null }) {
+    const nodeID = event.targetNode?.id ?? draggedNodeID;
+    if (!nodeID) return;
+    draggedNodeID = '';
+    forceVelocities.set(nodeID, { x: 0, y: 0 });
+    reheatSimulation();
+  }
+
+  function resetLayout() {
     try {
       localStorage.removeItem(storageKey);
       layoutStorageAvailable = true;
     } catch {
       layoutStorageAvailable = false;
     }
+    pinnedNodeIDs = new Set<string>();
     applyGraph(graph, false);
-    resetRevision++;
-    await tick();
-    skipNextSave = false;
   }
 
   function prettyState(state: string) {
@@ -640,15 +821,37 @@
     <div class="topology-empty"><h3>No topology items match</h3><p>Add a declared host or absolute HTTP(S) endpoint, or adjust search and source filters.</p></div>
   {:else}
     <div class="flow-canvas">
-      <SvelteFlow bind:nodes bind:edges {nodeTypes} onnodeclick={selectNode} onedgeclick={selectEdge} fitView fitViewOptions={{ padding: '18%' }} minZoom={0.12} maxZoom={2} deleteKey={null} ariaLabelConfig={{ 'node.a11yDescription.default': 'Press Enter or Space to select this topology node. Press Escape to clear selection.', 'node.a11yDescription.keyboardDisabled': 'This topology item is not keyboard movable.', 'edge.a11yDescription.default': 'Press Enter or Space to inspect this relationship. Press Escape to clear selection.', 'controls.ariaLabel': 'Topology controls', 'controls.zoomIn.ariaLabel': 'Zoom in on topology', 'controls.zoomOut.ariaLabel': 'Zoom out on topology', 'controls.fitView.ariaLabel': 'Fit topology to view', 'controls.interactive.ariaLabel': 'Toggle interactivity', 'minimap.ariaLabel': 'Topology overview map', 'handle.ariaLabel': 'Topology connection handle' }}>
+      <SvelteFlow
+        bind:nodes
+        bind:edges
+        {nodeTypes}
+        onnodeclick={selectNode}
+        onedgeclick={selectEdge}
+        onnodepointerenter={hoverNode}
+        onnodepointerleave={leaveNode}
+        onnodedragstart={nodeDragStart}
+        onnodedrag={nodeDrag}
+        onnodedragstop={nodeDragStop}
+        fitView
+        fitViewOptions={{ padding: '18%' }}
+        panOnDrag={true}
+        zoomOnScroll={true}
+        zoomOnPinch={true}
+        elevateEdgesOnSelect={false}
+        zIndexMode="manual"
+        minZoom={0.12}
+        maxZoom={2}
+        deleteKey={null}
+        ariaLabelConfig={{ 'node.a11yDescription.default': 'Press Enter or Space to select this topology node. Press Escape to clear selection.', 'node.a11yDescription.keyboardDisabled': 'This topology item is not keyboard movable.', 'edge.a11yDescription.default': 'Press Enter or Space to inspect this relationship. Press Escape to clear selection.', 'controls.ariaLabel': 'Topology controls', 'controls.zoomIn.ariaLabel': 'Zoom in on topology', 'controls.zoomOut.ariaLabel': 'Zoom out on topology', 'controls.fitView.ariaLabel': 'Fit topology to view', 'controls.interactive.ariaLabel': 'Toggle interactivity', 'minimap.ariaLabel': 'Topology overview map', 'handle.ariaLabel': 'Topology connection handle' }}
+      >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
         <Controls />
         <MiniMap ariaLabel="Infrastructure topology overview map" pannable zoomable />
-        <FlowReset resetRevision={resetRevision} {visible} {mobileLayout} />
+        <FlowReset fitRevision={fitRevision} {visible} {mobileLayout} />
       </SvelteFlow>
       {#if selectedNode || selectedEdge}
         <aside class="flow-inspector" aria-label="Selected topology evidence">
-          <button class="inspector-close" aria-label="Close details" type="button" onclick={() => { selectedNodeID = ''; selectedEdgeID = ''; }}>×</button>
+          <button class="inspector-close" aria-label="Close details" type="button" onclick={clearSelection}>×</button>
           {#if selectedNode}
             {@const data = selectedNode.data}
             <span class="flow-kicker">{data.kind === 'endpoint' ? 'CONFIGURED ENDPOINT' : data.kind === 'caddy_route' ? 'CADDY ROUTE' : data.kind === 'docker_service' ? 'DOCKER SERVICE' : data.kind.toUpperCase()}</span>
@@ -706,12 +909,14 @@
               <p>The Client management control channel terminates at HomeLabDock Server. It is not an infrastructure service path.</p>
               <dl><div><dt>Evidence</dt><dd>Server control plane</dd></div><div><dt>Server status</dt><dd>{prettyState(serverStatus)}</dd></div></dl>
             {/if}
+            <button class="text-button" type="button" aria-pressed={!!data.pinned} onclick={toggleSelectedPin}>{data.pinned ? 'Unpin node' : 'Pin node in layout'}</button>
           {:else if selectedEdge}
             {@const detail = selectedEdge.data as GraphEdgeData}
             <span class="flow-kicker">RELATIONSHIP EVIDENCE</span>
-            <h3>{selectedEdge.label || 'Topology relationship'}</h3>
+            <h3>{detail.relationshipTypes.map(relationshipLabel).join(' · ') || 'Topology relationship'}</h3>
             <dl>
               <div><dt>Relationship types</dt><dd>{detail.relationshipTypes.map(relationshipLabel).join(', ')}</dd></div>
+              {#if detail.labels.length}<div><dt>Relationship details</dt><dd>{detail.labels.join('; ')}</dd></div>{/if}
               {#if detail.evidenceIDs.length}<div><dt>Evidence IDs</dt><dd>{detail.evidenceIDs.join(', ')}</dd></div>{/if}
               {#if detail.states.length}<div><dt>Observed state</dt><dd>{detail.states.map(prettyState).join(', ')}</dd></div>{/if}
               {#each detail.observedAt as timestamp (`at-${timestamp}`)}<div><dt>Observed</dt><dd>{formatDate(timestamp)}</dd></div>{/each}
@@ -731,7 +936,7 @@
     <span><i class="legend-management"></i>Client control channel</span>
     <span><i class="legend-observed"></i>Observed TCP · fresh only</span>
     <span><i class="legend-config"></i>FRP / Caddy configuration only</span>
-    <small>{!layoutStorageAvailable ? 'Browser storage unavailable; layout is not saved.' : mobileLayout ? 'Mobile layout is automatic; mobile positions are not saved.' : 'Drag to arrange; layout is saved in this browser.'} FRP and Caddy configuration never imply tunnel, route, or service health.</small>
+    <small>{!layoutStorageAvailable ? 'Browser storage unavailable; layout is not saved.' : mobileLayout ? 'Mobile layout is automatic; mobile positions are not saved.' : 'Drag to arrange; layout is saved in this browser.'} Hover a node to highlight its neighbors; select an edge for exact relationship details and evidence. FRP and Caddy configuration never imply tunnel, route, or service health.</small>
   </div>
 </section>
 
@@ -748,7 +953,9 @@
   .topology-empty p { max-width: 480px; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .flow-canvas { position: relative; height: min(68vh, 760px); min-height: 480px; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
   .flow-canvas :global(.svelte-flow) { --xy-node-background-color: var(--surface); --xy-node-color: var(--text); --xy-edge-stroke: var(--line-strong); --xy-controls-button-background-color: var(--surface); --xy-controls-button-color: var(--text); --xy-controls-button-border-color: var(--line); --xy-minimap-background-color: var(--surface); --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-base-300) 65%, transparent); --xy-minimap-node-background-color: var(--color-secondary); }
-  .flow-canvas :global(.svelte-flow__edge-label) { padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--surface); font: 9px var(--font-mono); }
+  .flow-canvas :global(.svelte-flow__node.topology-dimmed), .flow-canvas :global(.svelte-flow__edge.topology-dimmed) { opacity: .18; transition: opacity 140ms ease; }
+  .flow-canvas :global(.svelte-flow__node.topology-highlight), .flow-canvas :global(.svelte-flow__edge.topology-highlight) { opacity: 1; }
+  .flow-canvas :global(.svelte-flow__edge.topology-highlight .svelte-flow__edge-path) { stroke-width: 2.4px; }
   .flow-canvas :global(.svelte-flow__minimap) { border: 1px solid var(--line); border-radius: 5px; }
   .flow-inspector { position: absolute; z-index: 5; top: 12px; right: 12px; width: min(320px,calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 15px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }
   .inspector-close { position: absolute; top: 6px; right: 8px; min-width: 32px; min-height: 32px; padding: 0 4px; border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 18px; }
@@ -776,5 +983,8 @@
     .flow-canvas { height: 64vh; min-height: 440px; }
     .flow-inspector { top: auto; right: 8px; bottom: 8px; left: 8px; width: auto; max-height: 45%; }
     .flow-legend small { flex-basis: 100%; margin-left: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .flow-canvas :global(.svelte-flow__node.topology-dimmed), .flow-canvas :global(.svelte-flow__edge.topology-dimmed) { transition: none; }
   }
 </style>

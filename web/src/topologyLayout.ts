@@ -431,3 +431,104 @@ export function restoreLayoutPositions<T extends LayoutNode>(nodes: T[], saved: 
 export function topologyLayoutPositions(nodes: LayoutNode[]): Record<string, { x: number; y: number }> {
   return Object.fromEntries(nodes.map(({ id, position }) => [id, position]));
 }
+export type ForceLayoutNode = {
+  id: string;
+  position: { x: number; y: number };
+  width?: number;
+  height?: number;
+  fixed?: boolean;
+};
+
+export type ForceLayoutVector = { x: number; y: number };
+
+export function stepForceLayout(
+  nodes: ForceLayoutNode[],
+  links: ReadonlyArray<readonly [string, string]>,
+  velocities: Map<string, ForceLayoutVector>,
+  center: ForceLayoutVector,
+  alpha: number,
+): number {
+  const forces = nodes.map(() => ({ x: 0, y: 0 }));
+  const collisions = nodes.map(() => ({ x: 0, y: 0 }));
+  const indexes = new Map<string, number>();
+  nodes.forEach((node, index) => indexes.set(node.id, index));
+
+  // ponytail: Pairwise repulsion is simple and fast for the collector-capped lab graph; use a spatial grid if node counts grow substantially.
+  for (let left = 0; left < nodes.length; left++) {
+    const a = nodes[left];
+    for (let right = left + 1; right < nodes.length; right++) {
+      const b = nodes[right];
+      let dx = b.position.x - a.position.x;
+      let dy = b.position.y - a.position.y;
+      let distanceSquared = dx * dx + dy * dy;
+      if (distanceSquared < 0.0001) {
+        dx = (left + right) % 2 ? 0.01 : -0.01;
+        dy = (left + right) % 2 ? -0.01 : 0.01;
+        distanceSquared = dx * dx + dy * dy;
+      }
+      const distance = Math.sqrt(distanceSquared);
+      const repulsion = 6000 / (distanceSquared + 100);
+      let forceX = dx / distance * repulsion;
+      let forceY = dy / distance * repulsion;
+
+      const overlapX = ((a.width ?? 196) + (b.width ?? 196)) / 2 + 32 - Math.abs(dx);
+      const overlapY = ((a.height ?? 116) + (b.height ?? 116)) / 2 + 32 - Math.abs(dy);
+      if (overlapX > 0 && overlapY > 0) {
+        if (overlapX < overlapY) {
+          const push = (dx < 0 ? -1 : 1) * overlapX * 0.16;
+          collisions[left].x -= push;
+          collisions[right].x += push;
+        } else {
+          const push = (dy < 0 ? -1 : 1) * overlapY * 0.16;
+          collisions[left].y -= push;
+          collisions[right].y += push;
+        }
+      }
+      forces[left].x -= forceX;
+      forces[left].y -= forceY;
+      forces[right].x += forceX;
+      forces[right].y += forceY;
+    }
+  }
+
+  for (const [source, target] of links) {
+    const sourceIndex = indexes.get(source);
+    const targetIndex = indexes.get(target);
+    if (sourceIndex === undefined || targetIndex === undefined || sourceIndex === targetIndex) continue;
+    const a = nodes[sourceIndex];
+    const b = nodes[targetIndex];
+    const dx = b.position.x - a.position.x;
+    const dy = b.position.y - a.position.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < 0.01) continue;
+    const spring = (distance - 260) * 0.018;
+    const forceX = dx / distance * spring;
+    const forceY = dy / distance * spring;
+    forces[sourceIndex].x += forceX;
+    forces[sourceIndex].y += forceY;
+    forces[targetIndex].x -= forceX;
+    forces[targetIndex].y -= forceY;
+  }
+
+  let maxSpeed = 0;
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index];
+    const previous = velocities.get(node.id);
+    if (node.fixed) {
+      if (previous?.x || previous?.y) velocities.set(node.id, { x: 0, y: 0 });
+      continue;
+    }
+    let vx = ((previous?.x ?? 0) + forces[index].x * alpha + collisions[index].x + (center.x - node.position.x) * 0.00025 * alpha) * 0.82;
+    let vy = ((previous?.y ?? 0) + forces[index].y * alpha + collisions[index].y + (center.y - node.position.y) * 0.00025 * alpha) * 0.82;
+    const speed = Math.hypot(vx, vy);
+    if (speed > 18) {
+      vx *= 18 / speed;
+      vy *= 18 / speed;
+    }
+    velocities.set(node.id, { x: vx, y: vy });
+    node.position.x += vx;
+    node.position.y += vy;
+    maxSpeed = Math.max(maxSpeed, Math.hypot(vx, vy));
+  }
+  return maxSpeed;
+}

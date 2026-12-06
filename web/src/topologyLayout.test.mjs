@@ -12,6 +12,7 @@ import {
   restoreLayoutPositions,
   stateTone,
   topologyLayoutPositions,
+  stepForceLayout,
 } from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
@@ -229,4 +230,70 @@ test('layout restoration preserves only current stable node IDs', () => {
     'host:nas': { x: 120, y: 80 },
     'domain:photos.example': { x: 480, y: 120 },
   });
+});
+
+test('force layout separates overlapping nodes and keeps fixed nodes still', () => {
+  const nodes = [
+    { id: 'fixed', position: { x: 0, y: 0 }, width: 100, height: 60, fixed: true },
+    { id: 'free', position: { x: 0, y: 0 }, width: 100, height: 60 },
+  ];
+  const velocities = new Map();
+  for (let step = 0; step < 24; step++) stepForceLayout(nodes, [], velocities, { x: 0, y: 0 }, 1);
+  assert.deepEqual(nodes[0].position, { x: 0, y: 0 });
+  assert.ok(Math.abs(nodes[1].position.y) >= 92);
+});
+
+test('force links pull nodes together while a pinned node stays fixed', () => {
+  const nodes = [
+    { id: 'fixed', position: { x: 0, y: 0 }, width: 100, height: 60, fixed: true },
+    { id: 'free', position: { x: 500, y: 0 }, width: 100, height: 60 },
+  ];
+  const distanceBefore = Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y);
+  const speed = stepForceLayout(nodes, [['fixed', 'free']], new Map(), { x: 250, y: 0 }, 1);
+  assert.deepEqual(nodes[0].position, { x: 0, y: 0 });
+  assert.ok(Number.isFinite(speed));
+  assert.ok(Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y) < distanceBefore);
+});
+
+test('force layout cools center attraction but keeps collision correction active', () => {
+  const nodes = [
+    { id: 'left', position: { x: -200, y: 0 }, width: 100, height: 60 },
+    { id: 'right', position: { x: 200, y: 0 }, width: 100, height: 60 },
+  ];
+  const velocities = new Map();
+  stepForceLayout(nodes, [], velocities, { x: 0, y: 0 }, 0);
+  assert.deepEqual(nodes.map((node) => node.position), [{ x: -200, y: 0 }, { x: 200, y: 0 }]);
+
+  nodes[0].position = { x: 0, y: 0 };
+  nodes[1].position = { x: 0, y: 0 };
+  stepForceLayout(nodes, [], new Map(), { x: 0, y: 0 }, 0);
+  assert.ok(Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y) > 0);
+});
+
+test('force simulation cools to a stable, collision-free layout', () => {
+  const nodes = [
+    { id: 'a', position: { x: 0, y: 0 }, width: 100, height: 60 },
+    { id: 'b', position: { x: 0, y: 0 }, width: 100, height: 60 },
+    { id: 'c', position: { x: 350, y: 0 }, width: 100, height: 60 },
+    { id: 'd', position: { x: 350, y: 0 }, width: 100, height: 60 },
+  ];
+  const links = [['a', 'c'], ['b', 'd']];
+  const velocities = new Map();
+  let alpha = 1;
+  let speed = Infinity;
+  for (let frame = 0; frame < 600 && (alpha > 0.025 || speed > 0.14); frame++) {
+    speed = stepForceLayout(nodes, links, velocities, { x: 175, y: 0 }, alpha);
+    alpha *= 0.975;
+  }
+  assert.ok(alpha <= 0.025);
+  assert.ok(speed <= 0.14);
+  for (let left = 0; left < nodes.length; left++) {
+    for (let right = left + 1; right < nodes.length; right++) {
+      const a = nodes[left];
+      const b = nodes[right];
+      const overlapX = (a.width + b.width) / 2 + 32 - Math.abs(a.position.x - b.position.x);
+      const overlapY = (a.height + b.height) / 2 + 32 - Math.abs(a.position.y - b.position.y);
+      assert.ok(overlapX <= 0 || overlapY <= 0);
+    }
+  }
 });

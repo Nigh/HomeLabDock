@@ -2,13 +2,13 @@
   import { onMount } from 'svelte';
   import { useSvelteFlow } from '@xyflow/svelte';
 
-  let { resetRevision, visible, mobileLayout }: { resetRevision: number; visible: boolean; mobileLayout: boolean } = $props();
+  let { fitRevision, visible, mobileLayout }: { fitRevision: number; visible: boolean; mobileLayout: boolean } = $props();
   const flow = useSvelteFlow();
   let previous = '';
   let reducedMotion = $state(false);
 
   $effect(() => {
-    const current = `${resetRevision}:${visible}:${mobileLayout}`;
+    const current = `${fitRevision}:${visible}:${mobileLayout}`;
     const duration = reducedMotion ? 0 : 250;
     if (visible && previous !== current) requestAnimationFrame(() => requestAnimationFrame(() => flow.fitView({ padding: mobileLayout ? '5%' : '18%', duration })));
     previous = current;
