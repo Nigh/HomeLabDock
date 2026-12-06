@@ -53,6 +53,6 @@
   .tone-error { --node-outline: var(--color-error); }
   .tone-neutral { --node-outline: var(--color-secondary); }
   .infra-node.selected .node-shape { outline: 2px solid var(--color-focus); outline-offset: 3px; }
-  :global(.svelte-flow__handle-left), :global(.svelte-flow__handle-right) { top: 26px; }
+  :global(.infra-node .svelte-flow__handle) { inset: auto; left: 50%; top: 26px; transform: translate(-50%, -50%); }
   :global(.svelte-flow__handle) { width: 8px; height: 8px; border: 1px solid var(--surface); background: var(--node-outline); opacity: 0; pointer-events: none; }
 </style>
