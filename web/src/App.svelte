@@ -1468,10 +1468,10 @@
             </section>
             <section class="metric-section" aria-label="Observed runtime services">
               <div class="metric-heading"><h3>Discovered runtime services</h3><span class={`status-value tone-${stateTone(discoveryFreshness)}`}>{discoveryFreshness}</span></div>
-              {#if serviceDetailsTruncated}<p class="detail-note">Docker lifecycle metadata is sampled across containers in rotating batches; missing fields may be collected on a later cycle.</p>{/if}
+              {#if serviceDetailsTruncated}<p class="detail-note">Runtime service details may be sampled or truncated when a collector reaches its configured bounds; some observations may be omitted.</p>{/if}
               {#if discoveryLoading && !discoveryAt}<p class="metric-empty" role="status">Loading runtime observations…</p>{/if}
               {#if discoveryFailed}<p class="metric-empty" role="status">{discoveryError}</p>{/if}
-              {#if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, FRP, or an optional Client plugin such as Caddy.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}
+              {#if discoveryStatus === 'disabled'}<p class="metric-empty">Runtime discovery is disabled. Configure Docker, systemd, PM2, process names, FRP, or the optional Docker Caddy Admin API collector.</p>{:else if discoveryStatus === 'error'}<p class="metric-empty">Collector error: {discoveryError || 'Runtime discovery is unavailable.'}{#if observedServices.length} Available service observations are shown below.{/if}</p>{/if}
               {#if observedServices.length}
                 <div class="observed-services">
                   {#each observedServices as service (service.id)}

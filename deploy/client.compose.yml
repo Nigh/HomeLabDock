@@ -20,6 +20,7 @@ services:
       HOMELABDOCK_PROC_ROOT: /host/proc
       HOMELABDOCK_FILESYSTEM_ROOT: ${HOMELABDOCK_FILESYSTEM_ROOT:-}
       HOMELABDOCK_DOCKER_SOCKET: ${HOMELABDOCK_DOCKER_SOCKET:-}
+      HOMELABDOCK_CADDY_ADMIN_URL: ${HOMELABDOCK_CADDY_ADMIN_URL:-}
       HOMELABDOCK_DOCKER_LOGS: ${HOMELABDOCK_DOCKER_LOGS:-true}
       HOMELABDOCK_SYSTEMD_DISCOVERY: ${HOMELABDOCK_SYSTEMD_DISCOVERY:-false}
       HOMELABDOCK_SYSTEMD_USER_DISCOVERY: ${HOMELABDOCK_SYSTEMD_USER_DISCOVERY:-false}
@@ -48,6 +49,8 @@ services:
       # - /etc/homelabdock/id_ed25519:/run/ssh/id_ed25519:ro
       # Optional and highly privileged: uncomment only if Docker discovery is required.
       # - /var/run/docker.sock:/var/run/docker.sock
+      # Optional, privileged: share only Docker Caddy's Admin API socket directory with the Client.
+      # - /run/homelabdock/caddy-admin:/run/caddy-admin:ro
       # Optional: mount only the FRP config files listed by HOMELABDOCK_FRP_CONFIGS.
       # - /etc/frp/frpc.toml:/host/etc/frp/frpc.toml:ro
       # - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro

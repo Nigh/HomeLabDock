@@ -141,10 +141,10 @@ test('Caddy plugin routes expose domains and ports and link only to unique Docke
   const now = Date.parse('2026-12-01T00:00:00Z');
   const hosts = [{ id: 'edge', name: 'edge' }];
   const enrolled = [{ id: 'edge-client', name: 'edge' }];
-  const route = (id, name, compose_service, ports) => ({
+  const route = (id, name, compose_service, ports, description = '') => ({
     id, name, runtime: 'caddy', runtime_id: id, state: 'configured',
     compose_project: compose_service === 'frontend' ? 'apps' : '',
-    compose_service, ports,
+    compose_service, ports, description,
   });
   const docker = (id, name, compose_project, compose_service) => ({
     id, name, runtime: 'docker', runtime_id: id, state: 'running', compose_project, compose_service,
@@ -160,13 +160,15 @@ test('Caddy plugin routes expose domains and ports and link only to unique Docke
       route('shared-route', 'shared.example.net', 'shared', [8443]),
       docker('shared-a', 'shared-a', 'one', 'shared'),
       docker('shared-b', 'shared-b', 'two', 'shared'),
+      route('local-route', 'local.example.net', '', [3000], 'localhost:3000'),
     ],
   };
   const evidence = caddyRouteEvidence(hosts, enrolled, [discovery], now);
-  assert.deepEqual(evidence.map(({ domain, port, targetID, dockerTarget, stale }) => [domain, port, targetID, dockerTarget, stale]), [
-    ['app.example.net', 80, 'docker:edge-client:frontend-1', 'apps/frontend', false],
-    ['app.example.net', 443, 'docker:edge-client:frontend-1', 'apps/frontend', false],
-    ['shared.example.net', 8443, '', 'shared', false],
+  assert.deepEqual(evidence.map(({ domain, port, targetID, target, targetKind, stale }) => [domain, port, targetID, target, targetKind, stale]), [
+    ['app.example.net', 80, 'docker:edge-client:frontend-1', 'apps/frontend', 'docker', false],
+    ['app.example.net', 443, 'docker:edge-client:frontend-1', 'apps/frontend', 'docker', false],
+    ['shared.example.net', 8443, '', 'shared', 'docker', false],
+    ['local.example.net', 3000, '', 'localhost:3000', 'upstream', false],
   ]);
   assert.deepEqual(caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collectors: { caddy: 'error' } }], now), []);
 

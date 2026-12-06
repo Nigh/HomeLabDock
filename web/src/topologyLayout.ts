@@ -216,7 +216,8 @@ export type CaddyRouteEvidence = {
   serviceID: string;
   domain: string;
   port?: number;
-  dockerTarget: string;
+  target: string;
+  targetKind: 'docker' | 'upstream';
   targetID: string;
   targetService?: RuntimeService;
   collectedAt: string;
@@ -257,11 +258,12 @@ export function caddyRouteEvidence(
         ? dockerServices.filter((candidate) => candidate.compose_service === composeService && (!composeProject || candidate.compose_project === composeProject))
         : [];
       const targetService = candidates.length === 1 ? candidates[0] : undefined;
-      const dockerTarget = targetService
+      const targetKind = composeService ? 'docker' : 'upstream';
+      const target = targetService
         ? `${targetService.compose_project ? `${targetService.compose_project}/` : ''}${targetService.compose_service || targetService.name}`
         : composeService
           ? `${composeProject ? `${composeProject}/` : ''}${composeService}`
-          : service.description?.trim() || 'Docker target not mapped';
+          : service.description?.trim() || 'not reported';
       const ports = [...new Set(service.ports ?? [])].filter((port) => Number.isInteger(port) && port > 0 && port <= 65535).sort((a, b) => a - b);
       for (const port of ports.length ? ports : [undefined]) {
         routes.push({
@@ -270,7 +272,8 @@ export function caddyRouteEvidence(
           serviceID: service.id,
           domain,
           port,
-          dockerTarget,
+          target,
+          targetKind,
           targetID: targetService ? `docker:${client.id}:${targetService.id}` : '',
           targetService,
           collectedAt: discovery.collected_at,

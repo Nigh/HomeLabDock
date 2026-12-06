@@ -94,6 +94,37 @@ func TestNewRegistersOnlyEnabledBuiltInDiscoveryPlugins(t *testing.T) {
 		t.Fatalf("registered plugins = %v, want %v", got, want)
 	}
 }
+func TestNewRegistersCaddyOnlyWhenAdminURLConfigured(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		adminURL string
+		want     []string
+	}{
+		{name: "disabled by default", want: []string{}},
+		{name: "enabled by Unix socket URL", adminURL: "unix:///run/caddy-admin/caddy.sock", want: []string{"caddy"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, err := New(Config{
+				ServerURL:     "http://localhost",
+				Name:          "caddy-discovery",
+				SSH:           "127.0.0.1:22",
+				DataDir:       t.TempDir(),
+				Token:         "test-token",
+				CaddyAdminURL: test.adminURL,
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(c.plugins.plugins))
+			for _, plugin := range c.plugins.plugins {
+				got = append(got, plugin.Name())
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("registered plugins = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
 
 func TestAdvertisedFeaturesRequireDirectActionRuntimes(t *testing.T) {
 	client, err := New(Config{

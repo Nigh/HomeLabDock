@@ -323,7 +323,7 @@
     const runtimeServiceNodeIDs = new Set<string>();
     for (const route of caddyRoutes) {
       const sourceNode = hostNodeID(route.sourceID);
-      if (!sourceNode || !matches(`${route.domain} ${route.port ?? ''} ${route.dockerTarget} ${route.targetService?.name ?? ''}`)) continue;
+      if (!sourceNode || !matches(`${route.domain} ${route.port ?? ''} ${route.target} ${route.targetService?.name ?? ''}`)) continue;
       if (route.targetService && route.targetID && !runtimeServiceNodeIDs.has(route.targetID)) {
         const service = route.targetService;
         const composeIdentity = service.compose_project
@@ -356,7 +356,7 @@
           kind: 'caddy_route',
           refID: route.serviceID,
           name: `${route.domain}:${route.port ?? 'port unknown'}`,
-          subtitle: `Caddy · Docker ${route.dockerTarget}`,
+          subtitle: `Caddy · ${route.targetKind === 'docker' ? 'Docker' : 'Upstream'} ${route.target}`,
           status: route.stale ? 'stale' : 'configured',
           caddyRoute: route,
         },
@@ -522,9 +522,9 @@
           addEdge(route.id, route.targetID, {
             kind: 'caddy_config',
             relationshipType: 'caddy_config',
-            label: `Docker upstream · ${route.dockerTarget}`,
+            label: `Docker upstream · ${route.target}`,
             evidenceIDs: [route.serviceID, route.targetService?.id ?? ''].filter(Boolean),
-            evidence: [`The Caddy plugin maps ${endpoint} to Docker Compose identity ${route.dockerTarget}. This configuration match does not verify route traffic or service health.`],
+            evidence: [`The Caddy plugin maps ${endpoint} to Docker Compose identity ${route.target}. This configuration match does not verify route traffic or service health.`],
             states: [route.stale ? 'stale' : 'configured'],
             observedAt: [route.collectedAt],
           });
@@ -679,7 +679,7 @@
               <p>Caddy route configuration only. It does not prove that the route is active, reachable, or healthy.</p>
               <dl>
                 <div><dt>Configured host/port</dt><dd>{data.caddyRoute?.domain}:{data.caddyRoute?.port ?? 'unknown port'}</dd></div>
-                <div><dt>Docker target</dt><dd>{data.caddyRoute?.dockerTarget || 'Not mapped'}</dd></div>
+                <div><dt>Configured target</dt><dd>{data.caddyRoute?.target || 'Not reported'}</dd></div>
                 <div><dt>Matched Docker service</dt><dd>{data.caddyRoute?.targetService?.name ?? 'Not uniquely matched'}</dd></div>
                 <div><dt>Configuration read</dt><dd>{data.caddyRoute?.stale ? 'Stale · ' : ''}{formatDate(data.caddyRoute?.collectedAt)}</dd></div>
               </dl>

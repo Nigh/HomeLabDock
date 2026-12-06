@@ -40,6 +40,7 @@ const (
 
 type Config struct {
 	ServerURL, Name, SSH, SSHKnownHosts, SSHIdentity, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
+	CaddyAdminURL                                                                                            string
 	SystemdDiscovery                                                                                         bool
 	SystemdUserDiscovery                                                                                     bool
 	DockerLogs                                                                                               bool
@@ -195,6 +196,14 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	process := discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames)
 	frp := discovery.NewFRP(cfg.FRPConfigs)
 	network := discovery.NewNetwork(cfg.ProcRoot)
+	var caddyDiscovery *discovery.Caddy
+	if cfg.CaddyAdminURL != "" {
+		configured, err := discovery.NewCaddy(cfg.CaddyAdminURL)
+		if err != nil {
+			return nil, fmt.Errorf("configure Caddy discovery: %w", err)
+		}
+		caddyDiscovery = configured
+	}
 	plugins := newPluginRegistry()
 	for _, registration := range []struct {
 		name      string
@@ -208,6 +217,7 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 		{name: "process", enabled: len(cfg.ProcessNames) != 0, collector: process},
 		{name: "frp", enabled: len(cfg.FRPConfigs) != 0, collector: frp},
 		{name: "network", enabled: cfg.NetworkDiscovery, collector: network},
+		{name: "caddy", enabled: caddyDiscovery != nil, collector: caddyDiscovery},
 	} {
 		if !registration.enabled {
 			continue

@@ -205,11 +205,37 @@ The collector accepts at most 16 regular files of at most 1 MiB each. It reads c
 
 The collector does not inspect FRP process state. When Runtime discovery is enabled, the topology may draw a dashed configuration-evidence edge from an FRP client candidate directly to a uniquely matched enrolled Client using the target Client's name, hostname, or address. Unmatched or ambiguous targets appear as external endpoints. The edge includes configured remote and local ports where available, but does not prove that the target runs FRPS, that a tunnel is active, or that forwarded traffic works. Declare verified client-to-server and forwarding relationships in `connections.yaml` when they should persist independently of discovery. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).
 
-## Optional Caddy route plugins
+## Optional Docker Caddy route discovery
 
-The stock Client does not include a Caddy collector. A custom `DiscoveryPlugin` can be registered through `client.Config.Plugins`; report one `discovery.Service` per route with `runtime: caddy`, `state: configured`, `name` set to the hostname (including `*.` for wildcard routes), `ports` set to the public Caddy listener ports, and `compose_project` / `compose_service` set to the Docker Compose upstream when it can be uniquely identified. Use `description` for a human-readable upstream when it is not a Compose service. The plugin must identify itself as `caddy`; discovery records `collectors.caddy` from that plugin's success.
+`HOMELABDOCK_CADDY_ADMIN_URL` is empty by default. Set it to `unix:///run/caddy-admin/caddy.sock` to enable the built-in collector for Docker-hosted Caddy. Configure Caddy's Admin API to use a Unix socket:
 
-With Runtime discovery enabled, the topology displays successful Caddy plugin observations as `domain:port` route nodes and links a route to a Docker service only on a unique same-Client Compose match. Observations older than three minutes are marked stale. Missing or ambiguous mappings remain unlinked and are labeled with the reported target. Dashed edges represent configuration evidence only; they do not verify active Caddy traffic or Docker health. No Caddy admin endpoint is read by the stock Client.
+```caddyfile
+{
+    admin unix//run/caddy-admin/caddy.sock
+}
+```
+
+Share the socket directory between the Caddy and Client containers:
+
+```yaml
+# Caddy service
+volumes:
+  - /run/homelabdock/caddy-admin:/run/caddy-admin
+```
+
+```yaml
+# HomeLabDock Client service
+environment:
+  HOMELABDOCK_CADDY_ADMIN_URL: unix:///run/caddy-admin/caddy.sock
+volumes:
+  - /run/homelabdock/caddy-admin:/run/caddy-admin:ro
+```
+
+Make the directory writable by the Caddy process and the socket connectable by the Client. The Client sends only `GET /config/`, uses a five-second timeout, rejects redirects, and reads at most 4 MiB. The socket itself grants full Caddy Admin API authority: a read-only bind mount does not restrict API methods, and a compromised Client could change Caddy configuration. Only share it with a trusted Client; do not expose an Admin TCP port or share the socket with untrusted containers. This collector does not scan host-installed Caddy, read the Caddyfile, or execute Caddy lifecycle/configuration actions.
+
+The collector reports active HTTP `reverse_proxy` routes with explicit DNS host matchers, listener ports, and static upstream addresses. A single simple upstream hostname is treated as a possible Docker Compose service alias; the topology links it only when Docker discovery finds exactly one matching service on the same Client. Multiple or unresolved upstreams remain unlinked and are shown as upstream targets. Dynamic upstreams are reported without a Docker mapping. At most 100 route candidates and 64 nested route levels are processed; larger results set the service-details-truncated flag. Only extracted route evidence is uploaded; the raw Caddy config is not retained. Caddy routes older than three minutes are marked stale. These are configuration observations, not proof of route traffic, container health, or successful forwarding.
+
+Other custom `DiscoveryPlugin` implementations remain available through `client.Config.Plugins`.
 
 ## Optional network socket observations
 
