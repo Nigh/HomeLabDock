@@ -284,6 +284,15 @@ export function caddyRouteEvidence(
   }
   return routes;
 }
+export function groupCaddyRoutesByHost(routes: CaddyRouteEvidence[]): Array<{ sourceID: string; routes: CaddyRouteEvidence[] }> {
+  const groups = new Map<string, CaddyRouteEvidence[]>();
+  for (const route of routes) {
+    const group = groups.get(route.sourceID) ?? [];
+    group.push(route);
+    groups.set(route.sourceID, group);
+  }
+  return [...groups].map(([sourceID, groupedRoutes]) => ({ sourceID, routes: groupedRoutes }));
+}
 
 export function frpConfigurationEvidence(
   hosts: EndpointHost[],
@@ -430,6 +439,11 @@ export function restoreLayoutPositions<T extends LayoutNode>(nodes: T[], saved: 
 
 export function topologyLayoutPositions(nodes: LayoutNode[]): Record<string, { x: number; y: number }> {
   return Object.fromEntries(nodes.map(({ id, position }) => [id, position]));
+}
+export function topologyNodesChanged(current: string[], next: string[]): boolean {
+  if (current.length !== next.length) return true;
+  const currentIDs = new Set(current);
+  return next.some((id) => !currentIDs.has(id));
 }
 export type ForceLayoutNode = {
   id: string;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   caddyRouteEvidence,
+  groupCaddyRoutesByHost,
   declaredEndpointDomains,
   declaredRelationships,
   dependencyLayers,
@@ -13,6 +14,7 @@ import {
   stateTone,
   topologyLayoutPositions,
   stepForceLayout,
+  topologyNodesChanged,
 } from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
@@ -176,6 +178,22 @@ test('Caddy plugin routes expose domains and ports and link only to unique Docke
   const stale = caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collected_at: '2026-11-30T23:56:59Z' }], now);
   assert.equal(stale.every((item) => item.stale), true);
 });
+test('Caddy route evidence groups by source host without losing per-port details', () => {
+  const route = (id, sourceID) => ({
+    id, sourceID, serviceID: id, domain: `${id}.example.test`, port: 443,
+    target: 'apps/frontend', targetKind: 'docker', targetID: '',
+    collectedAt: '2026-12-01T00:00:00Z', stale: false,
+  });
+  const groups = groupCaddyRoutesByHost([
+    route('a', 'host:alpha'),
+    route('b', 'host:alpha'),
+    route('c', 'host:beta'),
+  ]);
+  assert.deepEqual(groups.map(({ sourceID, routes }) => [sourceID, routes.map(({ id }) => id)]), [
+    ['host:alpha', ['a', 'b']],
+    ['host:beta', ['c']],
+  ]);
+});
 
 
 test('observed TCP links require fresh unique IP and port matches and project to hosts', () => {
@@ -230,6 +248,11 @@ test('layout restoration preserves only current stable node IDs', () => {
     'host:nas': { x: 120, y: 80 },
     'domain:photos.example': { x: 480, y: 120 },
   });
+});
+test('topology refreshes detect only node membership changes', () => {
+  assert.equal(topologyNodesChanged(['host:a', 'caddy:host:a'], ['caddy:host:a', 'host:a']), false);
+  assert.equal(topologyNodesChanged(['host:a', 'caddy:host:a'], ['host:a', 'caddy:host:b']), true);
+  assert.equal(topologyNodesChanged(['host:a'], ['host:a', 'caddy:host:a']), true);
 });
 
 test('force layout separates overlapping nodes and keeps fixed nodes still', () => {
