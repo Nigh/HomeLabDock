@@ -34,6 +34,7 @@ type nodeSession struct {
 	mux             *yamux.Session
 	streams         chan struct{}
 	supportsRefresh bool
+	features        []string
 }
 type Hub struct {
 	store *storage.Store
@@ -90,15 +91,13 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hello protocol.Hello
-	if err = json.Unmarshal([]byte(line), &hello); err != nil || hello.Type != "hello" || hello.Version != protocol.Version || len(hello.Features) > 16 {
+	if err = json.Unmarshal([]byte(line), &hello); err != nil || hello.Type != "hello" || hello.Version != protocol.Version {
 		conn.Close()
 		return
 	}
-	for _, feature := range hello.Features {
-		if len(feature) > 64 {
-			conn.Close()
-			return
-		}
+	if err = protocol.ValidateFeatures(hello.Features); err != nil {
+		conn.Close()
+		return
 	}
 	var node storage.Node
 	var issued string
@@ -116,22 +115,14 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	supportsRefresh := false
-	for _, feature := range hello.Features {
-		if feature == protocol.CapabilityRefresh {
-			supportsRefresh = true
-		}
-	}
+	features := protocol.NegotiateFeatures(hello.Features)
+	supportsRefresh := protocol.HasFeature(features, protocol.CapabilityRefresh)
 	if err = h.store.Touch(node.ID); err != nil {
 		conn.Close()
 		return
 	}
 	node.Connected = true
 	_ = stream.SetDeadline(time.Time{})
-	features := []string(nil)
-	if supportsRefresh {
-		features = append(features, protocol.CapabilityRefresh)
-	}
 	welcome, _ := json.Marshal(protocol.Welcome{Type: "welcome", NodeID: node.ID, Token: issued, Version: protocol.Version, ServerAt: time.Now().UTC(), Features: features})
 	if _, err = stream.Write(append(welcome, '\n')); err != nil {
 		conn.Close()
@@ -141,7 +132,7 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 	if old := h.nodes[node.ID]; old != nil {
 		_ = old.mux.Close()
 	}
-	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode), supportsRefresh: supportsRefresh}
+	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode), supportsRefresh: supportsRefresh, features: features}
 	h.mu.Unlock()
 	h.log.Info("node connected", "node", node.Name, "id", node.ID)
 	if err := h.store.RecordAudit("node:"+node.Name, "node.connected", node.Name, "success"); err != nil {
@@ -234,6 +225,9 @@ func (h *Hub) ServiceMetricHistory(nodeID, serviceID string, since, until time.T
 func (h *Hub) Metrics(nodeID string, limit int) ([]metrics.Snapshot, error) {
 	return h.store.Metrics(nodeID, limit)
 }
+func (h *Hub) LatestMetrics() (map[string]metrics.Snapshot, error) {
+	return h.store.LatestMetrics()
+}
 
 func (h *Hub) MetricHistory(nodeID string, since, until time.Time, maxPoints int) ([]metrics.Snapshot, error) {
 	return h.store.MetricHistory(nodeID, since, until, maxPoints)
@@ -307,11 +301,20 @@ func (h *Hub) Close() error {
 func (h *Hub) Nodes() ([]storage.Node, error) {
 	h.mu.RLock()
 	online := make(map[string]bool, len(h.nodes))
-	for id := range h.nodes {
+	features := make(map[string][]string, len(h.nodes))
+	for id, session := range h.nodes {
 		online[id] = true
+		features[id] = append([]string(nil), session.features...)
 	}
 	h.mu.RUnlock()
-	return h.store.Nodes(online)
+	nodes, err := h.store.Nodes(online)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nodes {
+		nodes[i].Features = features[nodes[i].ID]
+	}
+	return nodes, nil
 }
 
 func (h *Hub) Dial(ctx context.Context, nodeName string, port uint16, local net.Conn) error {
@@ -393,6 +396,71 @@ func (h *Hub) Refresh(ctx context.Context, nodeID string) error {
 			return errors.New(response.Error)
 		}
 		return errors.New("Client rejected the refresh request")
+	}
+	return nil
+}
+
+func (h *Hub) ServiceAction(ctx context.Context, nodeID, runtime, serviceID, action string) error {
+	capability := protocol.ServiceActionCapability(runtime, action)
+	if capability == "" {
+		return errors.New("unsupported service action")
+	}
+	if serviceID == "" || len(serviceID) > 256 {
+		return errors.New("invalid observed service identifier")
+	}
+	h.mu.RLock()
+	node := h.nodes[nodeID]
+	h.mu.RUnlock()
+	if node == nil {
+		return fmt.Errorf("node %q is offline", nodeID)
+	}
+	if !protocol.HasFeature(node.features, capability) {
+		return fmt.Errorf("Client did not negotiate %s", capability)
+	}
+	select {
+	case node.streams <- struct{}{}:
+		defer func() { <-node.streams }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	stream, err := node.mux.OpenStream()
+	if err != nil {
+		return fmt.Errorf("open service action stream: %w", err)
+	}
+	watchDone := make(chan struct{})
+	defer func() {
+		close(watchDone)
+		_ = stream.Close()
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = stream.Close()
+		case <-watchDone:
+		}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	_ = stream.SetDeadline(deadline)
+	request := protocol.ServiceActionRequest{Type: "service_action", ServiceID: serviceID, Action: action}
+	if err = json.NewEncoder(stream).Encode(request); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(io.LimitReader(stream, 4096)).ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("read service action response: %w", err)
+	}
+	var response protocol.ControlResponse
+	if err = json.Unmarshal([]byte(line), &response); err != nil || response.Type == "" {
+		return errors.New("invalid service action response")
+	}
+	if response.Type != "service_action_succeeded" {
+		if response.Error != "" {
+			return errors.New(response.Error)
+		}
+		return errors.New("Client rejected the service action")
 	}
 	return nil
 }

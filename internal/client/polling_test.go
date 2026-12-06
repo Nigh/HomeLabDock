@@ -325,6 +325,7 @@ func TestRefreshControlRunsConfiguredObservationCollectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.negotiatedFeatures = []string{protocol.CapabilityRefresh}
 	left, right := net.Pipe()
 	defer left.Close()
 	defer right.Close()

@@ -57,6 +57,11 @@ services:
       AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
     expose:
       - "22"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /etc/ssh/ssh_host_ed25519_key.pub"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
   ssh-test-b:
     build:
@@ -65,6 +70,34 @@ services:
       AUTHORIZED_KEY: ${HOMELABDOCK_E2E_PUBLIC_KEY:-}
     expose:
       - "22"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /etc/ssh/ssh_host_ed25519_key.pub"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  client-ssh-init:
+    image: alpine:3.22
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /run/ssh
+        cp /source/id_ed25519 /run/ssh/id_ed25519
+        cp /source/known_hosts /run/ssh/known_hosts
+        chown -R 10001:10001 /run/ssh
+        chmod 0700 /run/ssh
+        chmod 0400 /run/ssh/id_ed25519 /run/ssh/known_hosts
+    volumes:
+      - ${HOMELABDOCK_E2E_OPERATOR_KEY:?Set the test SSH identity}:/source/id_ed25519:ro
+      - ${HOMELABDOCK_E2E_CLIENT_KNOWN_HOSTS:?Set the test SSH known_hosts file}:/source/known_hosts:ro
+      - e2e-client-ssh:/run/ssh
+    depends_on:
+      ssh-test-a:
+        condition: service_healthy
+      ssh-test-b:
+        condition: service_healthy
+
 
   sample-web:
     image: nginx:alpine
@@ -83,15 +116,20 @@ services:
       HOMELABDOCK_NODE_NAME: e2e-cn
       HOMELABDOCK_NODE_TOKEN: ${HOMELABDOCK_E2E_CN_TOKEN:-}
       HOMELABDOCK_SSH_TARGET: ssh-test-a:22
+      HOMELABDOCK_SSH_KNOWN_HOSTS: /run/ssh/known_hosts
+      HOMELABDOCK_SSH_IDENTITY: /run/ssh/id_ed25519
       HOMELABDOCK_DATA_DIR: /data
       HOMELABDOCK_PROC_ROOT: /proc
       HOMELABDOCK_LOG_FILES: /e2e.log
     volumes:
       - e2e-cn-data:/data
       - ${HOMELABDOCK_E2E_CN_LOG:?Set the e2e client log path}:/e2e.log:ro
+      - e2e-client-ssh:/run/ssh:ro
     depends_on:
       server:
         condition: service_healthy
+      client-ssh-init:
+        condition: service_completed_successfully
 
   client-us:
     image: homelabdock/client:e2e
@@ -105,18 +143,24 @@ services:
       HOMELABDOCK_NODE_NAME: e2e-us
       HOMELABDOCK_NODE_TOKEN: ${HOMELABDOCK_E2E_US_TOKEN:-}
       HOMELABDOCK_SSH_TARGET: ssh-test-b:22
+      HOMELABDOCK_SSH_KNOWN_HOSTS: /run/ssh/known_hosts
+      HOMELABDOCK_SSH_IDENTITY: /run/ssh/id_ed25519
       HOMELABDOCK_DATA_DIR: /data
       HOMELABDOCK_PROC_ROOT: /proc
       HOMELABDOCK_LOG_FILES: /e2e.log
     volumes:
       - e2e-us-data:/data
       - ${HOMELABDOCK_E2E_US_LOG:?Set the e2e client log path}:/e2e.log:ro
+      - e2e-client-ssh:/run/ssh:ro
     depends_on:
       server:
         condition: service_healthy
+      client-ssh-init:
+        condition: service_completed_successfully
 
 volumes:
   e2e-data:
   e2e-git-remote:
   e2e-cn-data:
   e2e-us-data:
+  e2e-client-ssh:

@@ -2,15 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	hdclient "github.com/Nigh/HomeLabDock/internal/client"
+	"github.com/Nigh/HomeLabDock/internal/protocol"
 )
 
 func TestAuthenticatedRefreshRunsClientCollectors(t *testing.T) {
@@ -28,7 +31,11 @@ func TestAuthenticatedRefreshRunsClientCollectors(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client, err := hdclient.New(hdclient.Config{ServerURL: origin.URL, Name: "refresh-node", SSH: "127.0.0.1:22", DataDir: t.TempDir(), Token: enrollment, MetricsInterval: 50 * time.Millisecond, NetworkDiscovery: true}, nilLogger())
+	client, err := hdclient.New(hdclient.Config{
+		ServerURL: origin.URL, Name: "refresh-node", SSH: "127.0.0.1:22",
+		DataDir: t.TempDir(), Token: enrollment, MetricsInterval: 50 * time.Millisecond,
+		DockerSocket: filepath.Join(t.TempDir(), "missing.sock"), NetworkDiscovery: true,
+	}, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +52,27 @@ func TestAuthenticatedRefreshRunsClientCollectors(t *testing.T) {
 		observations, observationErr := app.hub.Discoveries(nodeID)
 		return observationErr == nil && len(observations) == 1
 	})
+	capRequest, _ := http.NewRequest(http.MethodGet, origin.URL+"/api/nodes", nil)
+	capRequest.Header.Set("Authorization", "Bearer "+admin)
+	capResponse, capErr := http.DefaultClient.Do(capRequest)
+	if capErr != nil {
+		t.Fatal(capErr)
+	}
+	defer capResponse.Body.Close()
+	if capResponse.StatusCode != http.StatusOK {
+		t.Fatalf("node capability status = %d", capResponse.StatusCode)
+	}
+	var nodeList struct {
+		Nodes []struct {
+			Features []string `json:"features"`
+		} `json:"nodes"`
+	}
+	if err = json.NewDecoder(capResponse.Body).Decode(&nodeList); err != nil {
+		t.Fatal(err)
+	}
+	if len(nodeList.Nodes) != 1 || !protocol.HasFeature(nodeList.Nodes[0].Features, protocol.CapabilityServiceActionDockerStart) {
+		t.Fatalf("node capabilities = %+v", nodeList.Nodes)
+	}
 	observations, err := app.hub.Discoveries(nodeID)
 	if err != nil || len(observations) != 1 {
 		t.Fatalf("initial discovery unavailable: %v", err)

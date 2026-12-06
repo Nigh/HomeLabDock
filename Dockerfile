@@ -42,6 +42,9 @@ VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/homelabdock-server"]
 
 FROM runtime AS client
+USER root
+RUN apk add --no-cache openssh-client
+USER 10001:10001
 COPY --from=build --chown=10001:10001 /out/client /usr/local/bin/homelabdock-client
 COPY --from=build --chown=10001:10001 /out/labctl /usr/local/bin/labctl
 VOLUME ["/data"]

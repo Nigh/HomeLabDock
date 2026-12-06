@@ -21,6 +21,10 @@ Docker, systemd, PM2, and configured process CPU/memory samples are stored separ
 
 Compose containers get a stable candidate identity from project, service, and replica labels. Standalone containers use a stable name identity; containers without names fall back to the Docker runtime ID. A redeploy of an unnamed standalone container can therefore appear as a new candidate. Observations are not silently converted into declared services or connections. Operators can compare them with `inventory/services.yaml` and add explicit declarations when appropriate.
 
+## Guarded Docker and PM2 actions
+
+The Host detail panel offers `start`, `stop`, and `restart` only for Docker containers or processes from configured direct PM2 homes, and only when the Client negotiated the matching capability. The Server and Client each require a fresh, healthy collector observation that uniquely identifies the service and confirms its current state. `start` is allowed for created, exited, or dead services; `stop` and `restart` are allowed only while running. Docker requests target the exact observed container ID; PM2 invokes the fixed `pm2` executable with the observed numeric process ID and configured `PM2_HOME`. PM2 snapshot mode, systemd, and native-process candidates are read-only. Actions do not edit declared inventory or accept arbitrary commands, and another action stays disabled until a later discovery observation arrives.
+
 ## Optional systemd discovery
 
 Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units` and unit-file enablement from `systemctl list-unit-files`. Candidates include unit name, active/substate, description, and unit-file state (`enabled`, `disabled`, `static`, `masked`, and other systemd states) with a stable ID derived from the unit name. Set `HOMELABDOCK_SYSTEMD_USER_DISCOVERY=true` to also query the Client process user's manager; user services are labelled `user/<unit>` to distinguish them from system units. This requires an available D-Bus session for the Client's effective user. To observe other accounts while keeping the Docker Client unprivileged, use the root-owned host snapshot helper below. For up to 32 sampled units per manager each minute, HomeLabDock reads systemd's `NRestarts` property; for running units it also reads `CPUUsageNSec` and `MemoryCurrent`. Larger sets rotate between samples. CPU is the change in cumulative cgroup CPU time since the prior observation, expressed as percent of one logical CPU. CPU history starts after the second sample, and memory/CPU values can be unavailable on systems without the corresponding cgroup accounting. HomeLabDock reads unit metadata only and never reads unit file contents or runs service actions. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.
@@ -199,7 +203,39 @@ volumes:
 
 The collector accepts at most 16 regular files of at most 1 MiB each. It reads common client `serverAddr`, `serverPort`, and `proxies` fields and server bind/vhost ports (including frps's default control port 7000). Legacy INI files support the common server fields and proxy sections, including `user` name prefixes. INI is deprecated by upstream FRP; use TOML, YAML, or JSON for new configurations. The collector does not expand INI includes or TOML `includes` globs. It records proxy type, local endpoint, configured remote port, and configured domains as separate `configured` candidates. Authentication fields and unrelated config values are not copied into discovery snapshots. A candidate describes configuration only; it does not verify that `frpc` or `frps` is running, that a tunnel is active, or that a forwarded endpoint is reachable.
 
-The collector does not inspect FRP process state. When Runtime discovery is enabled, the topology may draw a dashed configuration-evidence edge from an FRP client candidate to a declared host whose name, hostname, or address uniquely matches `serverAddr`. Ambiguous or unmatched targets are omitted. The edge includes the configured remote and local ports where available, but does not prove that the target runs FRPS, that a tunnel is active, or that forwarded traffic works. Declare verified client-to-server and forwarding relationships in `connections.yaml` when they should persist independently of discovery. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).
+The collector does not inspect FRP process state. When Runtime discovery is enabled, the topology may draw a dashed configuration-evidence edge from an FRP client candidate directly to a uniquely matched enrolled Client using the target Client's name, hostname, or address. Unmatched or ambiguous targets appear as external endpoints. The edge includes configured remote and local ports where available, but does not prove that the target runs FRPS, that a tunnel is active, or that forwarded traffic works. Declare verified client-to-server and forwarding relationships in `connections.yaml` when they should persist independently of discovery. The supported fields follow the upstream [configuration format guide](https://gofrp.org/en/docs/features/common/configure/) and [proxy reference](https://gofrp.org/en/docs/reference/proxy/).
+
+## Optional Docker Caddy route discovery
+
+`HOMELABDOCK_CADDY_ADMIN_URL` is empty by default. Set it to `unix:///run/caddy-admin/caddy.sock` to enable the built-in collector for Docker-hosted Caddy. Configure Caddy's Admin API to use a Unix socket:
+
+```caddyfile
+{
+    admin unix//run/caddy-admin/caddy.sock
+}
+```
+
+Share the socket directory between the Caddy and Client containers:
+
+```yaml
+# Caddy service
+volumes:
+  - /run/homelabdock/caddy-admin:/run/caddy-admin
+```
+
+```yaml
+# HomeLabDock Client service
+environment:
+  HOMELABDOCK_CADDY_ADMIN_URL: unix:///run/caddy-admin/caddy.sock
+volumes:
+  - /run/homelabdock/caddy-admin:/run/caddy-admin:ro
+```
+
+Make the directory writable by the Caddy process and the socket connectable by the Client. The Client sends only `GET /config/`, uses a five-second timeout, rejects redirects, and reads at most 4 MiB. The socket itself grants full Caddy Admin API authority: a read-only bind mount does not restrict API methods, and a compromised Client could change Caddy configuration. Only share it with a trusted Client; do not expose an Admin TCP port or share the socket with untrusted containers. This collector does not scan host-installed Caddy, read the Caddyfile, or execute Caddy lifecycle/configuration actions.
+
+The collector reports active HTTP `reverse_proxy` routes with explicit DNS host matchers, listener ports, and static upstream addresses. A single simple upstream hostname is treated as a possible Docker Compose service alias; the topology links it only when Docker discovery finds exactly one matching service on the same Client. Multiple or unresolved upstreams remain unlinked and are shown as upstream targets. Dynamic upstreams are reported without a Docker mapping. At most 100 route candidates and 64 nested route levels are processed; larger results set the service-details-truncated flag. Only extracted route evidence is uploaded; the raw Caddy config is not retained. Caddy routes older than three minutes are marked stale. These are configuration observations, not proof of route traffic, container health, or successful forwarding.
+
+Other custom `DiscoveryPlugin` implementations remain available through `client.Config.Plugins`.
 
 ## Optional network socket observations
 

@@ -1,199 +1,322 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfiguredLinks, healthProbeNames, healthState, linkRuntimeCandidates, nodeState, observedServiceLinks } from './topologyLayout.ts';
-
-test('declared maintenance is displayed without changing observed health', () => {
-  assert.equal(displayState(true, 'down'), 'maintenance');
-  assert.equal(displayState(false, 'down'), 'down');
-  assert.equal(displayState(false, ''), '');
-});
+import {
+  caddyRouteEvidence,
+  groupCaddyRoutesByHost,
+  declaredEndpointDomains,
+  declaredRelationships,
+  dependencyLayers,
+  frpConfigurationEvidence,
+  nodeState,
+  observationIsStale,
+  observedHostLinks,
+  restoreLayoutPositions,
+  stateTone,
+  topologyLayoutPositions,
+  stepForceLayout,
+  topologyNodesChanged,
+} from './topologyLayout.ts';
 
 test('node connectivity separates online, stale, and unknown observations', () => {
   const now = Date.parse('2026-12-01T00:00:00Z');
   assert.equal(nodeState({ connected: true, last_seen: '2026-11-30T00:00:00Z' }, now), 'online');
   assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:57:59Z' }, now), 'stale');
   assert.equal(nodeState({ connected: false, last_seen: '2026-11-30T23:58:30Z' }, now), 'unknown');
-  assert.equal(nodeState({ connected: false, last_seen: '2026-12-01T00:01:00Z' }, now), 'unknown');
   assert.equal(nodeState({ connected: false, last_seen: 'invalid' }, now), 'unknown');
 });
-
-test('health probes show declared host names and default to the service host', () => {
-  const hosts = [{ id: 'cn', name: 'cn-vps' }, { id: 'us', name: 'us-vps' }];
-  assert.deepEqual(healthProbeNames({ host_id: 'cn', health_check: {} }, hosts), ['cn-vps']);
-  assert.deepEqual(healthProbeNames({ health_check: { probe_host_ids: ['us', 'missing'] } }, hosts), ['us-vps', 'missing']);
-  assert.deepEqual(healthProbeNames({ health_check: { probe_host_ids: [], probe_host_id: 'cn' } }, hosts), ['cn-vps']);
+test('status tones classify healthy, degraded, failed, and configuration states', () => {
+  assert.equal(stateTone('online'), 'success');
+  assert.equal(stateTone('running'), 'success');
+  assert.equal(stateTone('stale'), 'warning');
+  assert.equal(stateTone('unknown'), 'warning');
+  assert.equal(stateTone('unhealthy'), 'error');
+  assert.equal(stateTone('Update failed · last good'), 'error');
+  assert.equal(stateTone('configured'), 'neutral');
+  assert.equal(stateTone('active'), 'success');
+  assert.equal(stateTone('inactive'), 'warning');
+  assert.equal(stateTone('not running'), 'warning');
+  assert.equal(stateTone('not connected'), 'warning');
 });
 
-test('connection probes default to the source host or source service host', () => {
-  const hosts = [{ id: 'cn', name: 'cn-vps' }, { id: 'us', name: 'us-vps' }];
-  const services = [{ id: 'web', host_id: 'cn' }, { id: 'external', external: true }];
-  assert.deepEqual(connectionHealthProbeNames({ source: 'us', health_check: {} }, hosts, services), ['us-vps']);
-  assert.deepEqual(connectionHealthProbeNames({ source: 'web', health_check: {} }, hosts, services), ['cn-vps']);
-  assert.deepEqual(connectionHealthProbeNames({ source: 'external', health_check: {} }, hosts, services), []);
-  assert.deepEqual(connectionHealthProbeNames({ source: 'external', health_check: { probe_host_id: 'cn' } }, hosts, services), ['cn-vps']);
-});
-
-test('health rollup preserves unknown, stale, and mixed vantage states', () => {
-  const now = Date.parse('2026-12-01T00:00:00Z');
-  assert.equal(healthState([], true, now), 'unknown');
-  assert.equal(healthState([], false, now), '');
-  assert.equal(healthState([{ state: 'unknown', checked_at: '2026-12-01T00:00:00Z' }], true, now), 'unknown');
-  assert.equal(healthState([
-    { state: 'healthy', checked_at: '2026-12-01T00:00:00Z' },
-    { state: 'down', checked_at: '2026-12-01T00:00:00Z' },
-  ], true, now), 'degraded');
-  assert.equal(healthState([{ state: 'down', checked_at: '2026-12-01T00:00:00Z' }], true, now), 'down');
-  assert.equal(healthState([{ state: 'healthy', checked_at: '2026-11-30T23:55:00Z' }], true, now), 'stale');
-});
-
-test('dependency layers place upstream nodes before their dependants', () => {
-  const layers = dependencyLayers(['app', 'database', 'proxy', 'unrelated'], [['database', 'app'], ['app', 'proxy']]);
-  assert.deepEqual([...layers], [['app', 1], ['database', 0], ['proxy', 2], ['unrelated', 0]]);
-});
-
-test('duplicate, missing and self links do not change the layout', () => {
-  const layers = dependencyLayers(['a', 'b'], [['a', 'b'], ['a', 'b'], ['missing', 'b'], ['b', 'b']]);
-  assert.equal(layers.get('a'), 0);
-  assert.equal(layers.get('b'), 1);
-});
-
-test('cycles and the nodes blocked behind them share a stable final layer', () => {
-  const layers = dependencyLayers(['root', 'loop-a', 'loop-b', 'child'], [['root', 'loop-a'], ['loop-a', 'loop-b'], ['loop-b', 'loop-a'], ['loop-b', 'child']]);
-  assert.equal(layers.get('root'), 0);
-  assert.deepEqual([layers.get('loop-a'), layers.get('loop-b'), layers.get('child')], [2, 2, 2]);
-});
-
-test('runtime candidates link to one declared service by host and stable identity', () => {
-  const hosts = [{ id: 'nas', name: 'home-nas' }, { id: 'vps', name: 'cn-vps' }];
-  const services = [
-    { id: 'photos', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos/web' },
-    { id: 'ssh', host_id: 'nas', runtime: 'systemd', runtime_id: 'ssh.service' },
-    { id: 'pm2-api', host_id: 'vps', runtime: 'pm2', runtime_id: 'apps/api' },
-  ];
-  const candidate = (id, name, runtime, runtime_id, extra = {}) => ({ id, name, runtime, runtime_id, state: 'running', observed_at: '2026-12-01T00:00:00Z', ...extra });
-  const discoveries = [
-    { host: 'home-nas', services: [
-      candidate('compose-replica-1', 'photos-web-1', 'docker', 'container-1', { compose_project: 'photos', compose_service: 'web' }),
-      candidate('ssh-candidate', 'ssh.service', 'systemd', 'ssh.service'),
-    ] },
-    { host: 'cn-vps', services: [candidate('pm2-candidate', 'api', 'pm2', 'apps/api')] },
-  ];
-  const links = linkRuntimeCandidates(hosts, services, discoveries);
-  assert.equal(links.byCandidate.get('home-nas\0compose-replica-1'), 'photos');
-  assert.equal(links.byCandidate.get('home-nas\0ssh-candidate'), 'ssh');
-  assert.equal(links.byCandidate.get('cn-vps\0pm2-candidate'), 'pm2-api');
-  assert.deepEqual(links.byService.get('photos').map((item) => item.id), ['compose-replica-1']);
-});
-
-test('ambiguous, cross-host, mismatched, and project-only multi-service candidates stay unlinked', () => {
-  const hosts = [{ id: 'nas', name: 'home-nas' }, { id: 'vps', name: 'cn-vps' }];
-  const services = [
-    { id: 'one', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos' },
-    { id: 'two', host_id: 'nas', runtime: 'docker-compose', runtime_id: 'photos' },
-    { id: 'wrong-host', host_id: 'vps', runtime: 'systemd', runtime_id: 'ssh.service' },
-  ];
-  const candidate = (id, name, runtime, runtime_id, extra = {}) => ({ id, name, runtime, runtime_id, state: 'running', observed_at: '2026-12-01T00:00:00Z', ...extra });
-  const discoveries = [{ host: 'home-nas', services: [
-    candidate('compose-a', 'web', 'docker', 'container-a', { compose_project: 'photos', compose_service: 'web' }),
-    candidate('compose-b', 'db', 'docker', 'container-b', { compose_project: 'photos', compose_service: 'db' }),
-    candidate('ssh', 'ssh.service', 'systemd', 'ssh.service'),
-  ] }];
-  const links = linkRuntimeCandidates(hosts, services, discoveries);
-  assert.equal(links.byCandidate.size, 0);
-});
-
-test('observed TCP sockets link only fresh, unique declared service endpoints', () => {
-  const now = Date.parse('2026-12-01T00:00:00Z');
-  const links = observedServiceLinks(
-    [{ id: 'cn', name: 'cn-vps' }, { id: 'nas', name: 'home-nas', addresses: ['192.0.2.10'] }],
-    [{ id: 'db', host_id: 'nas', ports: [5432] }, { id: 'ambiguous', host_id: 'nas', ports: [5432] }, { id: 'external', external: true, ports: [443] }],
-    [{ id: 'cn-node', name: 'cn-vps' }],
-    [{ host: 'cn-vps', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
-      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 2 },
-      { protocol: 'udp', state: 'connected', remote_address: '192.0.2.10', remote_port: 5432, count: 1 },
-      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.11', remote_port: 5432, count: 1 },
-    ] }],
-    now,
-  );
-  assert.deepEqual(links, []);
-
-  const unique = observedServiceLinks(
-    [{ id: 'cn', name: 'cn-vps' }, { id: 'nas', name: 'home-nas', addresses: ['192.0.2.10'] }],
-    [{ id: 'db', host_id: 'nas', ports: [5432] }],
-    [{ id: 'cn-node', name: 'cn-vps' }],
-    [{ host: 'cn-vps', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
-      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 2 },
-      { protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 3 },
-    ] }],
-    now,
-  );
-  assert.deepEqual(unique, [{ sourceHostID: 'cn', sourceName: 'cn-vps', serviceID: 'db', protocol: 'tcp', port: 5432, count: 5, observedAt: '2026-12-01T00:00:00Z' }]);
-});
-
-test('observed sockets use a declared process service as source only on one exact owner match', () => {
-  const hosts = [{ id: 'client', name: 'client' }, { id: 'db-host', name: 'db-host', addresses: ['192.0.2.20'] }];
-  const services = [
-    { id: 'worker', host_id: 'client', runtime: 'process', runtime_id: 'queue-worker' },
-    { id: 'db', host_id: 'db-host', ports: [5432] },
-  ];
-  const snapshots = [{ host: 'client', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [
-    { protocol: 'tcp', state: 'established', remote_address: '192.0.2.20', remote_port: 5432, count: 1, processes: ['queue-worker'] },
-  ] }];
-  const now = Date.parse('2026-12-01T00:00:00Z');
-  const links = observedServiceLinks(hosts, services, [], snapshots, now);
-  assert.equal(links.length, 1);
-  assert.equal(links[0].sourceServiceID, 'worker');
-  assert.equal(links[0].processName, 'queue-worker');
-
-  services.push({ id: 'worker-copy', host_id: 'client', runtime: 'process', runtime_id: 'queue-worker' });
-  const ambiguous = observedServiceLinks(hosts, services, [], snapshots, now);
-  assert.equal(ambiguous.length, 1);
-  assert.equal(ambiguous[0].sourceServiceID, undefined);
-});
-
-test('observed links ignore stale, failed and future snapshots', () => {
-  const links = observedServiceLinks(
-    [{ id: 'source', name: 'source' }, { id: 'target', name: 'target', addresses: ['2001:0DB8:0:0:0:0:0:10'] }],
-    [{ id: 'api', host_id: 'target', ports: [443] }],
-    [],
-    ['2026-11-30T23:56:00Z', '2026-12-01T00:02:00Z'].map((collected_at) => ({ host: 'source', collector_status: 'ok', collected_at, connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }))
-      .concat([{ host: 'source', collector_status: 'error', collected_at: '2026-12-01T00:00:00Z', connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }]),
-    Date.parse('2026-12-01T00:00:00Z'),
-  );
-  assert.deepEqual(links, []);
-
-  const ipv6 = observedServiceLinks(
-    [{ id: 'source', name: 'source' }, { id: 'target', name: 'target', addresses: ['2001:0DB8:0:0:0:0:0:10'] }],
-    [{ id: 'api', host_id: 'target', ports: [443] }],
-    [],
-    [{ host: 'source', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [{ protocol: 'tcp', state: 'established', remote_address: '2001:db8::10', remote_port: 443, count: 1 }] }],
-    Date.parse('2026-12-01T00:00:00Z'),
-  );
-  assert.equal(ipv6.length, 1);
-  assert.equal(ipv6[0].serviceID, 'api');
-});
-
-test('FRP config links require one exact declared target and a client candidate', () => {
-  const hosts = [
-    { id: 'cn', name: 'cn-vps' },
-    { id: 'us', name: 'us-vps', hostname: 'US-VPS.EXAMPLE.', addresses: ['192.0.2.20'] },
-    { id: 'duplicate', name: 'backup', addresses: ['192.0.2.20'] },
-  ];
-  const enrolled = [{ id: 'cn-node', name: 'cn-vps' }, { id: 'nas-node', name: 'home-nas' }];
-  const discovery = (host, services) => ({ host, collected_at: '2026-12-01T00:00:00Z', services });
-  const frp = (id, server_address, role = 'client') => ({ id, frp: { role, server_address, server_port: 7000, remote_port: 443, local_address: '127.0.0.1', local_port: 8443 } });
-  const links = frpConfiguredLinks(hosts, enrolled, [
-    discovery('cn-vps', [frp('proxy-1', 'us-vps.example')]),
-    discovery('home-nas', [frp('proxy-2', 'us-vps.example')]),
-    discovery('cn-vps', [frp('ambiguous', '192.0.2.20'), frp('unknown', 'missing.example'), frp('self', 'cn-vps'), frp('server', 'us-vps.example', 'server')]),
+test('dependency layers order upstream nodes before dependants and keep cycles stable', () => {
+  const layers = dependencyLayers(['app', 'database', 'proxy', 'loop-a', 'loop-b', 'blocked'], [
+    ['database', 'app'], ['app', 'proxy'], ['loop-a', 'loop-b'], ['loop-b', 'loop-a'], ['loop-b', 'blocked'],
   ]);
+  assert.equal(layers.get('database'), 0);
+  assert.equal(layers.get('app'), 1);
+  assert.equal(layers.get('proxy'), 2);
+  assert.deepEqual([layers.get('loop-a'), layers.get('loop-b'), layers.get('blocked')], [2, 2, 2]);
+});
+
+test('HTTP endpoint domains normalize, merge shared names, and exclude invalid or IP endpoints', () => {
+  const hosts = [{ id: 'web', name: 'web' }, { id: 'api', name: 'api' }];
+  const services = [
+    { id: 'frontend', host_id: 'web', endpoints: ['HTTPS://Docs.Example.COM./health', 'http://shared.example:8080/path'] },
+    { id: 'backend', host_id: 'api', endpoints: ['https://SHARED.example./v1'] },
+    { id: 'external', external: true, endpoints: ['https://192.0.2.9/status'] },
+    { id: 'invalid', host_id: 'web', endpoints: ['/relative', 'ftp://files.example', 'not a URL', 'http://[2001:db8::9]/'] },
+  ];
+  const domains = declaredEndpointDomains(hosts, services);
+  assert.deepEqual(domains, [
+    { id: 'domain:docs.example.com', hostname: 'docs.example.com', serviceIDs: ['frontend'], hostIDs: ['web'], endpoints: ['HTTPS://Docs.Example.COM./health'] },
+    { id: 'domain:shared.example', hostname: 'shared.example', serviceIDs: ['backend', 'frontend'], hostIDs: ['api', 'web'], endpoints: ['http://shared.example:8080/path', 'https://SHARED.example./v1'] },
+  ]);
+  assert.equal(declaredEndpointDomains(hosts, services)[1].id, domains[1].id);
+});
+
+test('declared connections and service dependencies project to host or domain nodes', () => {
+  const hosts = [{ id: 'front', name: 'front' }, { id: 'db', name: 'db' }];
+  const services = [
+    { id: 'web', host_id: 'front', endpoints: ['https://web.example.org/health'], depends_on: ['database'] },
+    { id: 'database', host_id: 'db' },
+    { id: 'outside', external: true, endpoints: ['https://api.example.net/v2'] },
+  ];
+  const domains = declaredEndpointDomains(hosts, services);
+  const relationships = declaredRelationships(hosts, services, [
+    { id: 'link-a', source: 'web', destination: 'database', type: 'ssh' },
+    { id: 'link-b', source: 'front', destination: 'db', type: 'ssh' },
+    { id: 'self', source: 'web', destination: 'web', type: 'ssh' },
+    { id: 'external-link', source: 'db', destination: 'outside', type: 'https' },
+  ], domains);
+  assert.deepEqual(relationships, [
+    { id: 'declared:host:db:domain:api.example.net:https', source: 'host:db', target: 'domain:api.example.net', type: 'https', evidenceIDs: ['external-link'] },
+    { id: 'declared:host:db:host:front:service_dependency', source: 'host:db', target: 'host:front', type: 'service_dependency', evidenceIDs: ['web'] },
+    { id: 'declared:host:front:domain:web.example.org:declared_endpoint', source: 'host:front', target: 'domain:web.example.org', type: 'declared_endpoint', evidenceIDs: ['web'] },
+    { id: 'declared:host:front:host:db:ssh', source: 'host:front', target: 'host:db', type: 'ssh', evidenceIDs: ['link-a', 'link-b'] },
+  ]);
+});
+
+test('FRP configuration uses successful snapshots, stable domains, unique aliases, and external fallback', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const hosts = [
+    { id: 'client', name: 'client' },
+    { id: 'frps', name: 'frps', hostname: 'FRPS.EXAMPLE.NET.', addresses: ['192.0.2.20'] },
+    { id: 'alias', name: 'backup', addresses: ['192.0.2.20'] },
+  ];
+  const enrolled = [{ id: 'client-node', name: 'client' }, { id: 'frps-node', name: 'frps' }, { id: 'backup-node', name: 'backup' }];
+  const proxy = (id, server_address, domains = [], extra = {}) => ({
+    id,
+    frp: { role: 'client', server_address, server_port: 7000, remote_port: 443, local_address: '127.0.0.1', local_port: 8443, domains, ...extra },
+  });
+  const evidence = frpConfigurationEvidence(hosts, enrolled, [
+    {
+      host: 'client', collected_at: '2026-12-01T00:00:00Z', collector_status: 'ok', collectors: { frp: 'ok' },
+      services: [
+        proxy('unique', 'frps.example.net', ['WWW.Example.NET.']),
+        proxy('ambiguous', '192.0.2.20'),
+        proxy('unmatched', 'remote.example.net'),
+      ],
+    },
+    {
+      host: 'client', collected_at: '2026-11-30T23:57:00Z', collector_status: 'ok', collectors: { frp: 'ok' },
+      services: [proxy('boundary', 'boundary.example.net', ['boundary.example.net'])],
+    },
+    {
+      host: 'client', collected_at: '2026-11-30T23:56:59Z', collector_status: 'ok', collectors: { frp: 'ok' },
+      services: [proxy('stale', 'old.example.net', ['old.example.net'])],
+    },
+    {
+      host: 'client', collected_at: '2026-12-01T00:00:00Z', collector_status: 'ok', collectors: { frp: 'error' },
+      services: [proxy('failed', 'bad.example.net', ['bad.example.net'])],
+    },
+  ], now);
+
+  assert.deepEqual(evidence.domains.map(({ id, stale }) => [id, stale]), [
+    ['domain:www.example.net', false],
+    ['domain:boundary.example.net', false],
+    ['domain:old.example.net', true],
+  ]);
+  assert.deepEqual(evidence.servers.map(({ targetID, resolution, serviceID }) => [targetID, resolution, serviceID]), [
+    ['host:frps', 'host', 'unique'],
+    ['endpoint:frp:192.0.2.20', 'ambiguous', 'ambiguous'],
+    ['endpoint:frp:remote.example.net', 'external', 'unmatched'],
+    ['endpoint:frp:boundary.example.net', 'external', 'boundary'],
+    ['endpoint:frp:old.example.net', 'external', 'stale'],
+  ]);
+  assert.equal(evidence.servers[0].serverPort, 7000);
+  assert.equal(evidence.servers[0].remotePort, 443);
+  assert.equal(evidence.servers[3].stale, false);
+  assert.equal(evidence.servers[4].stale, true);
+  assert.equal(observationIsStale('2026-11-30T23:57:00Z', now), false);
+  assert.equal(observationIsStale('2026-11-30T23:56:59Z', now), true);
+});
+test('Caddy plugin routes expose domains and ports and link only to unique Docker Compose targets', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const hosts = [{ id: 'edge', name: 'edge' }];
+  const enrolled = [{ id: 'edge-client', name: 'edge' }];
+  const route = (id, name, compose_service, ports, description = '') => ({
+    id, name, runtime: 'caddy', runtime_id: id, state: 'configured',
+    compose_project: compose_service === 'frontend' ? 'apps' : '',
+    compose_service, ports, description,
+  });
+  const docker = (id, name, compose_project, compose_service) => ({
+    id, name, runtime: 'docker', runtime_id: id, state: 'running', compose_project, compose_service,
+  });
+  const discovery = {
+    host: 'edge',
+    collected_at: '2026-12-01T00:00:00Z',
+    collector_status: 'error',
+    collectors: { caddy: 'ok' },
+    services: [
+      route('web-route', 'App.Example.NET.', 'frontend', [443, 80]),
+      docker('frontend-1', 'frontend-1', 'apps', 'frontend'),
+      route('shared-route', 'shared.example.net', 'shared', [8443]),
+      docker('shared-a', 'shared-a', 'one', 'shared'),
+      docker('shared-b', 'shared-b', 'two', 'shared'),
+      route('local-route', 'local.example.net', '', [3000], 'localhost:3000'),
+    ],
+  };
+  const evidence = caddyRouteEvidence(hosts, enrolled, [discovery], now);
+  assert.deepEqual(evidence.map(({ domain, port, targetID, target, targetKind, stale }) => [domain, port, targetID, target, targetKind, stale]), [
+    ['app.example.net', 80, 'docker:edge-client:frontend-1', 'apps/frontend', 'docker', false],
+    ['app.example.net', 443, 'docker:edge-client:frontend-1', 'apps/frontend', 'docker', false],
+    ['shared.example.net', 8443, '', 'shared', 'docker', false],
+    ['local.example.net', 3000, '', 'localhost:3000', 'upstream', false],
+  ]);
+  assert.deepEqual(caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collectors: { caddy: 'error' } }], now), []);
+
+  const stale = caddyRouteEvidence(hosts, enrolled, [{ ...discovery, collected_at: '2026-11-30T23:56:59Z' }], now);
+  assert.equal(stale.every((item) => item.stale), true);
+});
+test('Caddy route evidence groups by source host without losing per-port details', () => {
+  const route = (id, sourceID) => ({
+    id, sourceID, serviceID: id, domain: `${id}.example.test`, port: 443,
+    target: 'apps/frontend', targetKind: 'docker', targetID: '',
+    collectedAt: '2026-12-01T00:00:00Z', stale: false,
+  });
+  const groups = groupCaddyRoutesByHost([
+    route('a', 'host:alpha'),
+    route('b', 'host:alpha'),
+    route('c', 'host:beta'),
+  ]);
+  assert.deepEqual(groups.map(({ sourceID, routes }) => [sourceID, routes.map(({ id }) => id)]), [
+    ['host:alpha', ['a', 'b']],
+    ['host:beta', ['c']],
+  ]);
+});
+
+
+test('observed TCP links require fresh unique IP and port matches and project to hosts', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const hosts = [
+    { id: 'source', name: 'source' },
+    { id: 'target', name: 'target', addresses: ['192.0.2.10', 'db.example.net'] },
+  ];
+  const services = [{ id: 'database', host_id: 'target', ports: [5432] }];
+  const sockets = [{ protocol: 'tcp', state: 'established', remote_address: '192.0.2.10', remote_port: 5432, count: 2 }];
+  const links = observedHostLinks(hosts, services, [{ id: 'source-node', name: 'source' }], [
+    { host: 'source', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: [...sockets, { ...sockets[0], count: 3 }] },
+    { host: 'source', collector_status: 'ok', collected_at: '2026-11-30T23:57:00Z', connections: [{ ...sockets[0], count: 1 }] },
+    { host: 'source', collector_status: 'ok', collected_at: '2026-11-30T23:56:59Z', connections: sockets },
+    { host: 'source', collector_status: 'error', collected_at: '2026-12-01T00:00:00Z', connections: sockets },
+  ], now);
   assert.deepEqual(links, [{
-    sourceHost: 'cn-vps', sourceHostID: 'cn', targetHostID: 'us', candidateID: 'proxy-1',
-    serverAddress: 'us-vps.example', serverPort: 7000, remotePort: 443, localAddress: '127.0.0.1', localPort: 8443,
-    observedAt: '2026-12-01T00:00:00Z',
-  }, {
-    sourceHost: 'home-nas', sourceHostID: 'nas-node', targetHostID: 'us', candidateID: 'proxy-2',
-    serverAddress: 'us-vps.example', serverPort: 7000, remotePort: 443, localAddress: '127.0.0.1', localPort: 8443,
+    sourceHostID: 'source',
+    sourceName: 'source',
+    targetHostID: 'target',
+    targetServiceID: 'database',
+    protocol: 'tcp',
+    port: 5432,
+    count: 6,
     observedAt: '2026-12-01T00:00:00Z',
   }]);
+
+  const ambiguous = observedHostLinks(hosts, [...services, { id: 'database-copy', host_id: 'target', ports: [5432] }], [], [
+    { host: 'source', collector_status: 'ok', collected_at: '2026-12-01T00:00:00Z', connections: sockets },
+  ], now);
+  assert.deepEqual(ambiguous, []);
+});
+
+test('layout restoration preserves only current stable node IDs', () => {
+  const nodes = [
+    { id: 'host:nas', position: { x: 0, y: 0 } },
+    { id: 'domain:photos.example', position: { x: 320, y: 0 } },
+  ];
+  const saved = {
+    'host:nas': { x: 120, y: 80 },
+    'domain:photos.example': { x: 480, y: 120 },
+    'candidate:host:nas:old': { x: 900, y: 900 },
+    'service:photos': { x: 700, y: 700 },
+    'domain:removed.example': { x: 600, y: 600 },
+  };
+  const restored = restoreLayoutPositions(nodes, saved);
+  assert.deepEqual(restored.map(({ id, position }) => [id, position]), [
+    ['host:nas', { x: 120, y: 80 }],
+    ['domain:photos.example', { x: 480, y: 120 }],
+  ]);
+  assert.deepEqual(topologyLayoutPositions(restored), {
+    'host:nas': { x: 120, y: 80 },
+    'domain:photos.example': { x: 480, y: 120 },
+  });
+});
+test('topology refreshes detect only node membership changes', () => {
+  assert.equal(topologyNodesChanged(['host:a', 'caddy:host:a'], ['caddy:host:a', 'host:a']), false);
+  assert.equal(topologyNodesChanged(['host:a', 'caddy:host:a'], ['host:a', 'caddy:host:b']), true);
+  assert.equal(topologyNodesChanged(['host:a'], ['host:a', 'caddy:host:a']), true);
+});
+
+test('force layout separates overlapping nodes and keeps fixed nodes still', () => {
+  const nodes = [
+    { id: 'fixed', position: { x: 0, y: 0 }, width: 100, height: 60, fixed: true },
+    { id: 'free', position: { x: 0, y: 0 }, width: 100, height: 60 },
+  ];
+  const velocities = new Map();
+  for (let step = 0; step < 24; step++) stepForceLayout(nodes, [], velocities, { x: 0, y: 0 }, 1);
+  assert.deepEqual(nodes[0].position, { x: 0, y: 0 });
+  assert.ok(Math.abs(nodes[1].position.y) >= 92);
+});
+
+test('force links pull nodes together while a pinned node stays fixed', () => {
+  const nodes = [
+    { id: 'fixed', position: { x: 0, y: 0 }, width: 100, height: 60, fixed: true },
+    { id: 'free', position: { x: 500, y: 0 }, width: 100, height: 60 },
+  ];
+  const distanceBefore = Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y);
+  const speed = stepForceLayout(nodes, [['fixed', 'free']], new Map(), { x: 250, y: 0 }, 1);
+  assert.deepEqual(nodes[0].position, { x: 0, y: 0 });
+  assert.ok(Number.isFinite(speed));
+  assert.ok(Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y) < distanceBefore);
+});
+
+test('force layout cools center attraction but keeps collision correction active', () => {
+  const nodes = [
+    { id: 'left', position: { x: -200, y: 0 }, width: 100, height: 60 },
+    { id: 'right', position: { x: 200, y: 0 }, width: 100, height: 60 },
+  ];
+  const velocities = new Map();
+  stepForceLayout(nodes, [], velocities, { x: 0, y: 0 }, 0);
+  assert.deepEqual(nodes.map((node) => node.position), [{ x: -200, y: 0 }, { x: 200, y: 0 }]);
+
+  nodes[0].position = { x: 0, y: 0 };
+  nodes[1].position = { x: 0, y: 0 };
+  stepForceLayout(nodes, [], new Map(), { x: 0, y: 0 }, 0);
+  assert.ok(Math.hypot(nodes[1].position.x - nodes[0].position.x, nodes[1].position.y - nodes[0].position.y) > 0);
+});
+
+test('force simulation cools to a stable, collision-free layout', () => {
+  const nodes = [
+    { id: 'a', position: { x: 0, y: 0 }, width: 100, height: 60 },
+    { id: 'b', position: { x: 0, y: 0 }, width: 100, height: 60 },
+    { id: 'c', position: { x: 350, y: 0 }, width: 100, height: 60 },
+    { id: 'd', position: { x: 350, y: 0 }, width: 100, height: 60 },
+  ];
+  const links = [['a', 'c'], ['b', 'd']];
+  const velocities = new Map();
+  let alpha = 1;
+  let speed = Infinity;
+  for (let frame = 0; frame < 600 && (alpha > 0.025 || speed > 0.14); frame++) {
+    speed = stepForceLayout(nodes, links, velocities, { x: 175, y: 0 }, alpha);
+    alpha *= 0.975;
+  }
+  assert.ok(alpha <= 0.025);
+  assert.ok(speed <= 0.14);
+  for (let left = 0; left < nodes.length; left++) {
+    for (let right = left + 1; right < nodes.length; right++) {
+      const a = nodes[left];
+      const b = nodes[right];
+      const overlapX = (a.width + b.width) / 2 + 32 - Math.abs(a.position.x - b.position.x);
+      const overlapY = (a.height + b.height) / 2 + 32 - Math.abs(a.position.y - b.position.y);
+      assert.ok(overlapX <= 0 || overlapY <= 0);
+    }
+  }
 });

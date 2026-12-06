@@ -39,25 +39,27 @@ const (
 )
 
 type Config struct {
-	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
-	SystemdDiscovery                                                             bool
-	SystemdUserDiscovery                                                         bool
-	DockerLogs                                                                   bool
-	PM2Logs                                                                      bool
-	SystemdSnapshot, SystemdUserSnapshot                                         string
-	JournalLogs                                                                  bool
-	NetworkDiscovery                                                             bool
-	PM2Homes                                                                     []string
-	PM2Snapshot                                                                  string
-	ProcessNames                                                                 []string
-	FRPConfigs                                                                   []string
-	LogFiles                                                                     []string
-	MetricsInterval                                                              time.Duration
-	MaxStreams                                                                   int
-	ReconnectMin, ReconnectMax                                                   time.Duration
-	HeartbeatInterval                                                            time.Duration
-	OfflineQueueMB                                                               int
-	UploadBatchSize                                                              int
+	ServerURL, Name, SSH, SSHKnownHosts, SSHIdentity, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
+	CaddyAdminURL                                                                                            string
+	SystemdDiscovery                                                                                         bool
+	SystemdUserDiscovery                                                                                     bool
+	DockerLogs                                                                                               bool
+	PM2Logs                                                                                                  bool
+	SystemdSnapshot, SystemdUserSnapshot                                                                     string
+	JournalLogs                                                                                              bool
+	NetworkDiscovery                                                                                         bool
+	PM2Homes                                                                                                 []string
+	PM2Snapshot                                                                                              string
+	ProcessNames                                                                                             []string
+	FRPConfigs                                                                                               []string
+	Plugins                                                                                                  []DiscoveryPlugin
+	LogFiles                                                                                                 []string
+	MetricsInterval                                                                                          time.Duration
+	MaxStreams                                                                                               int
+	ReconnectMin, ReconnectMax                                                                               time.Duration
+	HeartbeatInterval                                                                                        time.Duration
+	OfflineQueueMB                                                                                           int
+	UploadBatchSize                                                                                          int
 }
 type identity struct {
 	NodeName     string `json:"node_name"`
@@ -65,33 +67,39 @@ type identity struct {
 	PendingToken string `json:"pending_token,omitempty"`
 }
 type Client struct {
-	cfg                   Config
-	log                   *slog.Logger
-	tokenMu               sync.RWMutex
-	metricsMu             sync.Mutex
-	discoveryMu           sync.Mutex
-	healthCheckMu         sync.Mutex
-	refreshMu             sync.Mutex
-	refreshWG             sync.WaitGroup
-	token                 string
-	pendingToken          string
-	discoveryMetricOffset int
-	sem                   chan struct{}
-	metrics               *metrics.Collector
-	queue                 *metricQueue
-	serviceMetrics        *serviceMetricQueue
-	logQueue              *logQueue
-	fileLogs              *fileCollector
-	pm2Logs               *pm2LogCollector
-	dockerLogs            *dockerLogCollector
-	journalLogs           *journalLogCollector
-	docker                *discovery.Docker
-	systemd               *discovery.Systemd
-	pm2                   *discovery.PM2
-	process               *discovery.Process
-	frp                   *discovery.FRP
-	network               *discovery.Network
-	http                  *http.Client
+	cfg                    Config
+	log                    *slog.Logger
+	tokenMu                sync.RWMutex
+	metricsMu              sync.Mutex
+	discoveryMu            sync.Mutex
+	healthCheckMu          sync.Mutex
+	refreshMu              sync.Mutex
+	serviceActionMu        sync.Mutex
+	refreshWG              sync.WaitGroup
+	token                  string
+	pendingToken           string
+	discoveryMetricOffset  int
+	latestDiscovery        discovery.Snapshot
+	actionObservationAfter time.Time
+	sem                    chan struct{}
+	terminalSlots          chan struct{}
+	metrics                *metrics.Collector
+	queue                  *metricQueue
+	serviceMetrics         *serviceMetricQueue
+	logQueue               *logQueue
+	fileLogs               *fileCollector
+	pm2Logs                *pm2LogCollector
+	dockerLogs             *dockerLogCollector
+	journalLogs            *journalLogCollector
+	docker                 *discovery.Docker
+	systemd                *discovery.Systemd
+	pm2                    *discovery.PM2
+	process                *discovery.Process
+	frp                    *discovery.FRP
+	network                *discovery.Network
+	plugins                *pluginRegistry
+	negotiatedFeatures     []string
+	http                   *http.Client
 }
 
 func New(cfg Config, log *slog.Logger) (*Client, error) {
@@ -104,6 +112,9 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	if _, _, err = net.SplitHostPort(cfg.SSH); err != nil {
 		return nil, errors.New("SSH target must be host:port")
+	}
+	if err := validateTerminalSSHConfig(cfg); err != nil {
+		return nil, err
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = "./data"
@@ -180,7 +191,61 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if cfg.PM2Snapshot != "" {
 		pm2 = discovery.NewPM2Snapshot(cfg.PM2Snapshot)
 	}
-	return &Client{cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken, sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot), queue: newMetricQueue(cfg.DataDir, queueLimit), serviceMetrics: newServiceMetricQueue(cfg.DataDir, queueLimit), logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir), pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir), journalLogs: newJournalLogCollector(cfg.DataDir), docker: discovery.NewDocker(cfg.DockerSocket), systemd: discovery.NewSystemdWithSnapshots(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery, cfg.SystemdSnapshot, cfg.SystemdUserSnapshot), pm2: pm2, process: discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames), frp: discovery.NewFRP(cfg.FRPConfigs), network: discovery.NewNetwork(cfg.ProcRoot), http: &http.Client{Timeout: 10 * time.Second}}, nil
+	docker := discovery.NewDocker(cfg.DockerSocket)
+	systemd := discovery.NewSystemdWithSnapshots(cfg.SystemdDiscovery, cfg.SystemdUserDiscovery, cfg.SystemdSnapshot, cfg.SystemdUserSnapshot)
+	process := discovery.NewProcess(cfg.ProcRoot, cfg.ProcessNames)
+	frp := discovery.NewFRP(cfg.FRPConfigs)
+	network := discovery.NewNetwork(cfg.ProcRoot)
+	var caddyDiscovery *discovery.Caddy
+	if cfg.CaddyAdminURL != "" {
+		configured, err := discovery.NewCaddy(cfg.CaddyAdminURL)
+		if err != nil {
+			return nil, fmt.Errorf("configure Caddy discovery: %w", err)
+		}
+		caddyDiscovery = configured
+	}
+	plugins := newPluginRegistry()
+	for _, registration := range []struct {
+		name      string
+		enabled   bool
+		collector collector
+		actions   []string
+	}{
+		{name: "docker", enabled: cfg.DockerSocket != "", collector: docker, actions: lifecycleActions(cfg.DockerSocket != "")},
+		{name: "pm2", enabled: len(cfg.PM2Homes) != 0 || cfg.PM2Snapshot != "", collector: pm2, actions: lifecycleActions(len(cfg.PM2Homes) != 0)},
+		{name: "systemd", enabled: cfg.SystemdDiscovery || cfg.SystemdUserDiscovery || cfg.SystemdSnapshot != "" || cfg.SystemdUserSnapshot != "", collector: systemd},
+		{name: "process", enabled: len(cfg.ProcessNames) != 0, collector: process},
+		{name: "frp", enabled: len(cfg.FRPConfigs) != 0, collector: frp},
+		{name: "network", enabled: cfg.NetworkDiscovery, collector: network},
+		{name: "caddy", enabled: caddyDiscovery != nil, collector: caddyDiscovery},
+	} {
+		if !registration.enabled {
+			continue
+		}
+		plugin, err := newCollectorPlugin(registration.name, registration.collector, registration.actions)
+		if err != nil {
+			return nil, fmt.Errorf("register built-in discovery plugin: %w", err)
+		}
+		if err = plugins.register(plugin); err != nil {
+			return nil, fmt.Errorf("register built-in discovery plugin: %w", err)
+		}
+	}
+	for _, plugin := range cfg.Plugins {
+		if err := plugins.register(plugin); err != nil {
+			return nil, fmt.Errorf("register custom discovery plugin: %w", err)
+		}
+	}
+	return &Client{
+		cfg: cfg, log: log, token: cfg.Token, pendingToken: pendingToken,
+		sem: make(chan struct{}, cfg.MaxStreams), metrics: metrics.NewCollector(cfg.ProcRoot, cfg.FilesystemRoot),
+		terminalSlots: make(chan struct{}, maxTerminalSessions),
+		queue:         newMetricQueue(cfg.DataDir, queueLimit), serviceMetrics: newServiceMetricQueue(cfg.DataDir, queueLimit),
+		logQueue: newLogQueue(cfg.DataDir, queueLimit), fileLogs: newFileCollector(cfg.LogFiles, cfg.DataDir),
+		pm2Logs: newPM2LogCollector(pm2, cfg.DataDir), dockerLogs: newDockerLogCollector(cfg.DockerSocket, cfg.DataDir),
+		journalLogs: newJournalLogCollector(cfg.DataDir), docker: docker, systemd: systemd, pm2: pm2,
+		process: process, frp: frp, network: network, plugins: plugins,
+		http: &http.Client{Timeout: 10 * time.Second},
+	}, nil
 }
 
 func (c *Client) authToken() string {
@@ -312,7 +377,8 @@ func (c *Client) connect(ctx context.Context) error {
 	}
 	defer control.Close()
 	_ = control.SetDeadline(time.Now().Add(15 * time.Second))
-	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name, Features: []string{protocol.CapabilityRefresh}})
+	offeredFeatures := c.advertisedFeatures()
+	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name, Features: offeredFeatures})
 	if _, err = control.Write(append(hello, '\n')); err != nil {
 		return err
 	}
@@ -324,6 +390,15 @@ func (c *Client) connect(ctx context.Context) error {
 	if err = json.Unmarshal([]byte(line), &welcome); err != nil || welcome.Type != "welcome" || welcome.Version != protocol.Version {
 		return errors.New("server protocol handshake rejected")
 	}
+	if err = protocol.ValidateFeatures(welcome.Features); err != nil {
+		return errors.New("server protocol features rejected")
+	}
+	for _, feature := range welcome.Features {
+		if !protocol.HasFeature(offeredFeatures, feature) {
+			return errors.New("server negotiated an unoffered capability")
+		}
+	}
+	c.negotiatedFeatures = append([]string(nil), welcome.Features...)
 	if welcome.Token != "" {
 		if err = saveIdentity(c.cfg.DataDir, identity{NodeName: c.cfg.Name, Token: welcome.Token}); err != nil {
 			return fmt.Errorf("persist node credential: %w", err)
@@ -559,36 +634,15 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 	c.discoveryMu.Lock()
 	defer c.discoveryMu.Unlock()
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && c.cfg.SystemdSnapshot == "" && c.cfg.SystemdUserSnapshot == "" && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
-		return errors.Join(c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}), c.flushServiceMetricQueue(ctx))
+	if c.plugins.empty() {
+		snapshot := discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}
+		c.latestDiscovery = snapshot
+		return errors.Join(c.uploadDiscoveries(ctx, snapshot), c.flushServiceMetricQueue(ctx))
 	}
 	collectedAt := time.Now().UTC()
-	results := make([]discoveryResult, 0, 6)
-	if c.cfg.DockerSocket != "" {
-		snapshot, err := c.docker.Collect(ctx)
-		results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
-	}
-	if len(c.cfg.PM2Homes) != 0 || c.cfg.PM2Snapshot != "" {
-		snapshot, err := c.pm2.Collect(ctx)
-		results = append(results, discoveryResult{runtime: "pm2", snapshot: snapshot, err: err})
-	}
-	if c.cfg.SystemdDiscovery || c.cfg.SystemdUserDiscovery || c.cfg.SystemdSnapshot != "" || c.cfg.SystemdUserSnapshot != "" {
-		snapshot, err := c.systemd.Collect(ctx)
-		results = append(results, discoveryResult{runtime: "systemd", snapshot: snapshot, err: err})
-	}
-	if len(c.cfg.ProcessNames) != 0 {
-		snapshot, err := c.process.Collect(ctx)
-		results = append(results, discoveryResult{runtime: "process", snapshot: snapshot, err: err})
-	}
-	if len(c.cfg.FRPConfigs) != 0 {
-		snapshot, err := c.frp.Collect(ctx)
-		results = append(results, discoveryResult{runtime: "frp", snapshot: snapshot, err: err})
-	}
-	if c.cfg.NetworkDiscovery {
-		snapshot, err := c.network.Collect(ctx)
-		results = append(results, discoveryResult{snapshot: snapshot, err: err})
-	}
+	results := c.plugins.collect(ctx)
 	snapshot, nextMetricOffset := combineDiscoveryResultsAtOffset(collectedAt, c.discoveryMetricOffset, results...)
+	c.latestDiscovery = snapshot
 	var collectErr error
 	if snapshot.CollectorStatus == "error" {
 		collectErr = errors.New(snapshot.CollectorError)
@@ -919,7 +973,7 @@ func (c *Client) uploadMetrics(ctx context.Context, samples []metrics.Snapshot) 
 func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 	defer stream.Close()
 	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
-	var request [64]byte
+	var request [4096]byte
 	requestLength := 0
 	for {
 		var next [1]byte
@@ -936,7 +990,15 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 		requestLength++
 	}
 	line := string(request[:requestLength])
+	var terminalRequest protocol.TerminalOpenRequest
+	if json.Unmarshal([]byte(line), &terminalRequest) == nil && terminalRequest.Type == "terminal_open" {
+		_ = stream.SetDeadline(time.Time{})
+		return c.handleTerminalStream(ctx, stream, terminalRequest)
+	}
 	if line == protocol.CapabilityRefresh {
+		if !protocol.HasFeature(c.negotiatedFeatures, protocol.CapabilityRefresh) {
+			return json.NewEncoder(stream).Encode(protocol.ControlResponse{Type: "refresh_rejected", Error: "refresh capability was not negotiated"})
+		}
 		if !c.refreshMu.TryLock() {
 			return json.NewEncoder(stream).Encode(protocol.ControlResponse{Type: "refresh_rejected", Error: "a refresh is already running"})
 		}
@@ -955,6 +1017,27 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 			}
 		}()
 		return nil
+	}
+
+	var actionRequest protocol.ServiceActionRequest
+	if json.Unmarshal([]byte(line), &actionRequest) == nil && actionRequest.Type == "service_action" {
+		_ = stream.SetDeadline(time.Time{})
+		actionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		go func() {
+			var extra [1]byte
+			_, _ = stream.Read(extra[:])
+			cancel()
+		}()
+		actionErr := c.performServiceAction(actionCtx, actionRequest)
+		cancel()
+		response := protocol.ControlResponse{Type: "service_action_succeeded"}
+		if actionErr != nil {
+			response.Type = "service_action_failed"
+			response.Error = truncateError(actionErr.Error(), 256)
+		} else {
+			c.scheduleObservationRefresh(ctx)
+		}
+		return json.NewEncoder(stream).Encode(response)
 	}
 	port, err := strconv.ParseUint(line, 10, 16)
 	if err != nil || port == 0 {

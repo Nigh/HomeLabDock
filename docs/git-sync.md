@@ -37,9 +37,11 @@ The scanner permits SOPS-shaped AES256_GCM values when the staged text also cont
 
 ## Browser SSH terminal
 
-The Host detail panel opens an authenticated browser terminal for connected hosts. Add each verified host key to `access/known_hosts` using the same alias as the enrolled Client name, for example `cn-vps ssh-ed25519 AAAA...`. Verify the fingerprint through a trusted route before adding it; `ssh-keyscan` by itself does not authenticate a key. HomeLabDock never accepts a new key automatically. The Server container includes OpenSSH and `labctl`; the terminal requests a pseudo-terminal over the existing fixed-port reverse SSH tunnel and allows up to eight concurrent sessions.
+The Host detail panel opens an authenticated browser terminal only when the connected Client advertises terminal support. Configure the Client's fixed `HOMELABDOCK_SSH_TARGET`, a trusted `HOMELABDOCK_SSH_KNOWN_HOSTS` file, and optionally `HOMELABDOCK_SSH_IDENTITY`. Verify each host-key fingerprint through a trusted route before adding it; `ssh-keyscan` alone does not authenticate a key. Strict host-key checking is always enabled. The browser supplies a username, not a host or port; the Client's OpenSSH process connects only to its configured endpoint. Clients allow four terminal sessions each, and the Server allows eight relayed sessions globally.
 
-For key authentication, mount or decrypt an operator key outside the Git workspace, restrict it to mode `0600`, and set `HOMELABDOCK_TERMINAL_IDENTITY` to its container path. The key stays on the Server and is never sent to the browser. Without that setting, OpenSSH can prompt for an account password when permitted by host policy. Terminal contents are not audited or stored.
+Each entry must match the hostname and port in `HOMELABDOCK_SSH_TARGET`; OpenSSH uses the bare hostname for port 22 and `[host]:port` for non-default ports.
+
+Keep the known-hosts file regular, non-symlinked, and not group/world writable. The optional identity must be a regular, non-symlink file with mode `0600` or stricter and readable by the Client's OS user. In Compose, mount these files read-only and set their container paths. The identity remains on the Client and is never sent to the browser. Without an identity, OpenSSH can prompt for a host account password when host policy permits it. The Server relays plaintext terminal input and output in memory; it can observe them, but does not persist or log payloads. Audit records session open/close metadata only.
 
 ## Manual Git coordination
 
