@@ -18,6 +18,8 @@ services:
       HOMELABDOCK_PROC_ROOT: /host/proc
       HOMELABDOCK_FILESYSTEM_ROOT: ${HOMELABDOCK_FILESYSTEM_ROOT:-}
       HOMELABDOCK_DOCKER_SOCKET: ${HOMELABDOCK_DOCKER_SOCKET:-}
+      HOMELABDOCK_DOCKER_CONTROL: ${HOMELABDOCK_DOCKER_CONTROL:-false}
+      HOMELABDOCK_CADDYFILE: ${HOMELABDOCK_CADDYFILE:-}
       HOMELABDOCK_DOCKER_LOGS: ${HOMELABDOCK_DOCKER_LOGS:-true}
       HOMELABDOCK_SYSTEMD_DISCOVERY: ${HOMELABDOCK_SYSTEMD_DISCOVERY:-false}
       HOMELABDOCK_SYSTEMD_USER_DISCOVERY: ${HOMELABDOCK_SYSTEMD_USER_DISCOVERY:-false}
@@ -43,6 +45,8 @@ services:
       - /proc:/host/proc:ro
       # Optional and highly privileged: uncomment only if Docker discovery is required.
       # - /var/run/docker.sock:/var/run/docker.sock
+      # Optional: set HOMELABDOCK_CADDYFILE to the target path below.
+      # - /etc/caddy/Caddyfile:/host/etc/caddy/Caddyfile:ro
       # Optional: mount only the FRP config files listed by HOMELABDOCK_FRP_CONFIGS.
       # - /etc/frp/frpc.toml:/host/etc/frp/frpc.toml:ro
       # - /etc/frp/frps.toml:/host/etc/frp/frps.toml:ro

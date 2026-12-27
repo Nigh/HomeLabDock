@@ -31,6 +31,7 @@ import (
 	"github.com/Nigh/HomeLabDock/internal/logs"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/operations"
+	"github.com/Nigh/HomeLabDock/internal/protocol"
 	"github.com/Nigh/HomeLabDock/internal/secrets"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 	"github.com/Nigh/HomeLabDock/internal/tunnel"
@@ -229,6 +230,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/admin-token", s.rotateAdminToken)
 	mux.HandleFunc("GET /api/nodes", s.nodes)
 	mux.HandleFunc("POST /api/nodes/{id}/refresh", s.refreshNode)
+	mux.HandleFunc("POST /api/nodes/{id}/docker", s.dockerAction)
 	mux.HandleFunc("GET /api/status", s.currentStatus)
 	mux.HandleFunc("POST /api/enrollment-tokens", s.createEnrollment)
 	mux.HandleFunc("POST /api/observations", s.observe)
@@ -907,6 +909,52 @@ func (s *Server) refreshNode(w http.ResponseWriter, r *http.Request) {
 		Status string    `json:"status"`
 		At     time.Time `json:"requested_at"`
 	}{1, id, "accepted", time.Now().UTC()})
+}
+
+func (s *Server) dockerAction(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.sameOrigin(r) {
+		http.Error(w, "origin rejected", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	var nodeID [16]byte
+	if len(id) != hex.EncodedLen(len(nodeID)) {
+		http.Error(w, "invalid node id", http.StatusBadRequest)
+		return
+	}
+	if _, err := hex.Decode(nodeID[:], []byte(id)); err != nil {
+		http.Error(w, "invalid node id", http.StatusBadRequest)
+		return
+	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(10 * time.Second))
+	action, ok := protocol.ReadDockerAction(http.MaxBytesReader(w, r.Body, protocol.MaxDockerActionBytes))
+	_ = controller.SetReadDeadline(time.Time{})
+	if !ok {
+		s.recordAudit("docker.control", id, "rejected")
+		http.Error(w, "expected a full Docker container ID and start, stop or restart", http.StatusBadRequest)
+		return
+	}
+	event, target := "docker."+action.Action, id+"/"+action.ContainerID
+	err := s.hub.DockerAction(r.Context(), id, action)
+	switch {
+	case err == nil:
+		s.recordAudit(event, target, "success")
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, hub.ErrDockerUnavailable):
+		s.recordAudit(event, target, "rejected")
+		http.Error(w, hub.ErrDockerUnavailable.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, hub.ErrContainerUnknown):
+		s.recordAudit(event, target, "rejected")
+		http.Error(w, hub.ErrContainerUnknown.Error(), http.StatusNotFound)
+	default:
+		s.recordAudit(event, target, "failed")
+		http.Error(w, "Docker action not confirmed; refresh the node before retrying", http.StatusBadGateway)
+	}
 }
 
 func (s *Server) currentStatus(w http.ResponseWriter, r *http.Request) {

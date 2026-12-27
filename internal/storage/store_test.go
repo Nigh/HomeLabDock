@@ -205,6 +205,36 @@ func TestHostMetricUploadPrunesExpiredServiceMetricAndObservationRows(t *testing
 	}
 }
 
+func TestPartialProxyDiscoverySurvivesFailedRefresh(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "routes.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	token, err := s.CreateEnrollment("edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := s.EnrollWithToken(token, "edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	route := discovery.ProxyRoute{Domain: "photos.example.org", Upstream: "photos:80"}
+	for _, snapshot := range []discovery.Snapshot{
+		{CollectedAt: at, CollectorStatus: "error", ProxyRoutes: []discovery.ProxyRoute{route}},
+		{CollectedAt: at.Add(time.Minute), CollectorStatus: "error", CollectorError: "unavailable"},
+	} {
+		if err := s.RecordDiscovery(node.ID, snapshot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := s.Discoveries(node.ID)
+	if err != nil || len(items) != 1 || !items[0].CollectedAt.Equal(at) || len(items[0].ProxyRoutes) != 1 || items[0].ProxyRoutes[0] != route || items[0].CollectorError != "unavailable" {
+		t.Fatalf("retained discovery = %+v, err=%v", items, err)
+	}
+}
+
 func TestDiscoveryServiceHistoryRecordsChangesAndIgnoresPartialAbsence(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "service-history.db"))
 	if err != nil {

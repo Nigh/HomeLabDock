@@ -162,7 +162,7 @@ func (c *dockerLogCollector) Commit() error {
 func listDockerLogContainers(ctx context.Context, client *http.Client, apiVersion string) ([]dockerLogContainer, error) {
 	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/json"}
 	u.RawQuery = "all=1"
-	resp, err := dockerLogRequest(ctx, client, http.MethodGet, u.String())
+	resp, err := dockerRequest(ctx, client, http.MethodGet, u.String())
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func listDockerLogContainers(ctx context.Context, client *http.Client, apiVersio
 
 func inspectDockerLogContainer(ctx context.Context, client *http.Client, apiVersion, id, name string) (dockerLogCursor, error) {
 	u := url.URL{Scheme: "http", Host: "docker", Path: "/" + apiVersion + "/containers/" + url.PathEscape(id) + "/json"}
-	resp, err := dockerLogRequest(ctx, client, http.MethodGet, u.String())
+	resp, err := dockerRequest(ctx, client, http.MethodGet, u.String())
 	if err != nil {
 		return dockerLogCursor{}, err
 	}
@@ -213,7 +213,7 @@ func readDockerContainerLogs(ctx context.Context, client *http.Client, apiVersio
 	q.Set("timestamps", "1")
 	q.Set("since", cursor.At.UTC().Format(time.RFC3339Nano))
 	u.RawQuery = q.Encode()
-	resp, err := dockerLogRequest(ctx, client, http.MethodGet, u.String())
+	resp, err := dockerRequest(ctx, client, http.MethodGet, u.String())
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -230,7 +230,7 @@ func readDockerContainerLogs(ctx context.Context, client *http.Client, apiVersio
 	return records, latest, err
 }
 
-func dockerLogRequest(ctx context.Context, client *http.Client, method, target string) (*http.Response, error) {
+func dockerRequest(ctx context.Context, client *http.Client, method, target string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return nil, err

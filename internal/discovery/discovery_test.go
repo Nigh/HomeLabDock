@@ -20,9 +20,7 @@ import (
 
 func TestNormalizeUsesStableComposeIdentityAndSeparateObservations(t *testing.T) {
 	at := time.Now().UTC()
-	one := containerSummary{ID: "first-container-id", Names: []string{"/media-1"}, Image: "example/media:v2", State: "running", Status: "Up 2 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "media", "com.docker.compose.service": "server", "com.docker.compose.container-number": "1"}, Ports: []struct {
-		PrivatePort uint16 `json:"PrivatePort"`
-	}{{8080}, {8080}}}
+	one := containerSummary{ID: "first-container-id", Names: []string{"/media-1"}, Image: "example/media:v2", State: "running", Status: "Up 2 minutes (healthy)", Labels: map[string]string{"com.docker.compose.project": "media", "com.docker.compose.service": "server", "com.docker.compose.container-number": "1"}, Ports: []containerPort{{PrivatePort: 8080}, {PrivatePort: 8080}}}
 	two := one
 	two.ID = "replacement-container-id"
 	first := Normalize([]containerSummary{one}, at)

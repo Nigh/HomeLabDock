@@ -4,7 +4,7 @@ Map, monitor, and manage your distributed homelab. Built for humans and AI agent
 
 HomeLabDock is a self-hosted connectivity and operations workspace for small homelabs. It keeps production services under their existing managers and exposes each host's normal OpenSSH endpoint through a Client-initiated, authenticated reverse tunnel.
 
-> HomeLabDock is an evolving implementation of the connectivity and operations core. It includes reverse SSH access, observability, a Git-backed workspace, an authenticated browser terminal, and an optional OpenSSH service for the administrative workspace. FRP relationship discovery and other remaining scope are tracked in [progress](progress.md); deployment-specific acceptance still requires the target NAS and network.
+> HomeLabDock includes reverse SSH access, observability, a Git-backed workspace, an authenticated browser terminal, and an optional OpenSSH service for the administrative workspace. See [runtime discovery](docs/discovery.md) for supported collectors and their limits.
 
 ## What works today
 
@@ -142,6 +142,8 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_FILESYSTEM_ROOT` | Client | no | Mount root used for disk capacity metrics. Empty disables disk metrics; set to `/` for a native Client or to a narrow host mount path in Docker. |
 | `HOMELABDOCK_DOCKER_SOCKET` | Client | no | Optional Unix socket path for container discovery and metrics; empty disables Docker discovery. Mounting the socket grants powerful access to the host Docker daemon. |
 | `HOMELABDOCK_DOCKER_LOGS` | Client | no | Set to `false` to disable Docker stdout/stderr log uploads while retaining container discovery and metrics; defaults to `true` for compatibility when a Docker socket is configured. |
+| `HOMELABDOCK_DOCKER_CONTROL` | Client | no | Explicitly set `true` with a configured Docker socket to let administrators start, stop and restart observed containers on this Client. Off by default. |
+| `HOMELABDOCK_CADDYFILE` | Client | no | Absolute path to a readable Caddyfile for static `reverse_proxy` discovery. In Compose, mount only that file read-only and use the container path. |
 | `HOMELABDOCK_SYSTEMD_DISCOVERY` | Client | no | Set to `true` to collect system service units. Requires `systemctl` and access to the host system bus; disabled by default. |
 | `HOMELABDOCK_SYSTEMD_USER_DISCOVERY` | Client | no | Set to `true` to also collect the Client process user's systemd units with `systemctl --user`. Requires that user's system bus. For other users, use the root-owned host snapshot helper and `HOMELABDOCK_SYSTEMD_USER_SNAPSHOT`. |
 | `HOMELABDOCK_SYSTEMD_SNAPSHOT` | Client | no | Read a fresh sanitized system-unit snapshot written by `scripts/systemd-system-snapshot.sh`; use this for Docker Clients without host system-bus access. |
@@ -154,6 +156,10 @@ The optional administrative workspace SSH listener uses a separate OpenSSH host 
 | `HOMELABDOCK_NETWORK_DISCOVERY` | Client | no | Set to `true` to collect aggregated TCP/UDP observations from the configured procfs root; disabled by default because destination IPs are sensitive. |
 
 ### Discovery
+
+**Hosts:** The dashboard groups services and resource samples by server. Filter by Docker or PM2, or switch to Domains to trace a declared endpoint, reverse proxy, FRP rule, Docker label or Caddyfile upstream. Configuration is not a reachability check. Ambiguous backends remain unresolved. Use Topology for dependencies. Upgrade the Server before Clients: older Servers reject unknown discovery fields.
+
+**Container controls:** Enable only on trusted Clients. Administrators can interrupt any discovered container there, including the Client itself. Stop and restart require confirmation in the UI. Check Operations for the audit trail. See [security](docs/security.md) and [discovery](docs/discovery.md).
 
 **Docker:** Mount `/var/run/docker.sock:/var/run/docker.sock` into the Client and set `HOMELABDOCK_DOCKER_SOCKET=/var/run/docker.sock`. The Client runs as UID 10001. If the socket is restricted to a host group, add its numeric GID as a supplementary group on the Client service: run `stat -c '%g' /var/run/docker.sock`, then set `group_add: ["<that-gid>"]`. Socket paths and permissions vary on Synology DSM.
 

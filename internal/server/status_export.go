@@ -11,18 +11,21 @@ import (
 	"time"
 
 	"github.com/Nigh/HomeLabDock/internal/discovery"
+	"github.com/Nigh/HomeLabDock/internal/hub"
 	"github.com/Nigh/HomeLabDock/internal/inventory"
 	"github.com/Nigh/HomeLabDock/internal/metrics"
 	"github.com/Nigh/HomeLabDock/internal/storage"
 )
 
 type hostStatus struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Declared  *inventory.Host   `json:"declared,omitempty"`
-	Connected bool              `json:"connected"`
-	LastSeen  time.Time         `json:"last_seen"`
-	Metrics   *metrics.Snapshot `json:"metrics,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Declared          *inventory.Host   `json:"declared,omitempty"`
+	Connected         bool              `json:"connected"`
+	DockerControl     bool              `json:"docker_control"`
+	RotationRequested bool              `json:"rotation_requested"`
+	LastSeen          time.Time         `json:"last_seen"`
+	Metrics           *metrics.Snapshot `json:"metrics,omitempty"`
 }
 
 type statusBundle struct {
@@ -195,33 +198,15 @@ func (s *Server) statusSnapshot() (statusBundle, error) {
 		return statusBundle{}, err
 	}
 	bundle := statusBundle{SchemaVersion: 1, AsOf: time.Now().UTC(), DeclaredServices: view.Inventory.Services, ObservedServices: observed, HealthChecks: health, DeclaredConnections: view.Inventory.Connections, ManagementConnections: []map[string]any{}}
-	nodesByName := make(map[string]storage.Node, len(nodes))
+	nodesByName := make(map[string]hub.Node, len(nodes))
 	for _, node := range nodes {
 		nodesByName[node.Name] = node
 	}
-	seenNodes := make(map[string]bool, len(nodes))
-	for i := range view.Inventory.Hosts {
-		declared := view.Inventory.Hosts[i]
-		host := hostStatus{Name: declared.Name, Declared: &declared}
-		if node, ok := nodesByName[declared.Name]; ok {
-			host.ID, host.Connected, host.LastSeen = node.ID, node.Connected, node.LastSeen
-			seenNodes[node.Name] = true
-			if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
-				host.Metrics = &points[0]
-			}
-			state := "unknown"
-			if node.Connected {
-				state = "connected"
-			}
-			bundle.ManagementConnections = append(bundle.ManagementConnections, map[string]any{"source": node.Name, "destination": "homelabdock-server", "type": "management", "state": state, "last_observation": node.LastSeen})
+	addNode := func(node hub.Node, declared *inventory.Host) {
+		host := hostStatus{
+			ID: node.ID, Name: node.Name, Declared: declared, Connected: node.Connected, LastSeen: node.LastSeen,
+			DockerControl: node.DockerControl, RotationRequested: node.RotationRequested,
 		}
-		bundle.Hosts = append(bundle.Hosts, host)
-	}
-	for _, node := range nodes {
-		if seenNodes[node.Name] {
-			continue
-		}
-		host := hostStatus{ID: node.ID, Name: node.Name, Connected: node.Connected, LastSeen: node.LastSeen}
 		if points, metricErr := s.hub.Metrics(node.ID, 1); metricErr == nil && len(points) > 0 {
 			host.Metrics = &points[0]
 		}
@@ -231,6 +216,20 @@ func (s *Server) statusSnapshot() (statusBundle, error) {
 			state = "connected"
 		}
 		bundle.ManagementConnections = append(bundle.ManagementConnections, map[string]any{"source": node.Name, "destination": "homelabdock-server", "type": "management", "state": state, "last_observation": node.LastSeen})
+	}
+	for i := range view.Inventory.Hosts {
+		declared := &view.Inventory.Hosts[i]
+		if node, ok := nodesByName[declared.Name]; ok {
+			addNode(node, declared)
+			delete(nodesByName, node.Name)
+		} else {
+			bundle.Hosts = append(bundle.Hosts, hostStatus{Name: declared.Name, Declared: declared})
+		}
+	}
+	for _, node := range nodes {
+		if _, ok := nodesByName[node.Name]; ok {
+			addNode(node, nil)
+		}
 	}
 	return bundle, nil
 }
