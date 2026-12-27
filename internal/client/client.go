@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ const (
 
 type Config struct {
 	ServerURL, Name, SSH, DataDir, Token, ProcRoot, FilesystemRoot, DockerSocket string
+	DockerControl                                                                bool
+	Caddyfile                                                                    string
 	SystemdDiscovery                                                             bool
 	SystemdUserDiscovery                                                         bool
 	DockerLogs                                                                   bool
@@ -73,6 +76,7 @@ type Client struct {
 	healthCheckMu         sync.Mutex
 	refreshMu             sync.Mutex
 	refreshWG             sync.WaitGroup
+	dockerChanged         chan struct{}
 	token                 string
 	pendingToken          string
 	discoveryMetricOffset int
@@ -107,6 +111,12 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = "./data"
+	}
+	if cfg.DockerControl && !filepath.IsAbs(cfg.DockerSocket) {
+		return nil, errors.New("Docker control requires an absolute HOMELABDOCK_DOCKER_SOCKET path")
+	}
+	if cfg.Caddyfile != "" && (!filepath.IsAbs(cfg.Caddyfile) || len(cfg.Caddyfile) > 4096) {
+		return nil, errors.New("Caddyfile path must be an absolute path no longer than 4096 bytes")
 	}
 	if cfg.PM2Snapshot != "" && len(cfg.PM2Homes) != 0 {
 		return nil, errors.New("configure either PM2 homes or a PM2 snapshot, not both")
@@ -197,6 +207,21 @@ func (c *Client) setAuthToken(token string) {
 
 func (c *Client) Run(ctx context.Context) error {
 	var telemetry sync.WaitGroup
+	if c.cfg.DockerControl {
+		c.dockerChanged = make(chan struct{}, 1)
+		telemetry.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-c.dockerChanged:
+					c.refreshMu.Lock()
+					c.refreshObservations(ctx)
+					c.refreshMu.Unlock()
+				}
+			}
+		})
+	}
 	telemetry.Add(4)
 	go func() { defer telemetry.Done(); c.collectMetrics(ctx) }()
 	go func() { defer telemetry.Done(); c.collectLogs(ctx) }()
@@ -312,11 +337,15 @@ func (c *Client) connect(ctx context.Context) error {
 	}
 	defer control.Close()
 	_ = control.SetDeadline(time.Now().Add(15 * time.Second))
-	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name, Features: []string{protocol.CapabilityRefresh}})
+	features := []string{protocol.CapabilityRefresh}
+	if c.cfg.DockerControl {
+		features = append(features, protocol.CapabilityDockerControl)
+	}
+	hello, _ := json.Marshal(protocol.Hello{Type: "hello", Version: protocol.Version, NodeName: c.cfg.Name, Features: features})
 	if _, err = control.Write(append(hello, '\n')); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(control).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(control, 4096)).ReadString('\n')
 	if err != nil {
 		return err
 	}
@@ -331,6 +360,7 @@ func (c *Client) connect(ctx context.Context) error {
 		c.setAuthToken(welcome.Token)
 	}
 	_ = control.SetDeadline(time.Time{})
+	dockerControl := c.cfg.DockerControl && slices.Contains(welcome.Features, protocol.CapabilityDockerControl)
 	c.log.Info("connected", "node", c.cfg.Name, "node_id", welcome.NodeID)
 	var wg sync.WaitGroup
 	for {
@@ -350,8 +380,8 @@ func (c *Client) connect(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-c.sem }()
-			if err := c.handleStream(ctx, stream); err != nil && ctx.Err() == nil {
-				c.log.Debug("SSH stream closed", "error", err)
+			if err := c.handleStream(ctx, stream, dockerControl); err != nil && ctx.Err() == nil {
+				c.log.Debug("node stream closed", "error", err)
 			}
 		}()
 	}
@@ -559,11 +589,15 @@ func (c *Client) collectDiscoveries(ctx context.Context) {
 func (c *Client) collectDiscoveriesOnce(ctx context.Context) error {
 	c.discoveryMu.Lock()
 	defer c.discoveryMu.Unlock()
-	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && c.cfg.SystemdSnapshot == "" && c.cfg.SystemdUserSnapshot == "" && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && !c.cfg.NetworkDiscovery {
+	if c.cfg.DockerSocket == "" && !c.cfg.SystemdDiscovery && !c.cfg.SystemdUserDiscovery && c.cfg.SystemdSnapshot == "" && c.cfg.SystemdUserSnapshot == "" && len(c.cfg.PM2Homes) == 0 && c.cfg.PM2Snapshot == "" && len(c.cfg.ProcessNames) == 0 && len(c.cfg.FRPConfigs) == 0 && c.cfg.Caddyfile == "" && !c.cfg.NetworkDiscovery {
 		return errors.Join(c.uploadDiscoveries(ctx, discovery.Snapshot{CollectedAt: time.Now().UTC(), CollectorStatus: "disabled"}), c.flushServiceMetricQueue(ctx))
 	}
 	collectedAt := time.Now().UTC()
-	results := make([]discoveryResult, 0, 6)
+	results := make([]discoveryResult, 0, 7)
+	if c.cfg.Caddyfile != "" {
+		routes, err := discovery.ReadCaddyfile(c.cfg.Caddyfile)
+		results = append(results, discoveryResult{runtime: "caddy", snapshot: discovery.Snapshot{ProxyRoutes: routes}, err: err})
+	}
 	if c.cfg.DockerSocket != "" {
 		snapshot, err := c.docker.Collect(ctx)
 		results = append(results, discoveryResult{runtime: "docker", snapshot: snapshot, err: err})
@@ -657,6 +691,9 @@ func combineDiscoveryResultsAtOffset(at time.Time, metricOffset int, results ...
 		}
 		snapshot.MetricsTruncated = snapshot.MetricsTruncated || result.snapshot.MetricsTruncated
 		snapshot.DetailsTruncated = snapshot.DetailsTruncated || result.snapshot.DetailsTruncated
+		if result.runtime == "caddy" {
+			snapshot.ProxyRoutes = result.snapshot.ProxyRoutes
+		}
 		snapshot.Connections = append(snapshot.Connections, result.snapshot.Connections...)
 		snapshot.NetworkTruncated = snapshot.NetworkTruncated || result.snapshot.NetworkTruncated
 	}
@@ -884,8 +921,12 @@ func (c *Client) flushMetricQueue(ctx context.Context) error {
 	return err
 }
 
-func (c *Client) refreshObservations(ctx context.Context) error {
-	return errors.Join(c.collectMetricsOnce(ctx), c.collectDiscoveriesOnce(ctx), c.runHealthChecks(ctx))
+func (c *Client) refreshObservations(ctx context.Context) {
+	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := errors.Join(c.collectMetricsOnce(refreshCtx), c.collectDiscoveriesOnce(refreshCtx), c.runHealthChecks(refreshCtx)); err != nil && ctx.Err() == nil {
+		c.log.Warn("requested observation refresh failed", "error", err)
+	}
 }
 
 func (c *Client) uploadMetrics(ctx context.Context, samples []metrics.Snapshot) error {
@@ -916,7 +957,7 @@ func (c *Client) uploadMetrics(ctx context.Context, samples []metrics.Snapshot) 
 	return nil
 }
 
-func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
+func (c *Client) handleStream(ctx context.Context, stream net.Conn, dockerControl bool) error {
 	defer stream.Close()
 	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
 	var request [64]byte
@@ -936,6 +977,9 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 		requestLength++
 	}
 	line := string(request[:requestLength])
+	if line == protocol.CapabilityDockerControl && dockerControl {
+		return c.handleDockerAction(ctx, stream)
+	}
 	if line == protocol.CapabilityRefresh {
 		if !c.refreshMu.TryLock() {
 			return json.NewEncoder(stream).Encode(protocol.ControlResponse{Type: "refresh_rejected", Error: "a refresh is already running"})
@@ -944,16 +988,10 @@ func (c *Client) handleStream(ctx context.Context, stream net.Conn) error {
 			c.refreshMu.Unlock()
 			return err
 		}
-		c.refreshWG.Add(1)
-		go func() {
-			defer c.refreshWG.Done()
+		c.refreshWG.Go(func() {
 			defer c.refreshMu.Unlock()
-			refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			defer cancel()
-			if err := c.refreshObservations(refreshCtx); err != nil && ctx.Err() == nil {
-				c.log.Warn("requested observation refresh failed", "error", err)
-			}
-		}()
+			c.refreshObservations(ctx)
+		})
 		return nil
 	}
 	port, err := strconv.ParseUint(line, 10, 16)

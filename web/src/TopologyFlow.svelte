@@ -458,35 +458,35 @@ import { connectionHealthProbeNames, dependencyLayers, displayState, frpConfigur
 
 <style>
   .flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; min-height: 48px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
-  .flow-toolbar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9px; cursor: pointer; }
-  .flow-toolbar label input { width: 13px; height: 13px; accent-color: var(--color-primary); }
+  .flow-toolbar label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; color: var(--muted); font-size: .8125rem; cursor: pointer; }
+  .flow-toolbar label input { width: 16px; height: 16px; accent-color: var(--color-primary); }
   .relationship-select { margin-left: auto; }
-  .relationship-select select { min-height: 30px; max-width: 170px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-raised); font-size: 9px; }
-  .flow-toolbar .text-button { font-size: 9px; }
-  .candidate-status { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 9px; overflow-wrap: anywhere; }
+  .relationship-select select { min-height: 34px; max-width: 170px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-raised); font-size: .8125rem; }
+  .flow-toolbar .text-button { font-size: .8125rem; }
+  .candidate-status { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: .75rem; overflow-wrap: anywhere; }
   .flow-canvas { position: relative; height: min(68vh, 760px); min-height: 480px; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
   .flow-canvas :global(.svelte-flow) { --xy-node-background-color: var(--surface); --xy-node-color: var(--text); --xy-edge-stroke: var(--line-strong); --xy-controls-button-background-color: var(--surface); --xy-controls-button-color: var(--text); --xy-controls-button-border-color: var(--line); --xy-minimap-background-color: var(--surface); --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-base-300) 65%, transparent); --xy-minimap-node-background-color: var(--color-secondary); }
-  .flow-canvas :global(.svelte-flow__edge-text) { fill: var(--muted); font: 8px var(--font-mono); }
+  .flow-canvas :global(.svelte-flow__edge-text) { fill: var(--muted); font: 12px var(--font-mono); }
   .flow-canvas :global(.svelte-flow__edge-textbg) { fill: var(--surface); }
   .flow-canvas :global(.svelte-flow__minimap) { border: 1px solid var(--line); border-radius: 5px; }
   .flow-inspector { position: absolute; z-index: 5; top: 12px; right: 12px; width: min(300px,calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 15px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }
   .inspector-close { position: absolute; top: 6px; right: 8px; padding: 0 4px; border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 18px; }
-  .flow-kicker { color: var(--muted); font: 600 8px var(--font-mono); letter-spacing: .08em; }
-  .flow-inspector h3 { margin: 6px 22px 7px 0; font-size: 13px; overflow-wrap: anywhere; }
-  .flow-inspector p { margin: 5px 0 10px; color: var(--muted); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+  .flow-kicker { color: var(--muted); font: 600 .75rem var(--font-mono); }
+  .flow-inspector h3 { margin: 6px 22px 7px 0; font-size: 1rem; overflow-wrap: anywhere; }
+  .flow-inspector p { margin: 5px 0 10px; color: var(--muted); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
   .flow-inspector dl { display: grid; gap: 0; margin: 9px 0; }
   .flow-inspector dl div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
-  .flow-inspector dt { color: var(--muted); font-size: 8px; }
-  .flow-inspector dd { max-width: 68%; margin: 0; color: var(--text); font: 8px/1.45 var(--font-mono); text-align: right; overflow-wrap: anywhere; }
-  .flow-inspector .text-button { margin-top: 4px; font-size: 9px; }
+  .flow-inspector dt { color: var(--muted); font-size: .75rem; }
+  .flow-inspector dd { max-width: 68%; margin: 0; color: var(--text); font: .75rem/1.45 var(--font-mono); text-align: right; overflow-wrap: anywhere; }
+  .flow-inspector .text-button { margin-top: 4px; font-size: .8125rem; }
   .inspector-note { padding: 8px; border-radius: 5px; background: var(--surface-raised); }
-  .candidate-limit { position: absolute; bottom: 12px; left: 12px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--surface); font-size: 8px; }
-  .flow-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 40px; padding: 8px 12px; color: var(--muted); font-size: 8px; }
+  .candidate-limit { position: absolute; bottom: 12px; left: 12px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--surface); font-size: .75rem; }
+  .flow-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 40px; padding: 8px 12px; color: var(--muted); font-size: .75rem; }
   .flow-legend span { display: inline-flex; align-items: center; gap: 5px; }
   .flow-legend i { width: 16px; border-top: 2px solid var(--color-secondary); }
   .flow-legend .legend-management { border-color: var(--color-success); }
   .flow-legend .legend-observed-network { border-top-style: dashed; border-color: var(--color-warning); }
   .flow-legend .legend-candidate { border-top-style: dashed; border-color: var(--muted); }
-  .flow-legend small { margin-left: auto; font-size: 8px; }
+  .flow-legend small { margin-left: auto; font-size: inherit; }
   @media (max-width: 720px) { .flow-toolbar { gap: 7px 10px; }.relationship-select { margin-left: 0; }.flow-canvas { height: 64vh; min-height: 440px; }.flow-inspector { top: auto; bottom: 8px; left: 8px; width: min(300px,calc(100% - 16px)); max-height: 45%; }.flow-legend small { flex-basis: 100%; margin-left: 0; } }
 </style>

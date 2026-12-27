@@ -1,10 +1,39 @@
 package protocol
 
-import "time"
+import (
+	"encoding/json"
+	"io"
+	"regexp"
+	"time"
+)
 
 const Version = 2
 const MaxStreamsPerNode = 256
 const CapabilityRefresh = "refresh_observations"
+const CapabilityDockerControl = "docker_control"
+const DockerActionTimeout = 30 * time.Second
+const MaxDockerActionBytes = 1024
+
+type DockerAction struct {
+	ContainerID string `json:"container_id"`
+	Action      string `json:"action"`
+}
+
+var engineID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func ReadDockerAction(r io.Reader) (DockerAction, bool) {
+	var action DockerAction
+	decoder := json.NewDecoder(r)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&action) != nil || decoder.Decode(new(any)) != io.EOF || !engineID.MatchString(action.ContainerID) {
+		return DockerAction{}, false
+	}
+	switch action.Action {
+	case "start", "stop", "restart":
+		return action, true
+	}
+	return DockerAction{}, false
+}
 
 type ControlResponse struct {
 	Type  string `json:"type"`

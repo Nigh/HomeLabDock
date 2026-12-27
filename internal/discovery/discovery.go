@@ -14,24 +14,26 @@ import (
 )
 
 type Service struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	Runtime        string     `json:"runtime"`
-	RuntimeID      string     `json:"runtime_id"`
-	State          string     `json:"state"`
-	Description    string     `json:"description,omitempty"`
-	SubState       string     `json:"sub_state,omitempty"`
-	UnitFileState  string     `json:"unit_file_state,omitempty"`
-	Health         string     `json:"health,omitempty"`
-	Image          string     `json:"image,omitempty"`
-	ComposeProject string     `json:"compose_project,omitempty"`
-	ComposeService string     `json:"compose_service,omitempty"`
-	RestartCount   *uint64    `json:"restart_count,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	ExitCode       *int       `json:"exit_code,omitempty"`
-	Ports          []int      `json:"ports,omitempty"`
-	FRP            *FRPProxy  `json:"frp,omitempty"`
-	ObservedAt     time.Time  `json:"observed_at"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Runtime        string        `json:"runtime"`
+	RuntimeID      string        `json:"runtime_id"`
+	State          string        `json:"state"`
+	Description    string        `json:"description,omitempty"`
+	SubState       string        `json:"sub_state,omitempty"`
+	UnitFileState  string        `json:"unit_file_state,omitempty"`
+	Health         string        `json:"health,omitempty"`
+	Image          string        `json:"image,omitempty"`
+	ComposeProject string        `json:"compose_project,omitempty"`
+	ComposeService string        `json:"compose_service,omitempty"`
+	RestartCount   *uint64       `json:"restart_count,omitempty"`
+	StartedAt      *time.Time    `json:"started_at,omitempty"`
+	ExitCode       *int          `json:"exit_code,omitempty"`
+	Ports          []int         `json:"ports,omitempty"`
+	PublishedPorts []int         `json:"published_ports,omitempty"`
+	ProxyDomains   []ProxyDomain `json:"proxy_domains,omitempty"`
+	FRP            *FRPProxy     `json:"frp,omitempty"`
+	ObservedAt     time.Time     `json:"observed_at"`
 }
 
 type Snapshot struct {
@@ -40,6 +42,7 @@ type Snapshot struct {
 	CollectorError   string              `json:"collector_error,omitempty"`
 	Collectors       map[string]string   `json:"collectors,omitempty"`
 	Services         []Service           `json:"services"`
+	ProxyRoutes      []ProxyRoute        `json:"proxy_routes,omitempty"`
 	ServiceMetrics   []ServiceMetric     `json:"service_metrics,omitempty"`
 	MetricsTruncated bool                `json:"service_metrics_truncated,omitempty"`
 	DetailsTruncated bool                `json:"service_details_truncated,omitempty"`
@@ -100,11 +103,11 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.CollectorError) > 256 {
 		return errors.New("discovery collector error is too long")
 	}
-	if len(s.Collectors) > 5 {
+	if len(s.Collectors) > 6 {
 		return errors.New("too many runtime collector statuses")
 	}
 	for runtime, status := range s.Collectors {
-		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process") || (status != "ok" && status != "error") {
+		if (runtime != "docker" && runtime != "systemd" && runtime != "pm2" && runtime != "frp" && runtime != "process" && runtime != "caddy") || (status != "ok" && status != "error") {
 			return errors.New("invalid runtime collector status")
 		}
 	}
@@ -114,8 +117,16 @@ func (s Snapshot) Validate(now time.Time) error {
 	if len(s.ServiceMetrics) > 128 {
 		return errors.New("discovery snapshot exceeds 128 service metric samples")
 	}
-	if s.CollectorStatus == "disabled" && (len(s.Services) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
+	if s.CollectorStatus == "disabled" && (len(s.Services) != 0 || len(s.ProxyRoutes) != 0 || len(s.Connections) != 0 || s.NetworkTruncated) {
 		return errors.New("disabled discovery snapshots cannot contain observations")
+	}
+	if len(s.ProxyRoutes) > maxProxyRoutes {
+		return errors.New("too many Caddyfile routes")
+	}
+	for i, route := range s.ProxyRoutes {
+		if !validProxyDomain(route.Domain) || route.Upstream == "" || proxyUpstream(route.Upstream) != route.Upstream {
+			return fmt.Errorf("invalid Caddyfile route at index %d", i)
+		}
 	}
 	if len(s.Connections) > maxNetRecords {
 		return errors.New("discovery snapshot exceeds 512 network connection groups")
@@ -189,12 +200,25 @@ func (s Snapshot) Validate(now time.Time) error {
 		if !service.ObservedAt.Equal(s.CollectedAt) {
 			return fmt.Errorf("discovered service %q timestamp does not match snapshot", service.ID)
 		}
-		if len(service.Ports) > 128 {
-			return fmt.Errorf("too many ports for discovered service %q", service.ID)
+		if service.Runtime != "docker" && (len(service.PublishedPorts) != 0 || len(service.ProxyDomains) != 0) {
+			return fmt.Errorf("unexpected Docker metadata at index %d", i)
 		}
-		for _, port := range service.Ports {
-			if port < 1 || port > 65535 {
-				return fmt.Errorf("invalid port for discovered service %q", service.ID)
+		if len(service.ProxyDomains) > maxProxyDomains {
+			return fmt.Errorf("too many proxy domains at index %d", i)
+		}
+		for _, domain := range service.ProxyDomains {
+			if (domain.Source != "traefik" && domain.Source != "caddy") || !validProxyDomain(domain.Domain) {
+				return fmt.Errorf("invalid proxy domain at index %d", i)
+			}
+		}
+		for _, ports := range [][]int{service.Ports, service.PublishedPorts} {
+			if len(ports) > maxServicePorts {
+				return fmt.Errorf("too many ports for discovered service %q", service.ID)
+			}
+			for _, port := range ports {
+				if port < 1 || port > 65535 {
+					return fmt.Errorf("invalid port for discovered service %q", service.ID)
+				}
 			}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type nodeSession struct {
 	mux             *yamux.Session
 	streams         chan struct{}
 	supportsRefresh bool
+	dockerControl   bool
 }
 type Hub struct {
 	store *storage.Store
@@ -116,12 +118,8 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	supportsRefresh := false
-	for _, feature := range hello.Features {
-		if feature == protocol.CapabilityRefresh {
-			supportsRefresh = true
-		}
-	}
+	supportsRefresh := slices.Contains(hello.Features, protocol.CapabilityRefresh)
+	dockerControl := slices.Contains(hello.Features, protocol.CapabilityDockerControl)
 	if err = h.store.Touch(node.ID); err != nil {
 		conn.Close()
 		return
@@ -132,6 +130,9 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 	if supportsRefresh {
 		features = append(features, protocol.CapabilityRefresh)
 	}
+	if dockerControl {
+		features = append(features, protocol.CapabilityDockerControl)
+	}
 	welcome, _ := json.Marshal(protocol.Welcome{Type: "welcome", NodeID: node.ID, Token: issued, Version: protocol.Version, ServerAt: time.Now().UTC(), Features: features})
 	if _, err = stream.Write(append(welcome, '\n')); err != nil {
 		conn.Close()
@@ -141,7 +142,7 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request) {
 	if old := h.nodes[node.ID]; old != nil {
 		_ = old.mux.Close()
 	}
-	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode), supportsRefresh: supportsRefresh}
+	h.nodes[node.ID] = &nodeSession{node: node, mux: mux, streams: make(chan struct{}, maxStreamsPerNode), supportsRefresh: supportsRefresh, dockerControl: dockerControl}
 	h.mu.Unlock()
 	h.log.Info("node connected", "node", node.Name, "id", node.ID)
 	if err := h.store.RecordAudit("node:"+node.Name, "node.connected", node.Name, "success"); err != nil {
@@ -304,14 +305,25 @@ func (h *Hub) Close() error {
 	return h.store.Close()
 }
 
-func (h *Hub) Nodes() ([]storage.Node, error) {
-	h.mu.RLock()
-	online := make(map[string]bool, len(h.nodes))
-	for id := range h.nodes {
-		online[id] = true
+type Node struct {
+	storage.Node
+	DockerControl bool `json:"docker_control"`
+}
+
+func (h *Hub) Nodes() ([]Node, error) {
+	stored, err := h.store.Nodes(nil)
+	if err != nil {
+		return nil, err
 	}
-	h.mu.RUnlock()
-	return h.store.Nodes(online)
+	nodes := make([]Node, len(stored))
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for i, node := range stored {
+		session := h.nodes[node.ID]
+		node.Connected = session != nil
+		nodes[i] = Node{Node: node, DockerControl: session != nil && session.dockerControl}
+	}
+	return nodes, nil
 }
 
 func (h *Hub) Dial(ctx context.Context, nodeName string, port uint16, local net.Conn) error {
@@ -365,28 +377,9 @@ func (h *Hub) Refresh(ctx context.Context, nodeID string) error {
 	if !node.supportsRefresh {
 		return errors.New("Client does not support observation refresh; upgrade the Client")
 	}
-	select {
-	case node.streams <- struct{}{}:
-		defer func() { <-node.streams }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	stream, err := node.mux.OpenStream()
+	response, err := node.control(ctx, protocol.CapabilityRefresh, nil)
 	if err != nil {
-		return fmt.Errorf("open refresh stream: %w", err)
-	}
-	defer stream.Close()
-	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err = io.WriteString(stream, protocol.CapabilityRefresh+"\n"); err != nil {
 		return err
-	}
-	line, err := bufio.NewReader(io.LimitReader(stream, 4096)).ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("read refresh acknowledgement: %w", err)
-	}
-	var response protocol.ControlResponse
-	if err = json.Unmarshal([]byte(line), &response); err != nil || response.Type == "" {
-		return errors.New("invalid refresh acknowledgement")
 	}
 	if response.Type != "refresh_accepted" {
 		if response.Error != "" {
@@ -395,6 +388,76 @@ func (h *Hub) Refresh(ctx context.Context, nodeID string) error {
 		return errors.New("Client rejected the refresh request")
 	}
 	return nil
+}
+
+var (
+	ErrDockerUnavailable = errors.New("node offline or Docker control not enabled")
+	ErrContainerUnknown  = errors.New("Docker container not found on this node")
+)
+
+func (h *Hub) DockerAction(ctx context.Context, nodeID string, action protocol.DockerAction) error {
+	h.mu.RLock()
+	node := h.nodes[nodeID]
+	h.mu.RUnlock()
+	if node == nil || !node.dockerControl {
+		return ErrDockerUnavailable
+	}
+	snapshots, err := h.store.Discoveries(nodeID)
+	if err != nil {
+		return err
+	}
+	if len(snapshots) == 0 || !slices.ContainsFunc(snapshots[0].Services, func(service discovery.Service) bool {
+		return service.Runtime == "docker" && service.RuntimeID == action.ContainerID
+	}) {
+		return ErrContainerUnknown
+	}
+	response, err := node.control(ctx, protocol.CapabilityDockerControl, &action)
+	if err != nil {
+		return err
+	}
+	if response.Type != "docker_success" {
+		return errors.New("Client rejected Docker action")
+	}
+	return nil
+}
+
+func (node *nodeSession) control(ctx context.Context, capability string, action *protocol.DockerAction) (protocol.ControlResponse, error) {
+	var response protocol.ControlResponse
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second+protocol.DockerActionTimeout+5*time.Second)
+	defer cancel()
+	select {
+	case node.streams <- struct{}{}:
+		defer func() { <-node.streams }()
+	case <-ctx.Done():
+		return response, ctx.Err()
+	}
+	stream, err := node.mux.OpenStream()
+	if err != nil {
+		return response, err
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+	defer context.AfterFunc(ctx, func() { _ = stream.SetDeadline(time.Now()) })()
+	if _, err = io.WriteString(stream, capability+"\n"); err != nil {
+		return response, err
+	}
+	decoder := json.NewDecoder(io.LimitReader(stream, 4096))
+	if action != nil {
+		// Don't queue a mutation behind a busy Client after the operator timed out.
+		var ready protocol.ControlResponse
+		if decoder.Decode(&ready) != nil || ready.Type != "docker_ready" {
+			return response, errors.New("Client not ready for Docker control")
+		}
+		_ = stream.SetDeadline(time.Now().Add(protocol.DockerActionTimeout + 5*time.Second))
+		if ctx.Err() != nil {
+			return response, ctx.Err()
+		}
+		if err = json.NewEncoder(stream).Encode(action); err != nil {
+			return response, err
+		}
+	}
+	err = decoder.Decode(&response)
+	return response, err
 }
 
 func bridge(ctx context.Context, a, b net.Conn) error {

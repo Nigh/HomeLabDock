@@ -21,6 +21,47 @@ Docker, systemd, PM2, and configured process CPU/memory samples are stored separ
 
 Compose containers get a stable candidate identity from project, service, and replica labels. Standalone containers use a stable name identity; containers without names fall back to the Docker runtime ID. A redeploy of an unnamed standalone container can therefore appear as a new candidate. Observations are not silently converted into declared services or connections. Operators can compare them with `inventory/services.yaml` and add explicit declarations when appropriate.
 
+## Proxy domains and published ports
+
+With Docker discovery enabled, `ports` lists exposed container ports and `published_ports` lists TCP ports published on the host. For a Docker mapping of `8080:80`, these lists contain `80` and `8080` respectively. A private port alone does not show that a service is reachable on the host.
+
+Docker discovery reports `proxy_domains` from two label families:
+
+- `traefik.http.routers.<router>.rule`: literal `Host` arguments, including alternatives joined by `||`. Negated matchers, `HostRegexp`, and containers with `traefik.enable=false` are excluded.
+- `caddy` and numbered site labels such as `caddy_1`: literal Caddy Docker Proxy site addresses, separated by commas or whitespace.
+
+Each entry contains only a lowercased domain and its source (`traefik` or `caddy`). The Client strips site schemes and ports. It does not upload raw proxy labels, matcher expressions or header values. Each container can report 32 domain/source pairs and 128 ports per list. The Client skips proxy labels larger than 8 KiB and reports a partial Docker scan when a limit is exceeded.
+
+### Optional static Caddyfile
+
+Set `HOMELABDOCK_CADDYFILE` to one regular file readable by the Client. A Docker Client needs a read-only mount of that file; this collector does not require the Docker socket.
+
+```yaml
+environment:
+  HOMELABDOCK_CADDYFILE: /host/Caddyfile
+volumes:
+  - /etc/caddy/Caddyfile:/host/Caddyfile:ro
+```
+
+For example:
+
+```caddyfile
+photos.example.org, images.example.org {
+    handle /api/* {
+        reverse_proxy api:3000
+    }
+    handle {
+        reverse_proxy localhost:8080
+    }
+}
+```
+
+The Client reports four `proxy_routes` for this example: each domain paired with each upstream. A route contains only `domain` and `upstream` (`host:port`). The collector reads literal site lists and `reverse_proxy` targets, including `to` inside a proxy block and directives inside `handle`, `handle_path`, `handle_errors` and `route`. It accepts DNS names, Docker names, IPv4 and bracketed IPv6 upstreams. The default port is 80 for plain HTTP and 443 for HTTPS.
+
+The Client never runs Caddy, reads imported files, expands environment variables, or contacts upstreams. It skips credentials, paths and query strings in addresses. Imports, dynamic upstreams, unsupported multiline strings and malformed proxy addresses can produce a partial scan. The `caddy` collector then reports an error alongside any safely extracted routes. Symlinks and files over 1 MiB are rejected. Scans are bounded to 64 KiB per line, 32 block levels and 512 site/upstream pairs.
+
+These observations describe configuration. They do not prove that Caddy or Traefik loaded it, that a container receives traffic, or that a domain resolves. They do not change declared inventory.
+
 ## Optional systemd discovery
 
 Set `HOMELABDOCK_SYSTEMD_DISCOVERY=true` on a Linux Client to collect system service units from `systemctl list-units` and unit-file enablement from `systemctl list-unit-files`. Candidates include unit name, active/substate, description, and unit-file state (`enabled`, `disabled`, `static`, `masked`, and other systemd states) with a stable ID derived from the unit name. Set `HOMELABDOCK_SYSTEMD_USER_DISCOVERY=true` to also query the Client process user's manager; user services are labelled `user/<unit>` to distinguish them from system units. This requires an available D-Bus session for the Client's effective user. To observe other accounts while keeping the Docker Client unprivileged, use the root-owned host snapshot helper below. For up to 32 sampled units per manager each minute, HomeLabDock reads systemd's `NRestarts` property; for running units it also reads `CPUUsageNSec` and `MemoryCurrent`. Larger sets rotate between samples. CPU is the change in cumulative cgroup CPU time since the prior observation, expressed as percent of one logical CPU. CPU history starts after the second sample, and memory/CPU values can be unavailable on systems without the corresponding cgroup accounting. HomeLabDock reads unit metadata only and never reads unit file contents or runs service actions. Docker, systemd, and PM2 collectors can be enabled together; each configured collector contributes observations to the same bounded snapshot.

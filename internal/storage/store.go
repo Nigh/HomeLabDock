@@ -1306,6 +1306,7 @@ type ObservedDiscovery struct {
 	CollectorError   string                        `json:"collector_error,omitempty"`
 	Collectors       map[string]string             `json:"collectors,omitempty"`
 	Services         []discovery.Service           `json:"services"`
+	ProxyRoutes      []discovery.ProxyRoute        `json:"proxy_routes,omitempty"`
 	ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
 	MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
 	DetailsTruncated bool                          `json:"service_details_truncated,omitempty"`
@@ -1391,16 +1392,7 @@ func (s *Store) HealthChecks(serviceID string) ([]ObservedHealth, error) {
 }
 
 func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) error {
-	payload, err := json.Marshal(struct {
-		CollectedAt      time.Time                     `json:"collected_at"`
-		Collectors       map[string]string             `json:"collectors,omitempty"`
-		Services         []discovery.Service           `json:"services"`
-		ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics,omitempty"`
-		MetricsTruncated bool                          `json:"service_metrics_truncated,omitempty"`
-		DetailsTruncated bool                          `json:"service_details_truncated,omitempty"`
-		Connections      []discovery.NetworkConnection `json:"connections,omitempty"`
-		NetworkTruncated bool                          `json:"network_truncated,omitempty"`
-	}{snapshot.CollectedAt, snapshot.Collectors, snapshot.Services, snapshot.ServiceMetrics, snapshot.MetricsTruncated, snapshot.DetailsTruncated, snapshot.Connections, snapshot.NetworkTruncated})
+	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
@@ -1410,7 +1402,7 @@ func (s *Store) RecordDiscovery(nodeID string, snapshot discovery.Snapshot) erro
 	}
 	now := snapshot.CollectedAt.UTC().Format(time.RFC3339Nano)
 	historyAt := logTimeKey(snapshot.CollectedAt)
-	if status == "disabled" || status == "error" && len(snapshot.Services) == 0 && len(snapshot.Connections) == 0 && !snapshot.NetworkTruncated {
+	if status == "disabled" || status == "error" && len(snapshot.Services) == 0 && len(snapshot.ProxyRoutes) == 0 && len(snapshot.Connections) == 0 && !snapshot.NetworkTruncated {
 		_, err = s.db.Exec(`INSERT INTO docker_discoveries(node_id,collected_at,last_attempt_at,collector_status,collector_error,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,collector_status=excluded.collector_status,collector_error=excluded.collector_error`, nodeID, "", now, status, snapshot.CollectorError, `{"collected_at":"0001-01-01T00:00:00Z","services":[]}`)
 		return err
 	}
@@ -1625,19 +1617,12 @@ func (s *Store) Discoveries(nodeID string) ([]ObservedDiscovery, error) {
 			item.CollectedAt, _ = time.Parse(time.RFC3339, collected)
 		}
 		item.LastAttemptAt, _ = time.Parse(time.RFC3339Nano, attempted)
-		var snapshot struct {
-			Collectors       map[string]string             `json:"collectors"`
-			Services         []discovery.Service           `json:"services"`
-			ServiceMetrics   []discovery.ServiceMetric     `json:"service_metrics"`
-			MetricsTruncated bool                          `json:"service_metrics_truncated"`
-			DetailsTruncated bool                          `json:"service_details_truncated"`
-			Connections      []discovery.NetworkConnection `json:"connections"`
-			NetworkTruncated bool                          `json:"network_truncated"`
-		}
+		var snapshot discovery.Snapshot
 		if err = json.Unmarshal([]byte(payload), &snapshot); err != nil {
 			return nil, err
 		}
 		item.Services = snapshot.Services
+		item.ProxyRoutes = snapshot.ProxyRoutes
 		item.Collectors = snapshot.Collectors
 		item.ServiceMetrics = snapshot.ServiceMetrics
 		item.MetricsTruncated = snapshot.MetricsTruncated

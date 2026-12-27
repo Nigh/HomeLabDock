@@ -118,9 +118,13 @@ type containerSummary struct {
 	State  string            `json:"State"`
 	Status string            `json:"Status"`
 	Labels map[string]string `json:"Labels"`
-	Ports  []struct {
-		PrivatePort uint16 `json:"PrivatePort"`
-	} `json:"Ports"`
+	Ports  []containerPort   `json:"Ports"`
+}
+
+type containerPort struct {
+	PrivatePort uint16 `json:"PrivatePort"`
+	PublicPort  uint16 `json:"PublicPort"`
+	Type        string `json:"Type"`
 }
 
 type dockerServiceDetails struct {
@@ -205,7 +209,11 @@ func (d *Docker) Collect(ctx context.Context) (Snapshot, error) {
 			}
 		}
 	}
-	return snapshot, errors.Join(metricErr, detailsErr)
+	var metadataErr error
+	if snapshot.CollectorError != "" {
+		metadataErr = errors.New(snapshot.CollectorError)
+	}
+	return snapshot, errors.Join(metadataErr, metricErr, detailsErr)
 }
 
 // ComposeHealth returns the aggregate Docker health state for one Compose project/service pair.
@@ -565,6 +573,7 @@ func readDockerServiceMetric(ctx context.Context, client *http.Client, apiVersio
 
 func Normalize(containers []containerSummary, at time.Time) Snapshot {
 	services := make([]Service, 0, len(containers))
+	snapshot := Snapshot{CollectedAt: at, CollectorStatus: "ok"}
 	for _, container := range containers {
 		labels := container.Labels
 		project := labels["com.docker.compose.project"]
@@ -596,17 +605,36 @@ func Normalize(containers []containerSummary, at time.Time) Snapshot {
 			}
 		}
 		ports := make([]int, 0, len(container.Ports))
+		var published []int
 		for _, port := range container.Ports {
 			if port.PrivatePort > 0 {
 				ports = append(ports, int(port.PrivatePort))
 			}
+			if port.PublicPort > 0 && port.Type == "tcp" {
+				published = append(published, int(port.PublicPort))
+			}
 		}
 		sort.Ints(ports)
 		ports = uniquePorts(ports)
-		services = append(services, Service{ID: StableID(identity), Name: name, Runtime: "docker", RuntimeID: container.ID, State: container.State, Health: health, Image: container.Image, ComposeProject: project, ComposeService: composeService, Ports: ports, ObservedAt: at})
+		sort.Ints(published)
+		published = uniquePorts(published)
+		domains, truncated := dockerProxyDomains(labels)
+		if truncated || len(ports) > maxServicePorts || len(published) > maxServicePorts {
+			snapshot.CollectorStatus = "error"
+			snapshot.CollectorError = "Docker port or proxy label discovery capped"
+			ports = ports[:min(len(ports), maxServicePorts)]
+			published = published[:min(len(published), maxServicePorts)]
+		}
+		services = append(services, Service{
+			ID: StableID(identity), Name: name, Runtime: "docker", RuntimeID: container.ID,
+			State: container.State, Health: health, Image: container.Image, ObservedAt: at,
+			ComposeProject: project, ComposeService: composeService,
+			Ports: ports, PublishedPorts: published, ProxyDomains: domains,
+		})
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].ID < services[j].ID })
-	return Snapshot{CollectedAt: at, CollectorStatus: "ok", Services: services}
+	snapshot.Services = services
+	return snapshot
 }
 
 func uniquePorts(ports []int) []int {

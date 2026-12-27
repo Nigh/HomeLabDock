@@ -329,7 +329,7 @@ func TestRefreshControlRunsConfiguredObservationCollectors(t *testing.T) {
 	defer left.Close()
 	defer right.Close()
 	result := make(chan error, 1)
-	go func() { result <- client.handleStream(context.Background(), left) }()
+	go func() { result <- client.handleStream(context.Background(), left, false) }()
 	if _, err = io.WriteString(right, protocol.CapabilityRefresh+"\n"); err != nil {
 		t.Fatal(err)
 	}

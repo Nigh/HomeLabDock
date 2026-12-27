@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,8 +14,6 @@ import (
 	"go.yaml.in/yaml/v4"
 	ini "gopkg.in/ini.v1"
 )
-
-const maxFRPConfigSize = 1 << 20
 
 type FRPProxy struct {
 	Role          string   `json:"role" toml:"-" yaml:"-"`
@@ -75,32 +71,9 @@ func (f *FRP) Collect(ctx context.Context) (Snapshot, error) {
 		if err != nil {
 			return Snapshot{}, err
 		}
-		info, err := os.Lstat(absPath)
+		data, err := readProxyConfig(absPath)
 		if err != nil {
-			return Snapshot{}, fmt.Errorf("inspect FRP config: %w", err)
-		}
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maxFRPConfigSize {
-			return Snapshot{}, errors.New("FRP config must be a regular file no larger than 1 MiB")
-		}
-		file, err := os.Open(absPath)
-		if err != nil {
-			return Snapshot{}, err
-		}
-		openedInfo, statErr := file.Stat()
-		if statErr != nil || !os.SameFile(info, openedInfo) {
-			_ = file.Close()
-			return Snapshot{}, errors.New("FRP config changed while opening")
-		}
-		data, readErr := io.ReadAll(io.LimitReader(file, maxFRPConfigSize+1))
-		closeErr := file.Close()
-		if readErr != nil {
-			return Snapshot{}, readErr
-		}
-		if closeErr != nil {
-			return Snapshot{}, closeErr
-		}
-		if len(data) > maxFRPConfigSize {
-			return Snapshot{}, errors.New("FRP config exceeds 1 MiB")
+			return Snapshot{}, fmt.Errorf("FRP config: %w", err)
 		}
 		var config frpFile
 		switch strings.ToLower(filepath.Ext(absPath)) {
