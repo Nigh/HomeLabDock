@@ -10,3 +10,11 @@
 web/node_modules/
 web/.svelte-kit/
 web/dist/
+
+# Local planning, agent instructions and design notes
+/progress.md
+/AGENTS.md
+/PRODUCT.md
+/DESIGN.md
+/.impeccable/
+/design-system/
