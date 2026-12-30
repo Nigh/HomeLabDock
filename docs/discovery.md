@@ -58,7 +58,9 @@ photos.example.org, images.example.org {
 
 The Client reports four `proxy_routes` for this example: each domain paired with each upstream. A route contains only `domain` and `upstream` (`host:port`). The collector reads literal site lists and `reverse_proxy` targets, including `to` inside a proxy block and directives inside `handle`, `handle_path`, `handle_errors` and `route`. It accepts DNS names, Docker names, IPv4 and bracketed IPv6 upstreams. The default port is 80 for plain HTTP and 443 for HTTPS.
 
-The Client never runs Caddy, reads imported files, expands environment variables, or contacts upstreams. It skips credentials, paths and query strings in addresses. Imports, dynamic upstreams, unsupported multiline strings and malformed proxy addresses can produce a partial scan. The `caddy` collector then reports an error alongside any safely extracted routes. Symlinks and files over 1 MiB are rejected. Scans are bounded to 64 KiB per line, 32 block levels and 512 site/upstream pairs.
+Caddyfile site addresses can include a path, such as `photos.example.org/api/*`. The Client reports only the domain and upstream, so multiple paths to the same upstream on one domain produce a single route. Upstream addresses still cannot include paths.
+
+The Client never runs Caddy, reads imported files, expands environment variables, or contacts upstreams. It rejects addresses with credentials or query strings. Imports, dynamic upstreams, unsupported multiline strings and malformed proxy addresses can produce a partial scan. The `caddy` collector then reports an error alongside any safely extracted routes. Symlinks and files over 1 MiB are rejected. Scans are bounded to 64 KiB per line, 32 block levels and 512 site/upstream pairs.
 
 These observations describe configuration. They do not prove that Caddy or Traefik loaded it, that a container receives traffic, or that a domain resolves. They do not change declared inventory.
 

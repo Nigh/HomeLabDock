@@ -28,6 +28,7 @@ func TestDockerProxyLabelsAndPublishedPorts(t *testing.T) {
 		"caddy_1":                         "http://one.example:8080",
 		"caddy_2":                         "https://secret:secret@unsafe.example",
 		"caddy_3":                         "unsafe.example/path?token=secret",
+		"caddy_4":                         "label.example/path",
 		"caddy.header":                    "secret.example",
 		"caddy_1.reverse_proxy":           "secret.example",
 	}
@@ -114,6 +115,29 @@ func TestCaddyfileStaticSitesAndUpstreams(t *testing.T) {
 	s := Snapshot{CollectedAt: at, Collectors: map[string]string{"caddy": "ok"}, ProxyRoutes: routes}
 	if err = s.Validate(at); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCaddyfileSitePaths(t *testing.T) {
+	path := writeCaddyfile(t, `app.example/api { reverse_proxy web:8080 }
+	https://APP.example:8443/api/v2/*, other.example/ { reverse_proxy web:8080 }
+	"app.example/admin" { reverse_proxy admin:9000 }`)
+	routes, err := ReadCaddyfile(path)
+	want := []ProxyRoute{{"app.example", "web:8080"}, {"other.example", "web:8080"}, {"app.example", "admin:9000"}}
+	if err != nil || !slices.Equal(routes, want) {
+		t.Fatalf("routes=%v err=%v", routes, err)
+	}
+}
+
+func TestCaddyfileRejectsUnsafeSitePaths(t *testing.T) {
+	for _, site := range []string{
+		"/path", "https://user:secret@site.example/path", "site.example:70000/path",
+		"site.example/path?token=secret", "site.example/path#secret", "site.example/{$SECRET}",
+	} {
+		routes, err := ReadCaddyfile(writeCaddyfile(t, site+" { reverse_proxy web:80 }"))
+		if err == nil || len(routes) != 0 || strings.Contains(strings.ToLower(err.Error()), "secret") {
+			t.Errorf("%q: routes=%v err=%v", site, routes, err)
+		}
 	}
 }
 

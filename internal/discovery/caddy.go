@@ -132,7 +132,7 @@ func (p *caddyReader) statement(words []string, open bool) error {
 				if address == "" {
 					continue
 				}
-				domain := proxySite(caddyLiteral(address))
+				domain := proxySite(caddyLiteral(address), true)
 				if domain == "" {
 					p.partial = true
 					continue

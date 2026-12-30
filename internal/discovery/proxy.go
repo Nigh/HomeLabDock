@@ -58,14 +58,20 @@ func validProxyPort(port string) bool {
 	return err == nil && n != 0 && len(port) <= 5
 }
 
-// Only the host survives a Caddy site address. Reject paths, credentials and placeholders.
-func proxySite(address string) string {
+// Only Caddyfile site keys may include a path. Never report it as part of the domain.
+func proxySite(address string, allowPath bool) string {
 	address = strings.ToLower(address)
 	if scheme, target, ok := strings.Cut(address, "://"); ok {
 		if scheme != "http" && scheme != "https" {
 			return ""
 		}
 		address = target
+	}
+	if allowPath {
+		if strings.ContainsAny(address, "?#{}") {
+			return ""
+		}
+		address, _, _ = strings.Cut(address, "/")
 	}
 	host, port, ok := strings.Cut(address, ":")
 	if ok && !validProxyPort(port) {
@@ -157,7 +163,7 @@ func dockerProxyDomains(labels map[string]string) ([]ProxyDomain, bool) {
 		if caddySite.MatchString(key) {
 			for _, word := range strings.Fields(value) {
 				for address := range strings.SplitSeq(word, ",") {
-					add(proxySite(address), "caddy")
+					add(proxySite(address, false), "caddy")
 				}
 			}
 		} else if !disabled {
